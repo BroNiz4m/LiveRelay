@@ -1,0 +1,391 @@
+package app.liverelay.core.store
+
+import app.cash.sqldelight.db.SqlDriver
+import app.liverelay.core.model.*
+import app.liverelay.core.players.*
+import app.liverelay.core.proto.Normalizer
+import app.liverelay.db.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+data class SessionStats(
+    val uniqueGifters: Long, val giftCount: Long, val giftCoins: Long, val unknownValueGifts: Long, val guestGifts: Long,
+    val follows: Long?, val shares: Long?, val subscriptions: Long?, val superFans: Long?,
+    val likesRoomTotal: Long?, val likesInEvents: Long?, val viewers: Long?, val viewersPeak: Long?, val probableMatches: Long,
+)
+
+data class MergeResult(
+    val inserted: List<CanonicalEvent>, val duplicates: Int, val rejected: Int = 0, val insideOverlap: Int = 0, val collisions: Int = 0,
+)
+
+data class IngestResult(val inserted: List<CanonicalEvent>, val duplicates: Int, val ignored: Map<String, Int>, val failed: List<String>, val collisions: Int)
+
+/**
+ * One database file (one per [Mode]). The `event` table is the source of truth; gift_tx and gifter are derived from
+ * it by re-reading the events of whatever was touched, which makes merging idempotent and independent of order.
+ */
+class LiveStore(
+    private val driver: SqlDriver, val mode: Mode, val deviceId: String, val appVersion: String,
+    val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val db = LiveDb(driver)
+    val q: StoreQueries = db.storeQueries
+    private val lock = ReentrantLock()
+    private val _revision = MutableStateFlow(0L)
+
+    /** Increases after every change; UIs re-query when it moves. */
+    val revision: StateFlow<Long> = _revision
+
+    /** Changes if this database is recreated, so a peer knows to start over. */
+    val epoch: String = lock.withLock {
+        q.getSetting("db_epoch").executeAsOneOrNull() ?: java.util.UUID.randomUUID().toString().also { q.putSetting("db_epoch", it) }
+    }
+
+    private fun <T> write(block: () -> T): T = lock.withLock { db.transactionWithResult { block() } }.also { _revision.value++ }
+
+    // ---------------------------------------------------------------- sessions
+
+    fun sessionId(roomId: String) = "${mode.prefix}:$roomId"
+
+    /** Opens the session of a room, or resumes it if this room was seen before. */
+    fun openSession(roomId: String, handle: String, streamerId: String? = null, title: String? = null, liveStartedAt: Long? = null): String = write {
+        val id = sessionId(roomId)
+        q.insertSession(id, roomId, streamerId, handle, title, liveStartedAt, clock(), Versions.RULES.toLong())
+        q.updateSessionInfo(streamerId, title, liveStartedAt, id)
+        q.sessionById(id).executeAsOne().let { if (it.status != ENDED) q.setSessionStatus(ACTIVE, null, id) }
+        id
+    }.also { _playersRevision.value++ }
+
+    fun session(id: String): Session? = lock.withLock { q.sessionById(id).executeAsOneOrNull() }
+    fun sessions(): List<Session> = lock.withLock { q.allSessions().executeAsList() }
+    fun setStatus(id: String, status: String, endedAt: Long? = null) = write { q.setSessionStatus(status, endedAt, id) }
+
+    fun deleteSession(id: String) = write {
+        q.deleteRawFor(id); q.deleteEventsFor(id); q.deleteTxFor(id); q.deleteGiftersFor(id)
+        q.deleteSpansFor(id); q.deleteSyncFor(id); q.deleteSeenFor(id); q.deletePlayersFor(id); q.deleteSessionRow(id)
+    }.also { _playersRevision.value++ }
+
+    fun deleteAllSessions() = sessions().forEach { deleteSession(it.id) }
+
+    // ---------------------------------------------------------------- monitoring spans
+
+    fun openSpan(sessionId: String, at: Long): Long = write {
+        q.insertSpan(sessionId, deviceId, "LOCAL", at, null, at, null, appVersion)
+        q.lastId().executeAsOne()
+    }
+
+    fun touchSpan(id: Long, at: Long) = lock.withLock { q.touchSpan(at, id) }
+    fun closeSpan(id: Long, at: Long, reason: String) = write { q.closeSpan(at, at, reason, id) }
+
+    /** After a crash, spans are still open. They end at the last moment we know we were alive, not now. */
+    fun closeInterruptedSpans(): List<String> = write {
+        q.openLocalSpans().executeAsList().onEach { q.closeSpan(it.last_alive, it.last_alive, "INTERRUPTED", it.id) }.map { it.session_id }.distinct()
+    }
+
+    fun spans(sessionId: String): List<Monitor_span> = lock.withLock { q.spansFor(sessionId).executeAsList() }
+
+    fun coverage(sessionId: String, now: Long): Coverage = lock.withLock {
+        val s = q.sessionById(sessionId).executeAsOneOrNull() ?: return Coverage(emptyList(), false)
+        val (mine, theirs) = q.spansFor(sessionId).executeAsList().partition { it.origin == "LOCAL" }
+        // A running span is written every few seconds; between two writes it reaches up to now.
+        fun end(it: Monitor_span) = it.ended_at ?: if (it.origin == "LOCAL" && now - it.last_alive in 0..15_000) now else it.last_alive
+        fun ranges(l: List<Monitor_span>) = l.map { it.started_at..maxOf(it.started_at, end(it)) }
+        val running = mine.any { it.ended_at == null }
+        val end = s.live_ended_at ?: if (running) now else (mine + theirs).maxOfOrNull { it.ended_at ?: it.last_alive } ?: now
+        Coverage.compute(ranges(mine), ranges(theirs), s.live_started_at, end)
+    }
+
+    // ---------------------------------------------------------------- ingest
+
+    /** Raw messages are committed first; the events derived from them follow in a second transaction. */
+    fun ingest(sessionId: String, raws: List<RawMessage>, normalizer: Normalizer): IngestResult {
+        val roomId = sessionId.substringAfter(':')
+        val results = raws.map { it to normalizer.normalize(it, roomId) }
+        lock.withLock {
+            db.transaction {
+                for ((raw, r) in results) q.insertRaw(sessionId, raw.method, raw.payload, raw.receivedAt, when (r) {
+                    is Normalizer.Result.Event -> 1L; is Normalizer.Result.Failed -> 2L; Normalizer.Result.Ignored -> 3L
+                })
+            }
+        }
+        val events = results.mapNotNull { (it.second as? Normalizer.Result.Event)?.event }
+        val merged = addLocal(sessionId, events)
+        return IngestResult(merged.inserted, merged.duplicates,
+            results.filter { it.second === Normalizer.Result.Ignored }.groupingBy { it.first.method }.eachCount(),
+            results.mapNotNull { (it.second as? Normalizer.Result.Failed)?.error }, merged.collisions)
+    }
+
+    /** Re-decodes stored raw messages: after a crash between the two transactions, or after a decoder fix. */
+    fun reprocess(sessionId: String, normalizer: Normalizer, lastFrames: Long = Long.MAX_VALUE): Int {
+        val roomId = sessionId.substringAfter(':')
+        val newest = lock.withLock { q.rawForSession(sessionId, 0, Long.MAX_VALUE).executeAsList().map { it.id } }.lastOrNull() ?: return 0
+        var after = if (lastFrames == Long.MAX_VALUE) 0L else maxOf(0L, newest - lastFrames)
+        var added = 0
+        while (true) {
+            val page = lock.withLock { q.rawForSession(sessionId, after, 500).executeAsList() }
+            if (page.isEmpty()) return added
+            after = page.last().id
+            added += addLocal(sessionId, page.mapNotNull {
+                (normalizer.normalize(RawMessage(it.method, it.payload, it.received_at), roomId) as? Normalizer.Result.Event)?.event
+            }).inserted.size
+        }
+    }
+
+    fun addLocal(sessionId: String, events: List<CanonicalEvent>): MergeResult =
+        merge(sessionId, events.map { Incoming(it, LiveJson.encodeToString(CanonicalEvent.serializer(), it), Provenance.LOCAL) }, null)
+
+    /**
+     * Merges events received from a paired app or a file. The original JSON is stored, so fields added by a newer
+     * version survive. Anything invalid goes to quarantine instead of the session.
+     */
+    fun addForeign(sessionId: String, bodies: List<String>, peerId: String, provenance: Provenance): MergeResult {
+        require(provenance != Provenance.LOCAL)
+        val s = session(sessionId) ?: error("unknown session $sessionId")
+        val bad = ArrayList<Pair<String, String>>()
+        val refused = ArrayList<CanonicalEvent>()
+        val good = bodies.mapNotNull { body ->
+            val reason: String
+            val e = try { if (body.length > 16_384) null else LiveJson.decodeFromString(CanonicalEvent.serializer(), body) } catch (_: Exception) { null }
+            reason = if (e == null) "MALFORMED" else reject(e, s) ?: return@mapNotNull Incoming(e, body, provenance)
+            bad += reason to body.take(2_000)
+            if (e != null) refused += e
+            null
+        }
+        val result = merge(sessionId, good, peerId)
+        if (bad.isNotEmpty()) write {
+            bad.forEach { (r, b) -> q.insertQuarantine(sessionId, peerId, r, b, clock()) }
+            refused.forEach { q.markSeen(sessionId, peerId, it.key.take(200), it.serverTime) }
+        }
+        return result.copy(rejected = bad.size)
+    }
+
+    private fun reject(e: CanonicalEvent, s: Session): String? {
+        val g = e.gift
+        val earliest = (s.live_started_at ?: (s.first_monitored - 24 * HOUR)) - 5 * 60_000
+        return when {
+            e.v !in Versions.EVENT_SCHEMA_MIN_READ..Versions.EVENT_SCHEMA -> "VERSION"
+            e.roomId != s.room_id -> "WRONG_ROOM"
+            e.type !in EventType.RECOVERABLE -> "TYPE"
+            e.key.length !in 3..80 || !(e.key.startsWith("m:") || e.key.startsWith("f:")) -> "KEY"
+            e.serverTime < earliest || e.serverTime > clock() + HOUR -> "TIME"
+            e.type == EventType.GIFT && (g == null || e.user == null) -> "GIFT"
+            g != null && (g.repeatCount !in 1..1_000_000 || g.groupCount !in 1..100_000 || (g.coins ?: 0) !in 0..1_000_000) -> "GIFT_RANGE"
+            else -> null
+        }
+    }
+
+    private class Incoming(val event: CanonicalEvent, val body: String, val provenance: Provenance)
+
+    private fun merge(sessionId: String, items: List<Incoming>, peerId: String?): MergeResult = write {
+        val session = q.sessionById(sessionId).executeAsOneOrNull()
+        val inserted = ArrayList<CanonicalEvent>()
+        val streaks = LinkedHashSet<String>()
+        val people = HashSet<String>()
+        var duplicates = 0; var collisions = 0; var overlap = 0
+        val mySpans = if (peerId == null) emptyList() else q.spansFor(sessionId).executeAsList()
+            .filter { it.origin == "LOCAL" }.map { it.started_at..(it.ended_at ?: it.last_alive) }
+        for (item in items) {
+            var e = item.event
+            if (peerId != null) q.markSeen(sessionId, peerId, e.key, e.serverTime)
+            var body = item.body
+            val existing = q.eventIdentity(sessionId, e.key).executeAsOneOrNull()
+            if (existing != null) {
+                if (e.sameContent(existing.type, existing.user_id, existing.gift_id, existing.repeat_count)) { duplicates++; continue }
+                // Same id, different content: keep both under a key any device would derive the same way.
+                val alt = e.key + "#" + sha256("${e.type}|${e.user?.id}|${e.gift?.id}|${e.gift?.repeatCount}").toHex().take(8)
+                collisions++
+                if (q.eventIdentity(sessionId, alt).executeAsOneOrNull() != null) { duplicates++; continue }
+                e = e.copy(key = alt)
+                body = LiveJson.encodeToString(CanonicalEvent.serializer(), e)
+            }
+            q.insertEvent(
+                sessionId, e.key, e.keyKind, e.type, e.serverTime, e.receivedAt, e.receivedBy, item.provenance.name,
+                if (item.provenance != Provenance.LOCAL && e.keyKind != CanonicalEvent.MSG_ID) "PROBABLE" else "EXACT",
+                e.user?.id, e.gift?.id, e.streakKey, (e.gift?.repeatCount ?: e.likes)?.toLong(),
+                e.likeTotal ?: e.viewers, body, e.v.toLong(),
+            )
+            inserted += e
+            e.streakKey?.let { streaks += it }
+            if (e.type == EventType.SUPER_FAN) e.user?.let { people += it.id }
+            // In the same transaction as the comment itself: each comment changes the list exactly once.
+            if (e.type == EventType.CHAT && item.provenance == Provenance.LOCAL && session != null) command(session, e)
+            if (peerId != null && mySpans.any { e.serverTime in it }) overlap++
+        }
+        streaks.flatMapTo(HashSet()) { rebuildStreak(sessionId, it, session?.streamer_user_id) }.plus(people).forEach { rebuildGifter(sessionId, it) }
+        MergeResult(inserted, duplicates, insideOverlap = overlap, collisions = collisions)
+    }
+
+    // ---------------------------------------------------------------- derived data
+
+    private fun rebuildStreak(sessionId: String, key: String, streamerId: String?): List<String> {
+        val rows = q.eventsForStreak(sessionId, key).executeAsList()
+        val events = rows.map { LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body) }
+        val sources = rows.indices.associate { events[it].key to rows[it].provenance }
+        q.deleteTxForStreak(sessionId, key)
+        return Streaks.segment(events).mapIndexed { i, seg ->
+            val first = seg.events.first()
+            val from = seg.events.mapNotNullTo(HashSet()) { sources[it.key] }
+            val user = first.user?.id ?: UNKNOWN_USER
+            val to = first.gift!!.toUserId
+            q.insertTx(
+                sessionId, if (i == 0) key else "$key#$i", key, user, first.gift.id, seg.name, seg.quantity.toLong(), seg.coins?.toLong(),
+                seg.first, seg.last, if (seg.ended) "FINAL" else "OPEN",
+                if (from == setOf("LOCAL")) "LOCAL" else if ("LOCAL" in from) "MIXED" else from.first(),
+                if (to != null && streamerId != null && to != streamerId) 1 else 0, seg.icon,
+            )
+            user
+        }
+    }
+
+    private fun rebuildGifter(sessionId: String, userId: String) {
+        val a = q.gifterAggregate(sessionId, userId).executeAsOne()
+        if (a.gift_count == null) { q.deleteGifter(sessionId, userId); return }
+        val u = q.latestUserBody(sessionId, userId).executeAsOneOrNull()?.let { LiveJson.decodeFromString(CanonicalEvent.serializer(), it).user }
+        // A gift sent before joining does not carry the badge yet.
+        val badges = (u?.badges ?: Badges()).let { if (q.becameSuperFan(sessionId, userId).executeAsOne() > 0) it.copy(superFan = true) else it }
+        q.putGifter(sessionId, userId, u?.handle, u?.nickname, u?.avatar, a.gift_count.toLong(), a.coins?.toLong() ?: 0,
+            a.unknown_tx?.toLong() ?: 0, a.first_at!!, a.last_at!!, if ((a.peer_tx?.toLong() ?: 0) > 0) 1 else 0, badges.encode())
+    }
+
+    /** Throws away everything derived and computes it again from the events. */
+    fun rebuild(sessionId: String) = write {
+        q.deleteTxFor(sessionId); q.deleteGiftersFor(sessionId)
+        val streamer = q.sessionById(sessionId).executeAsOneOrNull()?.streamer_user_id
+        q.streakKeys(sessionId).executeAsList()
+            .flatMapTo(HashSet()) { rebuildStreak(sessionId, it, streamer) }.forEach { rebuildGifter(sessionId, it) }
+    }
+
+    /** Marks streaks whose end message never came. The quantity already counts; only the state changes. */
+    fun timeoutStreaks(sessionId: String, serverNow: Long, idleMs: Long = 60_000) = lock.withLock { q.timeoutStreaks(sessionId, serverNow - idleMs) }
+
+    // ---------------------------------------------------------------- players
+
+    /** TikTok usernames that may use the commands without being a moderator. */
+    var helpers: () -> Collection<String> = { emptyList() }
+    private val _playersRevision = MutableStateFlow(0L)
+    /** Increases when a player list may have changed; much rarer than [revision]. */
+    val playersRevision: StateFlow<Long> = _playersRevision
+    private val _ignoredCommands = MutableStateFlow<List<IgnoredCommand>>(emptyList())
+    /** Newest first, one for each person. */
+    val ignoredCommands: StateFlow<List<IgnoredCommand>> = _ignoredCommands
+
+    fun forgetIgnored(userId: String) = _ignoredCommands.update { l -> l.filter { it.user.id != userId } }
+
+    /** Moderators by TikTok's own mark, the LIVE's own account, and [helpers]. Never by a display name, which anyone can choose. */
+    private fun mayCommand(u: EventUser, s: Session): Boolean {
+        val handle = u.handle?.lowercase()
+        return u.moderator || u.id == s.streamer_user_id || handle != null && (handle == s.streamer_handle.lowercase() || handle in helpers())
+    }
+
+    /** [again]: an old comment read once more, which must not bring back old complaints. */
+    private fun command(s: Session, e: CanonicalEvent, again: Boolean = false) {
+        // Whatever somebody writes in the chat, recording must go on.
+        val commands = runCatching { PlayerCommands.parse(e.text) }.getOrDefault(emptyList()); val u = e.user
+        if (commands.isEmpty() || u == null) return
+        fun ignored(why: IgnoredCommand.Why?) = _ignoredCommands.update { l -> l.filter { it.user.id != u.id }.let { rest -> if (why == null || again) rest else (listOf(IgnoredCommand(s.id, u, e.text.orEmpty().take(200), e.serverTime, why)) + rest).take(50) } }
+        if (!mayCommand(u, s)) return ignored(IgnoredCommand.Why.NOT_ALLOWED)
+        var problem: IgnoredCommand.Why? = null
+        for (c in commands) when (c) {
+            is PlayerCommand.Add -> { val old = q.playerById(s.id, c.gameId).executeAsOneOrNull(); if (old == null || e.serverTime > old.command_at) choose(s.id, c, old, u.nickname?.takeIf { it.isNotBlank() } ?: u.handle, e.serverTime, e.serverTime, e.key) }
+            is PlayerCommand.Remove -> {
+                val p = c.gameId?.let { q.playerById(s.id, it).executeAsOneOrNull() }?.takeIf { it.state != PlayerState.REMOVED } ?: q.players(s.id).executeAsList().filter { it.state == PlayerState.WAITING && it.name.equals(c.name, ignoreCase = true) }.singleOrNull()
+                if (p == null) problem = IgnoredCommand.Why.NOT_ON_LIST else if (e.serverTime > p.command_at) q.putPlayer(s.id, p.game_id, p.name, p.server, PlayerState.REMOVED, p.pos, p.added_by, p.added_at, null, e.serverTime, null)
+            }
+            PlayerCommand.Unclear -> problem = IgnoredCommand.Why.NO_ID
+        }
+        ignored(problem); _playersRevision.value++
+    }
+
+    /** Somebody who waits already keeps the place and only gets a better name; somebody who played goes to the end again. */
+    private fun choose(sessionId: String, c: PlayerCommand.Add, old: Player?, by: String?, at: Long, commandAt: Long, comment: String?) {
+        val name = c.name.ifEmpty { old?.name.orEmpty() }; val server = c.server ?: old?.server
+        if (old?.state == PlayerState.WAITING) q.putPlayer(sessionId, old.game_id, name, server, old.state, old.pos, old.added_by, old.added_at, null, maxOf(commandAt, old.command_at), old.comment_key)
+        else q.putPlayer(sessionId, old?.game_id ?: c.gameId, name, server, PlayerState.WAITING, (q.lastPlayerPos(sessionId).executeAsOne().MAX ?: 0) + 1, by, at, null, maxOf(commandAt, old?.command_at ?: 0), comment)
+    }
+
+    fun players(sessionId: String): List<Player> = lock.withLock { q.players(sessionId).executeAsList() }
+    /** Who was put on the list by this comment and still waits. */
+    fun playersFrom(e: CanonicalEvent): List<Player> = lock.withLock { q.playersFromComment(sessionId(e.roomId), e.key).executeAsList() }
+    /** Adds players by hand. Returns how many are new on the list. */
+    fun addPlayers(sessionId: String, new: List<PlayerCommand.Add>): Int = write {
+        new.count { c -> val old = q.playerById(sessionId, c.gameId).executeAsOneOrNull(); choose(sessionId, c, old, null, clock(), 0, null); old?.state != PlayerState.WAITING }
+    }.also { _playersRevision.value++ }
+    fun setPlayer(sessionId: String, gameId: String, state: String) { write { q.setPlayerState(state, if (state == PlayerState.DONE) clock() else null, sessionId, gameId) }; _playersRevision.value++ }
+
+    /** People still waiting from a LIVE of the same account that stopped not long ago: TikTok gives a restarted LIVE a new number. */
+    fun earlierWaiting(sessionId: String): List<Player> = lock.withLock {
+        val s = q.sessionById(sessionId).executeAsOneOrNull() ?: return emptyList()
+        q.earlierWaiting(s.streamer_handle, s.id, s.first_monitored - 24 * HOUR, s.first_monitored).executeAsList()
+    }
+    fun bringPlayers(sessionId: String): Int = addPlayers(sessionId, earlierWaiting(sessionId).map { PlayerCommand.Add(it.name, it.game_id, it.server) })
+
+    /** After a helper was allowed: what they had written before counts too. Comments already obeyed change nothing. */
+    fun replayCommands(sessionId: String) {
+        write {
+            val s = q.sessionById(sessionId).executeAsOneOrNull() ?: return@write
+            q.commandComments(sessionId).executeAsList().map { LiveJson.decodeFromString(CanonicalEvent.serializer(), it) }.forEach { e -> if (e.user?.let { mayCommand(it, s) } == true) command(s, e, again = true) }
+        }
+        _playersRevision.value++
+    }
+
+    // ---------------------------------------------------------------- queries
+
+    fun stats(sessionId: String): SessionStats = lock.withLock {
+        val t = q.gifterTotals(sessionId).executeAsOne()
+        val n = q.countByType(sessionId).executeAsList().associate { it.type to it.n }
+        SessionStats(
+            t.gifters, t.gifts?.toLong() ?: 0, t.coins?.toLong() ?: 0, t.unknown_tx?.toLong() ?: 0,
+            q.guestGiftCount(sessionId).executeAsOne().SUM?.toLong() ?: 0,
+            n[EventType.FOLLOW], n[EventType.SHARE], n[EventType.SUBSCRIBE], n[EventType.SUPER_FAN],
+            q.maxCounter(sessionId, EventType.LIKE).executeAsOne().MAX, q.sumLocalLikes(sessionId).executeAsOne().SUM?.toLong(),
+            q.latestCounter(sessionId, EventType.VIEWERS).executeAsOneOrNull(), q.maxCounter(sessionId, EventType.VIEWERS).executeAsOne().MAX,
+            q.probableCount(sessionId).executeAsOne(),
+        )
+    }
+
+    fun gifters(sessionId: String): List<Gifter> = lock.withLock { q.gifters(sessionId).executeAsList() }
+    fun top(sessionId: String, n: Long = 10): List<Gifter> = lock.withLock { q.topGifters(sessionId, n).executeAsList() }
+    fun transactions(sessionId: String, userId: String): List<Gift_tx> = lock.withLock { q.txForUser(sessionId, userId).executeAsList() }
+    fun allTransactions(sessionId: String): List<Gift_tx> = lock.withLock { q.allTx(sessionId).executeAsList() }
+    fun giftTypes(sessionId: String) = lock.withLock { q.giftTypeTotals(sessionId).executeAsList() }
+    fun viewerSeries(sessionId: String): List<Pair<Long, Long>> = lock.withLock { q.viewerSeries(sessionId).executeAsList().map { it.server_time to it.counter } }
+    fun giftTimes(sessionId: String): List<Pair<Long, Long>> = lock.withLock { q.giftTimes(sessionId).executeAsList().map { it.first_time to it.quantity } }
+
+    class Activity(val seq: Long, val event: CanonicalEvent, val provenance: String)
+    fun activity(sessionId: String, limit: Long = 100, types: List<String> = EventType.ACTIVITY): List<Activity> = lock.withLock {
+        q.recentEvents(sessionId, types, limit).executeAsList().map { Activity(it.seq, LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body), it.provenance) }
+    }
+
+    // ---------------------------------------------------------------- settings and maintenance
+
+    fun setting(name: String): String? = lock.withLock { q.getSetting(name).executeAsOneOrNull() }
+    fun putSetting(name: String, value: String?) = write { if (value == null) q.deleteSetting(name) else q.putSetting(name, value) }
+    fun recentUsers(): List<String> = lock.withLock { q.recentUsers().executeAsList() }
+    fun addRecentUser(handle: String) = write { q.putRecent(handle, clock()) }
+    fun removeRecentUser(handle: String) = write { q.deleteRecent(handle) }
+    fun pruneRaw(olderThanDays: Int = 7) = write { q.pruneRaw(clock() - olderThanDays * 24 * HOUR) }
+
+    fun <T> read(block: (StoreQueries) -> T): T = lock.withLock { block(q) }
+    fun <T> update(block: (StoreQueries) -> T): T = write { block(q) }
+
+    /** Runs SQLite's own consistency check. */
+    fun integrityCheck(): String = lock.withLock {
+        driver.executeQuery(null, "PRAGMA integrity_check", { c -> c.next(); app.cash.sqldelight.db.QueryResult.Value(c.getString(0) ?: "no result") }, 0).value
+    }
+
+    /** SQLite query plan, for tests that check an index is really used. */
+    fun explain(sql: String): String = lock.withLock {
+        driver.executeQuery(null, "EXPLAIN QUERY PLAN $sql", { c -> val out = StringBuilder(); while (c.next().value) out.append(c.getString(3)).append("; "); app.cash.sqldelight.db.QueryResult.Value(out.toString()) }, 0).value
+    }
+
+    fun close() = lock.withLock { driver.close() }
+
+    companion object {
+        const val ACTIVE = "ACTIVE"; const val SUSPENDED = "SUSPENDED"; const val ENDED = "ENDED"; const val INTERRUPTED = "INTERRUPTED"
+        const val UNKNOWN_USER = "?"
+        const val HOUR = 3_600_000L
+    }
+}

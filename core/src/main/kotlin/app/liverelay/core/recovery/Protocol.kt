@@ -1,0 +1,81 @@
+package app.liverelay.core.recovery
+
+import app.liverelay.core.model.LiveJson
+import kotlinx.coroutines.*
+import kotlinx.serialization.Serializable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+@Serializable data class Hello(
+    val deviceId: String, val name: String, val platform: String, val appVersion: String,
+    val protocol: List<Int>, val schemaRead: List<Int>, val dbEpoch: String,
+)
+@Serializable data class Beat(
+    val phase: String, val roomId: String? = null, val connected: Boolean = false, val lastServerTime: Long? = null,
+    /** Milliseconds since the last event, by the sender's own clock, so the two clocks need not agree. */
+    val quietFor: Long? = null, val updating: Boolean = false,
+    /** Technical numbers for the other app's Diagnostics screen. Only sent when the user has switched that on. */
+    val report: Map<String, String>? = null,
+)
+@Serializable data class Span(val from: Long, val to: Long, val open: Boolean = false)
+@Serializable data class Digest(val bucket: Long, val count: Int, val xor: String)
+@Serializable data class Summary(
+    val roomId: String, val handle: String, val streamerId: String? = null, val title: String? = null, val startedAt: Long? = null,
+    val status: String, val endedAt: Long? = null, val spans: List<Span>, val maxSeq: Long, val digests: List<Digest>,
+)
+@Serializable data class Wire(val seq: Long, val body: String)
+@Serializable data class LeaseMsg(val op: String, val id: String = "", val roomId: String? = null, val ttlMs: Long = 0, val granted: Boolean = false, val reason: String? = null)
+
+/** Every message between the two apps. Unknown fields and unknown [t] values are ignored, so versions can differ. */
+@Serializable data class Msg(
+    val t: String, val id: Long = 0, val re: Long = 0, val hello: Hello? = null, val beat: Beat? = null, val room: String? = null, val mode: String? = null,
+    val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
+    val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null,
+)
+
+class PeerError(message: String) : Exception(message)
+
+/** Requests and answers in both directions over one connection. */
+class PeerSession(private val link: SecureLink, private val handle: suspend (Msg) -> Msg?) {
+    val transport get() = link.transport
+    private val ids = AtomicLong(1)
+    private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Msg>>()
+
+    suspend fun send(m: Msg) {
+        val plain = LiveJson.encodeToString(Msg.serializer(), m).toByteArray()
+        link.send(if (plain.size > 1024) byteArrayOf(1) + Crypto.gzip(plain) else byteArrayOf(0) + plain)
+    }
+
+    suspend fun request(m: Msg, timeoutMs: Long = 30_000): Msg {
+        val id = ids.getAndIncrement(); val answer = CompletableDeferred<Msg>()
+        waiting[id] = answer
+        try {
+            send(m.copy(id = id))
+            val r = withTimeoutOrNull(timeoutMs) { answer.await() } ?: throw PeerError("The other app did not answer")
+            r.error?.let { throw PeerError(it) }
+            return r
+        } finally { waiting.remove(id) }
+    }
+
+    /** Runs until the connection ends. */
+    suspend fun run() = try {
+        coroutineScope {
+            while (true) {
+                val frame = link.receive() ?: break
+                val plain = if (frame[0] == 1.toByte()) Crypto.gunzip(frame.copyOfRange(1, frame.size), 2 * MAX_FRAME) else frame.copyOfRange(1, frame.size)
+                val m = LiveJson.decodeFromString(Msg.serializer(), plain.toString(Charsets.UTF_8))
+                if (m.re != 0L) waiting[m.re]?.complete(m)
+                else launch {
+                    val answer = try { handle(m) } catch (e: CancellationException) { throw e } catch (e: Exception) { Msg("ERROR", error = e.message ?: e.javaClass.simpleName) }
+                    if (m.id != 0L) runCatching { send((answer ?: Msg("ERROR", error = "UNSUPPORTED")).copy(re = m.id, id = 0)) }
+                }
+            }
+            coroutineContext.cancelChildren()
+        }
+    } finally {
+        link.close()
+        waiting.values.forEach { it.completeExceptionally(PeerError("Connection to the other app was lost")) }
+    }
+
+    fun close() = link.close()
+}

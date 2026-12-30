@@ -1,0 +1,3 @@
+-- 1 to 2: gift pictures and badges. Only adds columns; everything recorded before stays as it is.
+ALTER TABLE gift_tx ADD COLUMN gift_icon TEXT;
+ALTER TABLE gifter ADD COLUMN badges TEXT;

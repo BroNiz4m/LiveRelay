@@ -1,0 +1,365 @@
+package app.liverelay.core.app
+
+import app.liverelay.core.alerts.*
+import app.liverelay.core.diag.Diagnostics
+import app.liverelay.core.model.*
+import app.liverelay.core.monitor.*
+import app.liverelay.core.players.*
+import app.liverelay.core.recovery.*
+import app.liverelay.core.proto.Normalizer
+import app.liverelay.core.sim.SimConnector
+import app.liverelay.core.sim.SimFactory
+import app.liverelay.core.sim.SimUser
+import app.liverelay.core.store.*
+import app.liverelay.core.update.*
+import app.liverelay.db.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import java.io.File
+
+/** What the two platforms do differently. */
+interface Platform {
+    val name: String
+    val deviceName: String
+    val version: String
+    val dataDir: File
+    fun openStore(mode: Mode, fileName: String = mode.file): LiveStore
+    val connector: (apiKey: () -> String?) -> LiveConnector
+    val relay: RelayDialer?
+    val isHost: Boolean
+    /** True when the system still asks the user after [install] and then ends this app itself: recording goes on until that moment. */
+    val installerAsksFirst: Boolean get() = false
+    /** Only test builds return true. The signature is checked either way. */
+    val plainHttpUpdates: Boolean get() = false
+    val updateUrl: String
+    val updateKey: String
+    fun asset(m: Manifest): Asset?
+    /** Plays one sound and returns when it has finished. Throws when it cannot be played. */
+    suspend fun play(job: SoundJob)
+    /** Where the streamer's own sounds are kept. */
+    val soundsDir: File get() = File(dataDir, "sounds")
+    /** Reads a sound file of any kind this system understands. */
+    suspend fun decode(file: File): Pcm = Pcm.fromWav(file.readBytes())
+    /** Sounds packed into a build made for one person. The public builds have none. */
+    fun starterSounds(): Map<AlertKind, ByteArray> = emptyMap()
+    /** Starts the system installer. Returns an error text, or null when it was started. */
+    suspend fun install(file: File, m: Manifest): String?
+}
+
+/** How the screens look; AUTO follows the phone or Windows. */
+@Serializable enum class Look(val label: String) { LIGHT("Light"), DARK("Dark"), AUTO("Automatic") }
+
+@Serializable
+data class AppSettings(
+    val apiKey: String = "", val waitForLive: Boolean = false, val relayUrl: String = "", val alertsOnThisDevice: Boolean = true, val rawDays: Int = 7,
+    val autoCheckUpdates: Boolean = true, val simulationAlerts: Boolean = true, val shareDiagnostics: Boolean = false, val alerts: AlertConfig = AlertConfig(),
+    /** The user does not want to be asked again to allow pop-ups. */
+    val popupHintOff: Boolean = false,
+    /** TikTok usernames that may use the player commands without being a moderator. */
+    val playerHelpers: List<String> = emptyList(),
+    val look: Look = Look.LIGHT,
+)
+
+/** Everything a screen needs about one session, read in one go. */
+data class Snapshot(
+    val mode: Mode, val session: Session?, val stats: SessionStats?, val gifters: List<Gifter>, val activity: List<LiveStore.Activity>, val coverage: Coverage,
+    val giftTypes: List<GiftTypeTotals>, val viewers: List<Pair<Long, Long>>, val giftTimes: List<Pair<Long, Long>>, val takenAt: Long,
+) {
+    /** Length of the LIVE so far, or of what we watched when TikTok did not say when it began. */
+    val durationMs: Long? get() = session?.let { s -> val start = s.live_started_at ?: coverage.segments.firstOrNull()?.from ?: return@let null
+        maxOf(0, (s.live_ended_at ?: if (s.status == LiveStore.ACTIVE) takenAt else coverage.segments.lastOrNull()?.to ?: takenAt) - start) }
+    /** False until the database has been read once: "nothing recorded" would be a false alarm before that. */
+    val loaded get() = takenAt > 0
+    companion object { fun empty(mode: Mode) = Snapshot(mode, null, null, emptyList(), emptyList(), Coverage(emptyList(), false), emptyList(), emptyList(), emptyList(), 0) }
+}
+
+data class Notice(val text: String, val error: Boolean = false, val at: Long = System.currentTimeMillis())
+
+/** The whole application without its screens. Android and Windows run the same instance of this class. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppCore(val platform: Platform, private val scope: CoroutineScope) {
+    val diag = Diagnostics(File(platform.dataDir, "logs"))
+    private val guard = CoroutineExceptionHandler { _, e -> diag.error("app", "${e.javaClass.simpleName}: ${e.message}") }
+    private val bg = CoroutineScope(scope.coroutineContext + Dispatchers.Default + guard)
+
+    inner class Lane(val mode: Mode, val connector: LiveConnector, val store: LiveStore, val diag: Diagnostics) {
+        init { store.helpers = { settings.value.playerHelpers } }
+        val monitor = Monitor(store, connector, bg, diag)
+        val alerts = AlertEngine(AlertConfig(), slots = { popupPlaces }) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
+        internal fun log(key: String?, kind: AlertKind, outcome: AlertOutcome, detail: String?) = store.update { it.insertDelivery(monitor.state.value.sessionId, key, kind.name, outcome.name, store.clock(), detail) }
+    }
+    /** How many pop-ups fit on the screen at once. Set by the platform: three upright, two sideways. */
+    @Volatile var popupPlaces = 3
+
+    val production: Lane = Lane(Mode.PRODUCTION, platform.connector { settings.value.apiKey }, platform.openStore(Mode.PRODUCTION), diag)
+    val settings: MutableStateFlow<AppSettings> = MutableStateFlow(production.store.setting(SETTINGS)?.let { runCatching { LiveJson.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }?.let { it.copy(alerts = it.alerts.cleaned()) } ?: AppSettings(alertsOnThisDevice = platform.name == "android"))
+    /** Sessions run in these two never touch the production database; each has its own file. */
+    val observer by lazy { Lane(Mode.OBSERVER, platform.connector { settings.value.apiKey }, platform.openStore(Mode.OBSERVER), Diagnostics(null)) }
+    private var sim: SimConnector? = null
+    private val simState = MutableStateFlow<Lane?>(null)
+    private var simLane: Lane? get() = simState.value; set(v) { simState.value = v }
+    private var simAlerts: Job? = null
+    private val simStore by lazy { platform.openStore(Mode.SIMULATION) }
+
+    private val _mode = MutableStateFlow(Mode.PRODUCTION)
+    val mode: StateFlow<Mode> = _mode
+    private val laneFlow = MutableStateFlow(production)
+    val lane: StateFlow<Lane> = laneFlow
+    val monitorState: StateFlow<MonitorState> = laneFlow.flatMapLatest { it.monitor.state }.stateIn(bg, SharingStarted.Eagerly, MonitorState())
+    /** A past session chosen by the user; null follows the current one. */
+    val viewing = MutableStateFlow<String?>(null)
+    val notice = MutableStateFlow<Notice?>(null)
+    @Volatile private var updating = false
+
+    val peers = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay)
+    // ------------------------------------------------------------------ sounds and pop-ups
+
+    private val library = SoundLibrary(platform.soundsDir)
+    /** Every sound the streamer added, as used in [AlertRule.sound]. */
+    val sounds = MutableStateFlow(library.list())
+    /** Tries out settings: same rules, same pop-ups, same sounds, nothing stored. */
+    private val trial = AlertEngine(AlertConfig(), slots = { popupPlaces })
+    /** Two sounds never play over each other, whatever they belong to. */
+    private val speaker = Mutex()
+    /** True while the streamer drags the pop-up to where it should be. */
+    val placing = MutableStateFlow(false)
+    /** True while the player list is on the phone's screen: pop-ups would cover the player who is next. Sounds go on. */
+    val popupsInTheWay = MutableStateFlow(false)
+    /** LiveRelay itself is in front, so its own words must not show through the pop-ups. Not set where the see-through is chosen. */
+    val inFront = MutableStateFlow(false)
+    /** What is to be drawn above everything else right now. */
+    val popups: StateFlow<List<AlertCard>> = combine(production.alerts.cards, trial.cards, simState.flatMapLatest { it?.alerts?.cards ?: flowOf(emptyList()) }, popupsInTheWay) { real, test, sim, hide ->
+        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(popupPlaces) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
+
+    val updater = Updater(platform.updateUrl, platform.updateKey, platform.version, File(platform.dataDir, "updates"), platform::asset, platform.plainHttpUpdates)
+
+    val snapshot: StateFlow<Snapshot> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
+        flow {
+            combine(l.store.revision, l.monitor.state.map { it.sessionId }.distinctUntilChanged(), ticker()) { _, _, _ -> }.conflate().collect {
+                val t = System.nanoTime()
+                emit(read(l, v))
+                // The bigger the session, the less often it is read: never more than a quarter of one core.
+                delay(((System.nanoTime() - t) / 1_000_000 * 3).coerceIn(400, 5_000))
+            }
+        }
+    }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(2_000), Snapshot.empty(Mode.PRODUCTION))
+
+    private fun shown(l: Lane, viewed: String?): String? = viewed ?: l.monitor.state.value.sessionId ?: l.store.sessions().firstOrNull()?.id
+
+    /** The player list of the LIVE on screen. Read only when it changed. */
+    val players: StateFlow<PlayerList> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
+        combine(l.store.playersRevision, l.monitor.state.map { it.sessionId }.distinctUntilChanged()) { _, _ ->
+            val id = shown(l, v) ?: return@combine PlayerList()
+            val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
+            PlayerList(id, waiting, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList())
+        }
+    }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.Eagerly, PlayerList())
+    private fun onPlayers(f: (LiveStore, String) -> Unit) { val l = lane.value; val id = players.value.sessionId ?: return; bg.launch(Dispatchers.IO) { f(l.store, id) } }
+    fun setPlayer(gameId: String, state: String) = onPlayers { s, id -> s.setPlayer(id, gameId, state) }
+    fun addPlayers(new: List<PlayerCommand.Add>) = onPlayers { s, id -> s.addPlayers(id, new) }
+    fun bringPlayers() = onPlayers { s, id -> s.bringPlayers(id) }
+    /** Lets somebody without TikTok's moderator mark use the commands, also for what they wrote earlier in this LIVE. */
+    fun allowHelper(username: String): Boolean {
+        val name = Monitor.cleanUsername(username) ?: return false
+        saveSettings { it.copy(playerHelpers = (it.playerHelpers + name).distinct()) }; onPlayers { s, id -> s.replayCommands(id) }; return true
+    }
+    fun removeHelper(username: String) = saveSettings { it.copy(playerHelpers = it.playerHelpers - username) }
+
+    /** Keeps the clock and coverage moving while nothing happens. */
+    private fun ticker() = flow { while (true) { emit(Unit); delay(1_000) } }
+
+    private fun read(l: Lane, viewed: String?): Snapshot {
+        val state = l.monitor.state.value
+        val id = shown(l, viewed) ?: return Snapshot.empty(l.mode).copy(takenAt = System.currentTimeMillis())
+        val now = System.currentTimeMillis() + state.serverOffset
+        return Snapshot(l.mode, l.store.session(id), l.store.stats(id), l.store.gifters(id), l.store.activity(id, 200), l.store.coverage(id, now), l.store.giftTypes(id), l.store.viewerSeries(id), l.store.giftTimes(id), now)
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    private var started = false
+    /** Safe to call again. Continues monitoring if it was running when the app last stopped. */
+    @Synchronized fun start() {
+        if (started) return
+        started = true
+        diag.info("app", "LiveRelay ${platform.version} started on ${platform.name}")
+        val update = Updater.afterRestart(production.store)
+        update?.let { (p, ok) -> notice.value = if (ok) Notice("Updated to ${platform.version}") else Notice("The update to ${p.to} was not installed. Version ${platform.version} is still running.", true); diag.info("update", "Update ${p.from} -> ${p.to}: ${if (ok) "installed" else "not installed"}") }
+        attachAlerts(production); bg.launch { perform(trial, null) }
+        bg.launch { settings.collect { s -> production.alerts.configure(s.alerts.copy(enabled = s.alerts.enabled && s.alertsOnThisDevice)); simLane?.alerts?.configure(s.alerts.copy(enabled = s.simulationAlerts)) } }
+        bg.launch(Dispatchers.IO) { addStarterSounds() }
+        bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
+        bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() } }
+        bg.launch(Dispatchers.IO) { peers.start() }
+        val resumed = production.monitor.resumeIfWanted()
+        update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
+        if (settings.value.autoCheckUpdates) bg.launch { while (true) { if (updater.state.value.let { it is UpdateState.Idle || it is UpdateState.UpToDate || it is UpdateState.Failed }) updater.check(); delay(6 * 3_600_000L) } }
+    }
+
+    /** The other app is told only after we record again and have pulled what we missed, or after two minutes. */
+    private suspend fun giveBack(leaseId: String, resumed: Boolean) {
+        if (resumed) withTimeoutOrNull(120_000) {
+            production.monitor.state.first { it.phase == Phase.CONNECTED }
+            val room = production.monitor.state.value.roomId!!
+            peers.peers.first { l -> l.any { it.online } }
+            while (runCatching { peers.syncNow(room) }.isFailure) delay(2_000)
+        } else withTimeoutOrNull(60_000) { peers.peers.first { l -> l.any { it.online } } }
+        peers.resumed(leaseId)
+        diag.info("update", "Told the backup app that monitoring is back")
+    }
+
+    internal fun beat(): Beat {
+        val s = production.monitor.state.value
+        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null)
+    }
+    /** Numbers only: no names, addresses or keys. */
+    private fun sharedReport(s: MonitorState) = linkedMapOf("State" to s.phase.label, "Events per second" to "%.1f (1 min) · %.1f (5 min)".format(diag.rate(60), diag.rate(300)), "Connected / reconnected" to "${diag.connects} / ${diag.reconnects}",
+        "Stored" to "${diag.stored.get()}", "Duplicates ignored" to "${diag.duplicates.get()}", "Could not be read" to "${diag.decodeErrors.get()}", "Database" to "${databaseBytes() / 1_048_576} MB")
+    private fun leaseBusy() = peers.leases.isUpdating
+
+    // ------------------------------------------------------------------ monitoring
+
+    fun connect(username: String) { viewing.value = null; val l = lane.value; if (l.mode != Mode.SIMULATION) l.monitor.start(username, settings.value.waitForLive) }
+    /** Called by the platform when a network appears. */
+    fun networkBack() { production.monitor.networkBack(); peers.networkBack() }
+    fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear() } }
+    fun saveSettings(f: (AppSettings) -> AppSettings) { settings.update(f)
+        // Always the newest state: a slider saves many times in a row, and the writes may overtake each other.
+        bg.launch(Dispatchers.IO) { synchronized(settings) { production.store.putSetting(SETTINGS, LiveJson.encodeToString(AppSettings.serializer(), settings.value)) } } }
+
+    /** Changes what is shown. Production monitoring keeps running whatever is on screen. */
+    fun switchMode(m: Mode) {
+        if (m != Mode.OBSERVER && _mode.value == Mode.OBSERVER) bg.launch { observer.monitor.stop() }
+        if (m != Mode.SIMULATION) stopSimulation()
+        viewing.value = null; _mode.value = m
+        laneFlow.value = when (m) { Mode.PRODUCTION -> production; Mode.OBSERVER -> observer; Mode.SIMULATION -> simLane ?: newSim(5.0, null) }
+    }
+
+    private fun attachAlerts(l: Lane): Job = bg.launch { perform(l.alerts, l); l.monitor.live.collect { e -> l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) } } }
+
+    /** Moves the pop-ups and plays the sounds of one engine. Sleeps while nothing happens. */
+    private fun CoroutineScope.perform(e: AlertEngine, l: Lane?) {
+        launch { while (true) { e.active.first { it }; e.tick(); delay(100) } }
+        launch {
+            while (true) {
+                e.active.first { it }
+                val job = e.nextSound(); if (job == null) { delay(50); continue }
+                val r = runCatching { speaker.withLock { withTimeout(30_000) { if (job.sound.isNotEmpty() && !library.exists(job.sound)) error("the sound file is missing"); platform.play(job) } } }
+                currentCoroutineContext().ensureActive()
+                r.exceptionOrNull()?.let { diag.warn("alerts", "Could not play ${job.kind}: ${it.message}"); if (l == null) notice.value = Notice("This sound could not be played: ${it.message}", true) }
+                l?.log(job.eventKey, job.kind, if (r.isSuccess) AlertOutcome.PLAYED else AlertOutcome.FAILED, r.exceptionOrNull()?.message)
+            }
+        }
+    }
+
+    fun saveAlerts(f: (AlertConfig) -> AlertConfig) = saveSettings { it.copy(alerts = f(it.alerts)) }
+
+    /** Copies a sound file into the app, without the silence around it and as loud as the others. */
+    suspend fun addSound(name: String, file: File): String = withContext(Dispatchers.IO) { require(file.length() in 1..20L * 1024 * 1024) { "The file is empty or larger than 20 MB" }; library.add(name, platform.decode(file)).also { sounds.value = library.list() } }
+    fun deleteSound(sound: String) { library.delete(sound); sounds.value = library.list(); saveAlerts { it.withoutSound(sound) } }
+
+    /** Each packed sound is offered once, to an alert that has none: what the streamer chose stays. */
+    private fun addStarterSounds() {
+        val done = production.store.setting(STARTER)?.split(',').orEmpty(); val new = platform.starterSounds().filterKeys { it.name !in done }
+        for ((k, wav) in new) try { val s = library.add(k.label, Pcm.fromWav(wav)); sounds.value = library.list(); saveAlerts { if (it.rule(k).sound.isEmpty()) it.withSound(k, s) else it } } catch (e: Exception) { diag.warn("alerts", "Packed sound ${k.label}: ${e.message}") }
+        if (new.isNotEmpty()) production.store.putSetting(STARTER, (done + new.keys.map { it.name }).joinToString(","))
+    }
+
+    private val sample = SimFactory(System.currentTimeMillis() and 0xffff); private val reader = Normalizer("trial"); private var samples = 0
+    private fun trySettings(c: AlertConfig, raw: RawMessage) { trial.configure(c); (reader.normalize(raw, "0") as? Normalizer.Result.Event)?.let { trial.offer(it.event) } }
+
+    /** Shows and plays one alert exactly as a real one, also when it is switched off, without storing anything. */
+    fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null) = bg.launch {
+        if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@launch }
+        val u = sample.users[samples % 12].copy(id = 6_700_000_000_000_000_000L + samples++); val a = settings.value.alerts
+        val c = a.copy(minGiftCoins = 0, giftRules = if (giftName == null) emptyList() else listOf(GiftRule(giftName, rule))).let { if (giftName == null) it.with(kind, rule.copy(enabled = true)) else it }
+        trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER -> chat(u, "") } })
+    }
+    private var rush: Job? = null
+    /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */
+    fun previewRush() { rush?.cancel(); trial.clear(); rush = bg.launch {
+        val c = settings.value.alerts.let { it.copy(minGiftCoins = 0, giftRules = emptyList(), gift = it.gift.copy(enabled = true), follow = it.follow.copy(enabled = true)) }
+        fun who(n: Int, name: String) = SimUser(6_800_000_000_000_000_000L + n, name.lowercase(), name)
+        val ali = sample.nextGroup(); val siti = sample.nextGroup()
+        for (t in 0..20) { if (t < 20) trySettings(c, sample.gift(who(1, "Ali"), SimFactory.ROSE, t + 1, t == 19, ali)); if (t in 2..16) trySettings(c, sample.gift(who(2, "Siti"), SimFactory.FINGER_HEART, t - 1, t == 16, siti))
+            if (t == 8) trySettings(c, sample.follow(who(3, "Farah"))); if (t == 12) trySettings(c, sample.follow(who(4, "Daniel"))); delay(250) }
+    } }
+
+    // ------------------------------------------------------------------ simulation
+
+    private fun newSim(rate: Double, dropAfterSec: Int?): Lane {
+        val c = SimConnector(rate, dropAfterSec); sim = c
+        return Lane(Mode.SIMULATION, c, simStore, Diagnostics(null)).also { it.alerts.configure(settings.value.alerts.copy(enabled = settings.value.simulationAlerts)); simAlerts?.cancel(); simAlerts = attachAlerts(it); simLane = it }
+    }
+    fun startSimulation(rate: Double, dropAfterSec: Int? = null) { val old = simLane; bg.launch { old?.monitor?.stop() }; val l = newSim(rate, dropAfterSec); viewing.value = null; _mode.value = Mode.SIMULATION; laneFlow.value = l; l.monitor.start("simulated.live") }
+    fun stopSimulation() { simLane?.let { l -> bg.launch { l.monitor.stop(); l.alerts.clear() } } }
+    fun inject(build: app.liverelay.core.sim.SimFactory.() -> List<RawMessage>) { sim?.make(build) }
+
+    val selfTests = SelfTests({ name -> platform.openStore(Mode.SIMULATION, name) }, platform.dataDir)
+
+    // ------------------------------------------------------------------ recovery and updates
+
+    suspend fun recover(room: String, peerId: String? = null): SyncReport = peers.syncNow(room, peerId)
+
+    fun exportBundle(sessionId: String, peerId: String?, password: String?): ByteArray {
+        val room = sessionId.substringAfter(':'); val p = peerId?.let { id -> production.store.read { it.peerById(id).executeAsOneOrNull() } }
+        return Bundle.export(production.store, room, p?.peer_id, p?.let { Crypto.unb64(it.secret) }, if (p == null) password else null)
+    }
+    fun importBundle(file: ByteArray, password: String?): Pair<String, SyncReport> = Bundle.import(production.store, file, { id -> production.store.read { it.peerById(id).executeAsOneOrNull() }?.let { Crypto.unb64(it.secret) } }, password)
+
+    sealed interface InstallAnswer { data object Started : InstallAnswer; data class NoBackup(val reason: String) : InstallAnswer; data class Failed(val reason: String) : InstallAnswer }
+
+    /**
+     * Installs a verified update. While a LIVE is being recorded the paired app is first asked to stand in; if there is
+     * none, nothing happens until the user accepts the gap ([withoutBackup]).
+     */
+    suspend fun install(withoutBackup: Boolean = false): InstallAnswer {
+        val ready = updater.state.value as? UpdateState.Ready ?: return InstallAnswer.Failed("No update has been downloaded")
+        if (!updater.stillValid(ready.m, ready.file)) { updater.set(UpdateState.Failed("The downloaded file was changed. Download it again.", ready.m)); return InstallAnswer.Failed("The downloaded file was changed. Download it again.") }
+        if (peers.leases.isGuarding) return InstallAnswer.Failed("The other app is updating and relies on this one. Try again when it is back.")
+        val room = production.monitor.state.value.let { if (it.phase.active) it.roomId else null }
+        var lease: LeaseMsg? = null
+        if (room != null && !withoutBackup) {
+            val old = peers.peers.value.firstOrNull { it.online && it.hello != null && Updater.compare(it.hello.appVersion, ready.m.minCompatiblePeer) < 0 }
+            if (old != null) return InstallAnswer.NoBackup("Version ${ready.m.version} cannot exchange data with ${old.name} (${old.hello!!.appVersion}).")
+            lease = peers.requestLease(room)
+            if (!lease.granted) return InstallAnswer.NoBackup(explainLease(lease.reason))
+        }
+        updating = true
+        updater.set(UpdateState.Installing(ready.m))
+        if (!platform.installerAsksFirst) production.monitor.halt("UPDATE")
+        Updater.checkpoint(production.store, ready.m, lease?.id)
+        val problem = platform.install(ready.file, ready.m) ?: return InstallAnswer.Started
+        installAborted(problem)
+        return InstallAnswer.Failed(problem)
+    }
+
+    /** The user cancelled the installer or it failed: carry on as if nothing had happened. */
+    suspend fun installAborted(reason: String) {
+        val pending = Updater.afterRestart(production.store)
+        updating = false
+        (updater.state.value as? UpdateState.Installing)?.let { updater.set(UpdateState.Failed(reason, it.m)) }
+        diag.warn("update", "Not installed: $reason")
+        if (!production.monitor.state.value.phase.active) production.monitor.resumeIfWanted()
+        pending?.first?.leaseId?.let { peers.resumed(it) }
+    }
+    private fun explainLease(r: String?) = when (r) { "NOT_MONITORING_THIS_LIVE" -> "The paired app is not recording this LIVE."; "UPDATING_MYSELF" -> "The paired app is updating too."; "ALREADY_GRANTED" -> "The paired app already stands in for another device."; null -> "No paired app answered."; else -> "$r." }
+
+    // ------------------------------------------------------------------ support
+
+    fun debugReport(): String {
+        val s = production.store; val st = production.monitor.state.value
+        return diag.export(linkedMapOf(
+            "app" to platform.version, "platform" to platform.name, "java" to (System.getProperty("java.vm.version") ?: ""), "os" to "${System.getProperty("os.name")} ${System.getProperty("os.version")}",
+            "phase" to st.phase.name, "detail" to (st.detail ?: ""), "signs today" to production.monitor.signsToday().toString(), "sessions" to s.sessions().size.toString(), "events" to s.read { it.eventCount().executeAsOne() }.toString(),
+            "raw messages" to s.read { it.rawCount().executeAsOne() }.toString(), "database check" to s.integrityCheck(), "quarantined" to s.read { it.quarantineCount().executeAsOne() }.toString(),
+            "paired apps" to peers.peers.value.joinToString { "${it.hello?.platform ?: "?"} ${it.hello?.appVersion ?: "?"} online=${it.online} ${it.transport ?: ""} ${it.problem ?: ""}" }, "update" to updater.state.value.javaClass.simpleName,
+        ))
+    }
+    fun databaseBytes() = File(platform.dataDir, Mode.PRODUCTION.file).length() + File(platform.dataDir, Mode.PRODUCTION.file + "-wal").length()
+
+    private companion object { const val SETTINGS = "app_settings"; const val STARTER = "starter_sounds" }
+}

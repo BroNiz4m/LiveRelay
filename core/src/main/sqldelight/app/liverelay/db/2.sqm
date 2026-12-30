@@ -1,0 +1,15 @@
+-- 2 to 3: the player list. Only adds a table.
+CREATE TABLE player (
+  session_id TEXT NOT NULL,
+  game_id TEXT NOT NULL COLLATE NOCASE,
+  name TEXT NOT NULL,
+  server TEXT,
+  state TEXT NOT NULL,
+  pos INTEGER NOT NULL,
+  added_by TEXT,
+  added_at INTEGER NOT NULL,
+  done_at INTEGER,
+  command_at INTEGER NOT NULL,
+  comment_key TEXT,
+  PRIMARY KEY (session_id, game_id)
+);

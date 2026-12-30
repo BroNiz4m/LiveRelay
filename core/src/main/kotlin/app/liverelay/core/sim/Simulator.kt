@@ -1,0 +1,117 @@
+package app.liverelay.core.sim
+
+import app.liverelay.core.model.*
+import app.liverelay.core.monitor.*
+import app.liverelay.core.proto.PbWriter
+import kotlinx.coroutines.*
+import kotlin.random.Random
+
+/** [icon] is the name of the gift's picture on TikTok's public image server; the picture itself is not part of the app. */
+data class SimGift(val id: Long, val name: String, val coins: Int, val streakable: Boolean, val icon: String? = null)
+data class SimUser(val id: Long, val handle: String, val nickname: String, val badges: Badges = Badges())
+
+/**
+ * Builds TikTok-format messages so that test events travel through the same decoder, store and alert code as real
+ * ones. Nothing here opens a network connection: simulated events cannot reach TikTok. The screens may still load the
+ * public pictures of the gifts.
+ */
+class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_000_001L, var now: () -> Long = System::currentTimeMillis) {
+    val rnd = Random(seed)
+    private var msg = 7_100_000_000_000_000_000L + (seed and 0xffff) * 1_000_000_000L
+    private var group = 1_000L * (seed and 0xffff) + 1
+    val users = List(5000) { SimUser(6_900_000_000_000_000_000L + it, "sim_user_$it", NAMES[it % NAMES.size] + if (it < NAMES.size) "" else " $it",
+        Badges(superFan = it % 9 == 2, subscriber = it % 13 == 5, moderator = it == 7, fanLevel = if (it % 3 == 2) 1 + it % 30 else null)) }
+
+    fun nextGroup() = group++
+    private fun raw(method: String, time: Long, build: PbWriter.(PbWriter.() -> Unit) -> Unit): RawMessage {
+        val id = msg++
+        val common: PbWriter.() -> Unit = { str(1, method); long(2, id); long(3, roomId); long(4, time) }
+        return RawMessage(method, PbWriter().apply { build(common) }.toByteArray(), now())
+    }
+    private fun PbWriter.user(n: Int, u: SimUser) = msg(n) {
+        long(1, u.id); str(3, u.nickname); str(38, u.handle); val b = u.badges
+        fun badge(scene: Int, picture: String, level: Int? = null) = msg(64) { int(1, 1); int(3, scene); level?.let { l -> msg(12) { str(5, "$l") } }; msg(20) { msg(2) { str(1, "https://simulated.invalid/$picture.png") } } }
+        if (b.moderator) badge(1, "moderator"); if (b.subscriber) badge(4, "sub_1"); b.fanLevel?.let { badge(10, "fans_level", it) }; if (b.superFan) badge(10, "superfan_badge")
+    }
+
+    fun gift(u: SimUser, g: SimGift, repeat: Int = 1, end: Boolean = !g.streakable, groupId: Long? = nextGroup(), time: Long = now(), groupCount: Int = 1) =
+        raw("WebcastGiftMessage", time) { c ->
+            msg(1, c); long(2, g.id); int(4, groupCount); int(5, repeat); user(7, u); bool(9, end); long(11, groupId)
+            msg(15) { g.icon?.let { i -> msg(1) { str(1, "https://p16-webcast.tiktokcdn.com/img/maliva/webcast-va/$i~tplv-obj.webp") } }; long(5, g.id); bool(10, g.streakable); int(11, if (g.streakable) 1 else 2); int(12, g.coins); str(16, g.name) }
+        }
+
+    /** A full streak: counts 1..n, then the end marker. */
+    fun streak(u: SimUser, g: SimGift, n: Int, time: Long = now(), stepMs: Long = 300): List<RawMessage> {
+        val id = nextGroup()
+        return (1..n).map { gift(u, g, it, false, id, time + it * stepMs) } + gift(u, g, n, true, id, time + (n + 1) * stepMs)
+    }
+
+    fun follow(u: SimUser, time: Long = now()) = social(u, "pm_main_follow_message_viewer_2", time)
+    fun share(u: SimUser, time: Long = now()) = social(u, "pm_mt_guidance_share", time)
+    private fun social(u: SimUser, key: String, time: Long) = raw("WebcastSocialMessage", time) { c -> msg(1) { c(); msg(8) { str(1, key) } }; user(2, u) }
+    fun like(u: SimUser, count: Int, total: Long, time: Long = now()) = raw("WebcastLikeMessage", time) { c -> msg(1, c); int(2, count); long(3, total); user(5, u) }
+    fun viewers(n: Long, time: Long = now()) = raw("WebcastRoomUserSeqMessage", time) { c -> msg(1, c); long(3, n); long(7, n * 3) }
+    fun subscribe(u: SimUser, months: Int = 1, time: Long = now()) = raw("WebcastSubNotifyMessage", time) { c -> msg(1, c); user(2, u); int(4, months) }
+    fun superFan(u: SimUser, time: Long = now()) = raw("WebcastBarrageMessage", time) { c -> msg(1, c); msg(5) { str(1, "ttlive_superFan_commentNotif_superFanJoined") }; user(50, u) }
+    fun control(action: Int, time: Long = now()) = raw("WebcastControlMessage", time) { c -> msg(1, c); int(2, action) }
+    fun chat(u: SimUser, text: String, time: Long = now()) = raw("WebcastChatMessage", time) { c -> msg(1, c); user(2, u); str(3, text) }
+    fun join(u: SimUser, time: Long = now()) = raw("WebcastMemberMessage", time) { c -> msg(1, c); user(2, u) }
+
+    companion object {
+        val ROSE = SimGift(5655, "Rose", 1, true, "eba3a9bb85c33e017f3648eaf88d7189")
+        val FINGER_HEART = SimGift(5487, "Finger Heart", 5, true, "a4c4dc437fd3a6632aba149769491f49.png")
+        val DONUT = SimGift(5879, "Doughnut", 30, true, "4e7ad6bdf0a1d860c538f38026d4e812")
+        val HAT = SimGift(6104, "Hat and Mustache", 99, false, "2f1e4f3f5c728ffbfa35705b480fdc92")
+        val GALAXY = SimGift(11046, "Galaxy", 1000, false)
+        val LION = SimGift(6369, "Lion", 29999, false, "4fb89af2082a290b37d704e20f4fe729")
+        val GIFTS = listOf(ROSE, FINGER_HEART, DONUT, HAT, GALAXY, LION)
+        private val NAMES = listOf("Aisyah", "小雨", "Danial 🎮", "Mei Ling", "Raj", "ياسمين", "Hafiz", "Siti", "Kumar", "Alex", "น้ำฝน", "Farah ✨")
+    }
+}
+
+/** A pretend LIVE for the Testing screen: the whole monitoring path runs, with no network at all. */
+class SimConnector(private val eventsPerSecond: Double, private val dropAfterSec: Int? = null, seed: Long = System.currentTimeMillis()) : LiveConnector {
+    private val roomId = 7_000_000_000_000_000_000L + (seed and 0xffffff)
+    private val factory = SimFactory(seed, roomId)
+    private val pending = ArrayDeque<List<RawMessage>>()
+    private var likes = 0L
+    private val startedAt = System.currentTimeMillis()
+
+    override suspend fun lookup(username: String) = Lookup.Live(Room(roomId.toString(), username, title = "Simulated LIVE", startedAt = startedAt))
+
+    fun inject(messages: List<RawMessage>) { synchronized(pending) { pending.addLast(messages) } }
+    fun make(build: SimFactory.() -> List<RawMessage>) = synchronized(pending) { pending.addLast(factory.build()) }
+
+    override suspend fun stream(room: Room, cursor: String?, sink: LiveConnector.Sink) {
+        sink.opened(System.currentTimeMillis())
+        val began = System.currentTimeMillis()
+        val step = 200L
+        var debt = 0.0
+        while (dropAfterSec == null || System.currentTimeMillis() - began < dropAfterSec * 1000L) {
+            debt += eventsPerSecond * step / 1000
+            val batch = ArrayList<RawMessage>()
+            synchronized(pending) {
+                while (debt >= 1) { batch += random(); debt -= 1 }
+                while (pending.isNotEmpty()) batch += pending.removeFirst()
+            }
+            if (batch.isNotEmpty()) sink.messages(batch, null)
+            delay(step)
+        }
+    }
+
+    private fun random(): List<RawMessage> = with(factory) {
+        val u = users[(rnd.nextDouble() * rnd.nextDouble() * 400).toInt()]
+        when (rnd.nextInt(100)) {
+            in 0..34 -> { val n = rnd.nextInt(1, 40); likes += n; listOf(like(u, n, likes)) }
+            in 35..54 -> listOf(chat(u, "Hello!"))
+            in 55..69 -> listOf(join(u))
+            in 70..77 -> listOf(viewers(150L + rnd.nextInt(60)))
+            in 78..84 -> listOf(follow(u))
+            in 85..88 -> listOf(share(u))
+            89 -> listOf(if (rnd.nextBoolean()) subscribe(u) else superFan(u))
+            in 90..96 -> streak(u, if (rnd.nextInt(4) == 0) SimFactory.FINGER_HEART else SimFactory.ROSE, rnd.nextInt(1, 12), stepMs = 20)
+            in 97..98 -> listOf(gift(u, SimFactory.HAT))
+            else -> listOf(gift(u, if (rnd.nextInt(5) == 0) SimFactory.LION else SimFactory.GALAXY))
+        }
+    }
+}

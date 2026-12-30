@@ -1,0 +1,39 @@
+package app.liverelay.core
+
+import app.liverelay.core.model.*
+import app.liverelay.core.proto.Normalizer
+import app.liverelay.core.sim.SimFactory
+import app.liverelay.core.store.*
+import app.liverelay.db.LiveDb
+import java.io.File
+import java.nio.file.Files
+import java.sql.DriverManager
+import kotlin.test.*
+
+/** Opens databases written by older versions. schema-v1.sql is the schema of version 1.0.0 as it was released for testing. */
+class MigrationTest {
+    private fun columns(db: File) = DriverManager.getConnection("jdbc:sqlite:${db.path}").use { c ->
+        val tables = c.createStatement().executeQuery("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").let { r -> buildList { while (r.next()) add(r.getString(1)) } }
+        val rest = c.createStatement().executeQuery("SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL ORDER BY name").let { r -> buildList { while (r.next()) add(r.getString(1) + r.getString(2).replace(Regex("\\s+"), " ")) } }
+        tables.associateWith { t -> c.createStatement().executeQuery("PRAGMA table_info($t)").let { r -> buildList { while (r.next()) add("${r.getString("name")} ${r.getString("type")} ${r.getInt("notnull")} ${r.getInt("pk")}") } }.sorted() } + ("indexes" to rest)
+    }
+
+    @Test fun `a version 1 database keeps everything and ends up like a new one`() {
+        val dir = Files.createTempDirectory("lr-mig").toFile(); val f = SimFactory(5, now = { T0 }); val old = File(dir, "old.db"); val fresh = File(dir, "new.db")
+        DriverManager.getConnection("jdbc:sqlite:${old.path}").use { c ->
+            javaClass.getResource("/schema-v1.sql")!!.readText().split(Regex(";\\s*(\\r?\\n|$)")).map { it.trim() }.filter { it.isNotEmpty() }.forEach { c.createStatement().execute(it) }
+            // Written the way 1.0.0 wrote them: no picture, no badges.
+            val e = (Normalizer("dev-a").normalize(f.gift(f.users[2], SimFactory.HAT, time = T0 + 5), ROOM) as Normalizer.Result.Event).event.let { it.copy(gift = it.gift!!.copy(icon = null), user = EventUser(it.user!!.id, it.user.handle, it.user.nickname)) }
+            val s = c.prepareStatement("INSERT INTO gifter VALUES ('s1', ?, 'sim_user_2', 'Danial', NULL, 1, 99, 0, $T0, $T0, 0)"); s.setString(1, e.user!!.id); s.execute()
+            c.prepareStatement("INSERT INTO gift_tx VALUES ('s1', ?, ?, ?, '6104', 'Hat and Mustache', 1, 99, $T0, $T0, 'FINAL', 'LOCAL', 0)").apply { setString(1, e.streakKey); setString(2, e.streakKey); setString(3, e.user!!.id) }.execute()
+            c.createStatement().execute("PRAGMA user_version = 1")
+        }
+        fileStore(old.path).run {
+            val g = gifters("s1").single(); assertEquals(99, g.total_coins); assertNull(g.badges); assertNull(transactions("s1", g.user_id).single().gift_icon)
+            // And it can be used at once.
+            val id = open(); feed(id, listOf(f.gift(f.users[2], SimFactory.ROSE, 1, true, time = T0 + 9))); assertTrue(gifters(id).single().badgeSet.superFan); assertNotNull(giftTypes(id).single().gift_icon); feed(id, listOf(f.chat(f.users[7], "!main Akim 737373737", T0 + 10))); assertEquals("Akim", players(id).single().name); close()
+        }
+        fileStore(fresh.path).close()
+        assertEquals(columns(fresh), columns(old)); assertTrue(File(old.path + ".v1.bak").length() > 0); assertEquals(3, LiveDb.Schema.version)
+    }
+}

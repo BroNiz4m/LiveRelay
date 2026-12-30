@@ -1,0 +1,27 @@
+# Turns the files of a branch called upload/v1.2.3 into the release v1.2.3 and removes the branch again.
+# The files are built and signed on the developer's computer: the keys never come here.
+name: Publish a release
+on:
+  push:
+    branches: ['upload/v*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the files, then create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME#upload/}"; version="${tag#v}"
+          [ "$(jq -r .version files/latest.json)" = "$version" ]
+          for kind in android desktop; do
+            url="$(jq -r ".$kind.url" files/latest.json)"
+            [ "$url" = "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$(basename "$url")" ]
+            echo "$(jq -r ".$kind.sha256" files/latest.json)  files/$(basename "$url")" | sha256sum -c -
+          done
+          test -s files/latest.json.sig
+          gh release create "$tag" files/* --target main --latest --title "LiveRelay $version" --notes-file notes.txt
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"

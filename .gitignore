@@ -1,0 +1,34 @@
+node_modules/
+poc/**/out/
+build/
+.gradle/
+local.properties
+*.jks
+*.keystore
+*.pem
+*.p12
+secrets.*
+.env
+*.db
+*.db-wal
+*.db-shm
+.kotlin/
+**/build/
+*.apk
+*.exe
+*.msi
+relay-worker/node_modules/
+dist/
+!docs/**/*.png
+
+# Signing: never commit
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+update-key*
+.wrangler/
+
+# Pictures of the design, 16 MB
+mockup/

@@ -1,0 +1,416 @@
+-- LiveRelay database schema v3. See docs/DATABASE_SCHEMA.md.
+-- L0: raw messages exactly as received (kept so a decoder fix can be re-run).
+CREATE TABLE raw_frame (
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  method TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  received_at INTEGER NOT NULL,
+  decode_status INTEGER NOT NULL
+);
+CREATE INDEX raw_frame_session ON raw_frame(session_id, id);
+
+CREATE TABLE session (
+  id TEXT NOT NULL PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  streamer_user_id TEXT,
+  streamer_handle TEXT NOT NULL,
+  title TEXT,
+  live_started_at INTEGER,
+  live_ended_at INTEGER,
+  first_monitored INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  rules_version INTEGER NOT NULL
+);
+
+CREATE TABLE monitor_span (
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  last_alive INTEGER NOT NULL,
+  end_reason TEXT,
+  app_version TEXT NOT NULL
+);
+CREATE INDEX span_session ON monitor_span(session_id, started_at);
+
+-- L1: canonical events. seq is the sync watermark; it never goes backwards.
+CREATE TABLE event (
+  seq INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  event_key TEXT NOT NULL,
+  key_kind TEXT NOT NULL,
+  type TEXT NOT NULL,
+  server_time INTEGER NOT NULL,
+  received_at INTEGER NOT NULL,
+  received_by TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  merge_conf TEXT NOT NULL,
+  user_id TEXT,
+  gift_id TEXT,
+  streak_key TEXT,
+  repeat_count INTEGER,
+  counter INTEGER,
+  body TEXT NOT NULL,
+  v INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX event_identity ON event(session_id, event_key);
+CREATE INDEX event_time ON event(session_id, server_time);
+CREATE INDEX event_type ON event(session_id, type, server_time);
+CREATE INDEX event_streak ON event(session_id, streak_key);
+CREATE INDEX event_gift_user ON event(session_id, user_id, server_time, event_key) WHERE type = 'GIFT';
+
+-- L2: gift transactions, derived from event.
+CREATE TABLE gift_tx (
+  session_id TEXT NOT NULL,
+  tx_key TEXT NOT NULL,
+  streak_key TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  gift_id TEXT NOT NULL,
+  gift_name TEXT,
+  quantity INTEGER NOT NULL,
+  unit_coins INTEGER,
+  first_time INTEGER NOT NULL,
+  last_time INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  to_guest INTEGER NOT NULL,
+  gift_icon TEXT,
+  PRIMARY KEY (session_id, tx_key)
+);
+CREATE INDEX gift_tx_user ON gift_tx(session_id, user_id);
+CREATE INDEX gift_tx_streak ON gift_tx(session_id, streak_key);
+CREATE INDEX gift_tx_state ON gift_tx(session_id, state);
+
+-- L3: one row per unique gifter, derived from gift_tx.
+CREATE TABLE gifter (
+  session_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  handle TEXT,
+  nickname TEXT,
+  avatar_url TEXT,
+  gift_count INTEGER NOT NULL,
+  total_coins INTEGER NOT NULL,
+  unknown_value_tx INTEGER NOT NULL,
+  first_gift_at INTEGER NOT NULL,
+  last_gift_at INTEGER NOT NULL,
+  has_peer_data INTEGER NOT NULL,
+  badges TEXT,
+  PRIMARY KEY (session_id, user_id)
+);
+
+CREATE TABLE alert_delivery (
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT,
+  event_key TEXT,
+  kind TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  detail TEXT
+);
+
+CREATE TABLE peer (
+  peer_id TEXT NOT NULL PRIMARY KEY,
+  role TEXT NOT NULL,
+  name TEXT NOT NULL,
+  secret TEXT NOT NULL,
+  host TEXT,
+  port INTEGER,
+  relay_url TEXT,
+  paired_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+
+CREATE TABLE sync_state (
+  session_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  peer_epoch TEXT NOT NULL,
+  acked_seq INTEGER NOT NULL,
+  last_sync_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, peer_id)
+);
+
+-- Every key ever received from a peer (merged or duplicate); basis for the digest check.
+CREATE TABLE event_peer_seen (
+  session_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  event_key TEXT NOT NULL,
+  server_time INTEGER NOT NULL,
+  PRIMARY KEY (session_id, peer_id, event_key)
+);
+
+CREATE TABLE recovery_run (
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  transport TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL,
+  received INTEGER NOT NULL,
+  merged INTEGER NOT NULL,
+  duplicates INTEGER NOT NULL,
+  quarantined INTEGER NOT NULL,
+  inside_overlap INTEGER NOT NULL,
+  divergent INTEGER NOT NULL,
+  result TEXT NOT NULL
+);
+
+CREATE TABLE quarantine (
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  peer_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  body TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
+-- People chosen by a moderator to play, in the order they were chosen. One row per game ID; a removed one stays as
+-- REMOVED. command_at is TikTok's time of the last comment about this ID: an older comment that arrives late changes nothing.
+CREATE TABLE player (
+  session_id TEXT NOT NULL,
+  game_id TEXT NOT NULL COLLATE NOCASE,
+  name TEXT NOT NULL,
+  server TEXT,
+  state TEXT NOT NULL,
+  pos INTEGER NOT NULL,
+  added_by TEXT,
+  added_at INTEGER NOT NULL,
+  done_at INTEGER,
+  command_at INTEGER NOT NULL,
+  comment_key TEXT,
+  PRIMARY KEY (session_id, game_id)
+);
+
+CREATE TABLE setting (
+  name TEXT NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE recent_user (
+  handle TEXT NOT NULL PRIMARY KEY,
+  last_used INTEGER NOT NULL
+);
+
+-- ---------- raw ----------
+insertRaw:
+INSERT INTO raw_frame(session_id, method, payload, received_at, decode_status) VALUES (?, ?, ?, ?, ?);
+rawForSession:
+SELECT * FROM raw_frame WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?;
+rawCount:
+SELECT COUNT(*) FROM raw_frame;
+pruneRaw:
+DELETE FROM raw_frame WHERE session_id IN (SELECT id FROM session WHERE status = 'ENDED' AND first_monitored < ?);
+deleteRawFor:
+DELETE FROM raw_frame WHERE session_id = ?;
+
+-- ---------- session ----------
+insertSession:
+INSERT OR IGNORE INTO session(id, room_id, streamer_user_id, streamer_handle, title, live_started_at, live_ended_at, first_monitored, status, rules_version)
+VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'ACTIVE', ?);
+sessionById:
+SELECT * FROM session WHERE id = ?;
+allSessions:
+SELECT * FROM session ORDER BY first_monitored DESC;
+setSessionStatus:
+UPDATE session SET status = ?, live_ended_at = ? WHERE id = ?;
+updateSessionInfo:
+UPDATE session SET streamer_user_id = COALESCE(:userId, streamer_user_id), title = COALESCE(:title, title),
+  live_started_at = COALESCE(:startedAt, live_started_at) WHERE id = :id;
+deleteSessionRow:
+DELETE FROM session WHERE id = ?;
+
+-- ---------- spans ----------
+insertSpan:
+INSERT INTO monitor_span(session_id, device_id, origin, started_at, ended_at, last_alive, end_reason, app_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+lastId:
+SELECT last_insert_rowid();
+touchSpan:
+UPDATE monitor_span SET last_alive = ? WHERE id = ?;
+closeSpan:
+UPDATE monitor_span SET ended_at = ?, last_alive = ?, end_reason = ? WHERE id = ?;
+openLocalSpans:
+SELECT * FROM monitor_span WHERE origin = 'LOCAL' AND ended_at IS NULL;
+spansFor:
+SELECT * FROM monitor_span WHERE session_id = ? ORDER BY started_at;
+deletePeerSpans:
+DELETE FROM monitor_span WHERE session_id = ? AND origin = 'PEER' AND device_id = ?;
+deleteSpansFor:
+DELETE FROM monitor_span WHERE session_id = ?;
+
+-- ---------- events ----------
+insertEvent:
+INSERT INTO event(session_id, event_key, key_kind, type, server_time, received_at, received_by, provenance, merge_conf, user_id, gift_id, streak_key, repeat_count, counter, body, v)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+eventIdentity:
+SELECT type, user_id, gift_id, repeat_count FROM event WHERE session_id = ? AND event_key = ?;
+-- No ORDER BY: it makes SQLite walk the whole session by time instead of using event_streak. Streaks.segment sorts.
+eventsForStreak:
+SELECT body, provenance FROM event WHERE session_id = ? AND streak_key = ?;
+streakKeys:
+SELECT DISTINCT streak_key FROM event WHERE session_id = ? AND streak_key IS NOT NULL;
+countByType:
+SELECT type, COUNT(*) AS n FROM event WHERE session_id = ? GROUP BY type;
+maxCounter:
+SELECT MAX(counter) FROM event WHERE session_id = ? AND type = ?;
+latestCounter:
+SELECT counter FROM event WHERE session_id = ? AND type = ? AND counter IS NOT NULL ORDER BY server_time DESC LIMIT 1;
+sumLocalLikes:
+SELECT SUM(repeat_count) FROM event WHERE session_id = ? AND type = 'LIKE' AND provenance = 'LOCAL';
+viewerSeries:
+SELECT server_time, counter FROM event WHERE session_id = ? AND type = 'VIEWERS' AND counter IS NOT NULL ORDER BY server_time;
+giftTimes:
+SELECT first_time, quantity FROM gift_tx WHERE session_id = ? ORDER BY first_time;
+recentEvents:
+SELECT * FROM event WHERE session_id = ? AND type IN ? ORDER BY server_time DESC, seq DESC LIMIT ?;
+eventTimeRange:
+SELECT MIN(server_time) AS lo, MAX(server_time) AS hi FROM event WHERE session_id = ?;
+probableCount:
+SELECT COUNT(*) FROM event WHERE session_id = ? AND merge_conf = 'PROBABLE';
+eventCount:
+SELECT COUNT(*) FROM event;
+deleteEventsFor:
+DELETE FROM event WHERE session_id = ?;
+
+-- sync: only what this device received itself, only recoverable types
+syncEvents:
+SELECT seq, body FROM event WHERE session_id = ? AND provenance = 'LOCAL' AND seq > ? AND seq <= ? AND type IN ? ORDER BY seq LIMIT ?;
+syncBucket:
+SELECT seq, body FROM event WHERE session_id = ? AND provenance = 'LOCAL' AND server_time >= ? AND server_time < ? AND seq > ? AND seq <= ? AND type IN ? ORDER BY seq LIMIT ?;
+syncKeys:
+SELECT event_key, server_time FROM event WHERE session_id = ? AND provenance = 'LOCAL' AND seq <= ? AND type IN ?;
+maxLocalSeq:
+SELECT MAX(seq) FROM event WHERE session_id = ? AND provenance = 'LOCAL';
+
+-- ---------- gift tx ----------
+deleteTxForStreak:
+DELETE FROM gift_tx WHERE session_id = ? AND streak_key = ?;
+insertTx:
+INSERT INTO gift_tx(session_id, tx_key, streak_key, user_id, gift_id, gift_name, quantity, unit_coins, first_time, last_time, state, provenance, to_guest, gift_icon)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+txForUser:
+SELECT * FROM gift_tx WHERE session_id = ? AND user_id = ? ORDER BY first_time DESC, tx_key;
+allTx:
+SELECT * FROM gift_tx WHERE session_id = ? ORDER BY first_time, tx_key;
+timeoutStreaks:
+UPDATE gift_tx SET state = 'FINAL_TIMEOUT' WHERE session_id = ? AND state = 'OPEN' AND last_time < ?;
+giftTypeTotals:
+SELECT gift_id, MAX(gift_name) AS gift_name, MAX(gift_icon) AS gift_icon, SUM(quantity) AS quantity, SUM(quantity * unit_coins) AS coins, COUNT(DISTINCT user_id) AS senders
+FROM gift_tx WHERE session_id = ? AND to_guest = 0 GROUP BY gift_id ORDER BY quantity DESC;
+guestGiftCount:
+SELECT SUM(quantity) FROM gift_tx WHERE session_id = ? AND to_guest = 1;
+deleteTxFor:
+DELETE FROM gift_tx WHERE session_id = ?;
+
+-- ---------- gifters ----------
+gifterAggregate:
+SELECT SUM(quantity) AS gift_count, SUM(quantity * unit_coins) AS coins,
+  SUM(CASE WHEN unit_coins IS NULL THEN 1 ELSE 0 END) AS unknown_tx,
+  MIN(first_time) AS first_at, MAX(last_time) AS last_at,
+  SUM(CASE WHEN provenance = 'LOCAL' THEN 0 ELSE 1 END) AS peer_tx
+FROM gift_tx WHERE session_id = ? AND user_id = ? AND to_guest = 0;
+latestUserBody:
+SELECT body FROM event WHERE session_id = ? AND user_id = ? AND type = 'GIFT' ORDER BY server_time DESC, event_key DESC LIMIT 1;
+becameSuperFan:
+SELECT COUNT(*) FROM event WHERE session_id = ? AND type = 'SUPER_FAN' AND user_id = ?;
+putGifter:
+INSERT OR REPLACE INTO gifter(session_id, user_id, handle, nickname, avatar_url, gift_count, total_coins, unknown_value_tx, first_gift_at, last_gift_at, has_peer_data, badges)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+deleteGifter:
+DELETE FROM gifter WHERE session_id = ? AND user_id = ?;
+gifters:
+SELECT * FROM gifter WHERE session_id = ? ORDER BY total_coins DESC, gift_count DESC, first_gift_at ASC, user_id ASC;
+topGifters:
+SELECT * FROM gifter WHERE session_id = ? ORDER BY total_coins DESC, gift_count DESC, first_gift_at ASC, user_id ASC LIMIT ?;
+gifterTotals:
+SELECT COUNT(*) AS gifters, SUM(gift_count) AS gifts, SUM(total_coins) AS coins, SUM(unknown_value_tx) AS unknown_tx FROM gifter WHERE session_id = ?;
+deleteGiftersFor:
+DELETE FROM gifter WHERE session_id = ?;
+
+-- ---------- players ----------
+players:
+SELECT * FROM player WHERE session_id = ? AND state != 'REMOVED' ORDER BY pos;
+playerById:
+SELECT * FROM player WHERE session_id = ? AND game_id = ?;
+playersFromComment:
+SELECT * FROM player WHERE session_id = ? AND comment_key = ? AND state = 'WAITING' ORDER BY pos;
+lastPlayerPos:
+SELECT MAX(pos) FROM player WHERE session_id = ?;
+putPlayer:
+INSERT OR REPLACE INTO player(session_id, game_id, name, server, state, pos, added_by, added_at, done_at, command_at, comment_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+setPlayerState:
+UPDATE player SET state = ?, done_at = ? WHERE session_id = ? AND game_id = ?;
+-- Who was still waiting when an earlier LIVE of the same account stopped.
+earlierWaiting:
+SELECT * FROM player WHERE state = 'WAITING' AND session_id = (
+  SELECT s.id FROM session s WHERE s.streamer_handle = :handle AND s.id != :id AND s.first_monitored BETWEEN :after AND :before
+    AND EXISTS (SELECT 1 FROM player p WHERE p.session_id = s.id AND p.state = 'WAITING') ORDER BY s.first_monitored DESC LIMIT 1
+) ORDER BY pos;
+commandComments:
+SELECT body FROM event WHERE session_id = ? AND type = 'CHAT' AND (body LIKE '%!%' OR body LIKE '%！%') ORDER BY server_time, seq;
+deletePlayersFor:
+DELETE FROM player WHERE session_id = ?;
+
+-- ---------- alerts ----------
+insertDelivery:
+INSERT INTO alert_delivery(session_id, event_key, kind, outcome, at, detail) VALUES (?, ?, ?, ?, ?, ?);
+recentDeliveries:
+SELECT * FROM alert_delivery ORDER BY id DESC LIMIT ?;
+trimDeliveries:
+DELETE FROM alert_delivery WHERE id < (SELECT MAX(id) FROM alert_delivery) - 5000;
+
+-- ---------- recovery ----------
+putPeer:
+INSERT OR REPLACE INTO peer(peer_id, role, name, secret, host, port, relay_url, paired_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL);
+peerById:
+SELECT * FROM peer WHERE peer_id = ? AND revoked_at IS NULL;
+setPeerAddress:
+UPDATE peer SET host = ?, port = ? WHERE peer_id = ?;
+setPeerName:
+UPDATE peer SET name = ? WHERE peer_id = ?;
+setPeerRelay:
+UPDATE peer SET relay_url = ? WHERE peer_id = ?;
+activePeers:
+SELECT * FROM peer WHERE revoked_at IS NULL ORDER BY paired_at DESC;
+revokePeer:
+UPDATE peer SET revoked_at = ?, secret = '' WHERE peer_id = ?;
+syncState:
+SELECT * FROM sync_state WHERE session_id = ? AND peer_id = ?;
+putSyncState:
+INSERT OR REPLACE INTO sync_state(session_id, peer_id, peer_epoch, acked_seq, last_sync_at) VALUES (?, ?, ?, ?, ?);
+markSeen:
+INSERT OR IGNORE INTO event_peer_seen(session_id, peer_id, event_key, server_time) VALUES (?, ?, ?, ?);
+seenKeys:
+SELECT event_key, server_time FROM event_peer_seen WHERE session_id = ? AND peer_id = ?;
+insertRun:
+INSERT INTO recovery_run(session_id, peer_id, transport, started_at, finished_at, received, merged, duplicates, quarantined, inside_overlap, divergent, result)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+recentRuns:
+SELECT * FROM recovery_run ORDER BY id DESC LIMIT ?;
+insertQuarantine:
+INSERT INTO quarantine(session_id, peer_id, reason, body, at) VALUES (?, ?, ?, ?, ?);
+quarantineCount:
+SELECT COUNT(*) FROM quarantine;
+clearSeen:
+DELETE FROM event_peer_seen WHERE session_id = ? AND peer_id = ?;
+clearSeenBucket:
+DELETE FROM event_peer_seen WHERE session_id = ? AND peer_id = ? AND server_time >= ? AND server_time < ?;
+deleteSyncFor:
+DELETE FROM sync_state WHERE session_id = ?;
+deleteSeenFor:
+DELETE FROM event_peer_seen WHERE session_id = ?;
+
+-- ---------- settings ----------
+getSetting:
+SELECT value FROM setting WHERE name = ?;
+putSetting:
+INSERT OR REPLACE INTO setting(name, value) VALUES (?, ?);
+deleteSetting:
+DELETE FROM setting WHERE name = ?;
+putRecent:
+INSERT OR REPLACE INTO recent_user(handle, last_used) VALUES (?, ?);
+recentUsers:
+SELECT handle FROM recent_user ORDER BY last_used DESC LIMIT 20;
+deleteRecent:
+DELETE FROM recent_user WHERE handle = ?;

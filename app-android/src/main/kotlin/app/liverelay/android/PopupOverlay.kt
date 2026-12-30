@@ -1,0 +1,146 @@
+package app.liverelay.android
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import app.liverelay.core.alerts.PopupConfig
+import app.liverelay.core.app.AppCore
+import app.liverelay.ui.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlin.math.abs
+
+/** What the settings screen asks about pop-ups on this phone. */
+class PhonePopups(private val context: Context) : PopupHost {
+    override val allowed get() = Settings.canDrawOverlays(context)
+    override fun askPermission() {
+        val own = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Some phones have only the general list, a few have neither.
+        runCatching { context.startActivity(own) }.recoverCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .recoverCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+    override val permissionHint = when { Build.VERSION.SDK_INT >= 35 -> "$LIST If the switch cannot be turned on: open the app info of LiveRelay, tap ⋮, choose Allow restricted settings, and try again."; Build.VERSION.SDK_INT >= 30 -> LIST; else -> null }
+    override val turns = true
+    override val maxOpacity get() = maxOpacity(context)
+    companion object {
+        private const val LIST = "Android opens a list: tap LiveRelay in it and turn the switch on."
+        /** From Android 12 on, touches pass through a pop-up only when it is at least a little see-through. */
+        fun maxOpacity(c: Context) = if (Build.VERSION.SDK_INT >= 31) (c.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch * 100).toInt().coerceIn(40, 100) else 90
+    }
+}
+
+/**
+ * Draws the pop-ups in a window above every other app. The window exists only while there is something to show, takes no
+ * touches, and never reaches under the camera cut-out. All methods run on the main thread.
+ */
+class PopupOverlay(private val app: App, private val core: AppCore) {
+    private val context: Context = if (Build.VERSION.SDK_INT >= 30) app.createDisplayContext(app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null) else app
+    private val windows = context.getSystemService(WindowManager::class.java)
+    private val density get() = context.resources.displayMetrics.density
+    private val turned = MutableStateFlow(0)
+    private var view: Frame? = null; private var params: WindowManager.LayoutParams? = null; private var owner: Owner? = null; private var leaving: Job? = null
+    private val look = mutableStateOf(Look(PopupConfig(), false, false))
+    private data class Look(val popup: PopupConfig, val wide: Boolean, val placing: Boolean)
+    /** Usable part of the screen in pixels: without the bars that are visible now and without the cut-out. */
+    private class Area(val w: Int, val h: Int) { val wide get() = w > h }
+
+    private val host = object : DrawOnlyHost(true) { override fun decodeImage(bytes: ByteArray) = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+
+    fun start(scope: CoroutineScope) {
+        app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener { override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}; override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) turned.value++ } }, Handler(Looper.getMainLooper()))
+        scope.launch(Dispatchers.Main) {
+            combine(core.popups.map { it.isNotEmpty() }.distinctUntilChanged(), core.placing, core.settings.map { it.alerts.popup }.distinctUntilChanged(), turned, core.inFront) { any, placing, popup, _, own -> Triple(any && !own, placing, popup) }.collect { (any, placing, popup) ->
+                try { val area = area(); core.popupPlaces = if (area.wide) 2 else 3; show(any || placing, placing, popup, area) } catch (e: Exception) { core.diag.warn("popup", "Pop-ups cannot be shown: ${e.javaClass.simpleName} ${e.message}"); remove(); if (placing) core.placing.value = false }
+            }
+        }
+    }
+
+    // Before Android 11 there is no other way to ask for the height of the status bar without a visible screen of one's own.
+    @SuppressLint("DiscouragedApi", "InternalInsetResource") private fun area(): Area {
+        if (Build.VERSION.SDK_INT >= 30) { val m = windows.maximumWindowMetrics; val i = m.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()); return Area(m.bounds.width() - i.left - i.right, m.bounds.height() - i.top - i.bottom) }
+        @Suppress("DEPRECATION") val p = Point().also { windows.defaultDisplay.getSize(it) }; val bar = context.resources.getIdentifier("status_bar_height", "dimen", "android").let { if (it > 0) context.resources.getDimensionPixelSize(it) else (24 * density).toInt() }
+        return Area(p.x, p.y - bar)
+    }
+
+    private fun show(on: Boolean, placing: Boolean, popup: PopupConfig, area: Area) {
+        if (!on || !Settings.canDrawOverlays(app)) { if (placing && on) core.placing.value = false
+            // While LiveRelay is in front it draws them itself, or they would be there twice.
+            if (core.inFront.value) { leaving?.cancel(); remove(); return }
+            // Kept for a moment: the next gift often comes within a second.
+            if (view != null && leaving == null) leaving = app.scope.launch(Dispatchers.Main) { delay(1_500); remove() }; return }
+        leaving?.cancel(); leaving = null
+        val d = density; val wide = area.wide; val w = PopupGeometry.width(area.w / d, wide, popup.size); val card = PopupGeometry.card(wide, popup.size); val at = popup.place(wide); val (x, y) = PopupGeometry.offset(at, area.w / d, area.h / d, w, card)
+        val p = params ?: WindowManager.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, 0, PixelFormat.TRANSLUCENT).apply { title = "LiveRelay pop-ups" }
+        p.width = (w * d).toInt(); p.gravity = Gravity.START or (if (PopupGeometry.fromBottom(at)) Gravity.BOTTOM else Gravity.TOP); p.x = (x * d).toInt(); p.y = (y * d).toInt()
+        // The opacity has to be that of the window: Android ignores the opacity of what is drawn inside it.
+        p.alpha = if (placing) 1f else popup.opacity.coerceAtMost(PhonePopups.maxOpacity(app)) / 100f
+        p.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (placing) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        look.value = Look(popup, wide, placing)
+        val v = view; if (v != null) { windows.updateViewLayout(v, p); return }
+        val o = Owner(); val f = Frame(); f.setViewTreeLifecycleOwner(o); f.setViewTreeSavedStateRegistryOwner(o)
+        f.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { Drawn() } } })
+        windows.addView(f, p); o.start(); view = f; params = p; owner = o
+    }
+
+    /** Not called Content: inside a ComposeView that name means the view's own content, which would then draw itself without end. */
+    @Composable private fun Drawn() { val l = look.value; val cards by core.popups.collectAsState()
+        if (l.placing) PlacingCard(l.popup.size, l.wide, { core.placing.value = false }, Modifier.fillMaxWidth()) else PopupStack(cards, l.popup.size, l.wide, PopupGeometry.fromBottom(l.popup.place(l.wide)), Modifier.fillMaxWidth()) }
+
+    private fun remove() { leaving = null; view?.let { v -> runCatching { windows.removeViewImmediate(v) } }; owner?.stop(); view = null; params = null; owner = null }
+
+    /** Moves the window with the finger while a place is chosen; a tap still reaches the Done button. */
+    private inner class Frame : FrameLayout(context) {
+        private var downX = 0f; private var downY = 0f; private var fromX = 0; private var fromY = 0; private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private fun down(e: MotionEvent) { val p = params ?: return; downX = e.rawX; downY = e.rawY; val a = area(); fromX = p.x; fromY = if (p.gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.BOTTOM) a.h - p.y - height else p.y }
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean { if (!look.value.placing) return false; if (e.actionMasked == MotionEvent.ACTION_DOWN) down(e); return e.actionMasked == MotionEvent.ACTION_MOVE && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop) }
+        @SuppressLint("ClickableViewAccessibility") override fun onTouchEvent(e: MotionEvent): Boolean {
+            val p = params ?: return false; if (!look.value.placing) return false; val a = area()
+            when (e.actionMasked) {
+                MotionEvent.ACTION_MOVE -> { p.gravity = Gravity.START or Gravity.TOP; p.x = (fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - width).coerceAtLeast(0)); p.y = (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - height).coerceAtLeast(0)); windows.updateViewLayout(this, p) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (p.gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.TOP && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) { val d = density; val at = PopupGeometry.placeAt(p.x / d, p.y / d, a.w / d, a.h / d, width / d, height / d); core.saveAlerts { it.copy(popup = it.popup.with(a.wide, at)) } } }
+            }
+            return true
+        }
+    }
+
+    /** Compose needs an owner with a life cycle; a window that belongs to no screen has to bring its own. */
+    private class Owner : LifecycleOwner, SavedStateRegistryOwner {
+        private val registry = LifecycleRegistry(this); private val saved = SavedStateRegistryController.create(this).apply { performRestore(Bundle()) }
+        override val lifecycle: Lifecycle get() = registry
+        override val savedStateRegistry: SavedStateRegistry get() = saved.savedStateRegistry
+        fun start() { registry.currentState = Lifecycle.State.RESUMED }
+        fun stop() { registry.currentState = Lifecycle.State.DESTROYED }
+    }
+}

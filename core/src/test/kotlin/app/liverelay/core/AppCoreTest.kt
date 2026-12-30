@@ -1,0 +1,86 @@
+package app.liverelay.core
+
+import app.liverelay.core.alerts.*
+import app.liverelay.core.app.*
+import app.liverelay.core.model.*
+import app.liverelay.core.monitor.*
+import app.liverelay.core.recovery.RelayDialer
+import app.liverelay.core.sim.*
+import app.liverelay.core.update.*
+import app.liverelay.jdbc.JdbcStores
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.*
+
+class AppCoreTest {
+    private class FakePlatform(override val version: String = "1.0.0", override val dataDir: File = Files.createTempDirectory("lr-app").toFile(), val live: LiveConnector = SimConnector(20.0), override val installerAsksFirst: Boolean = false) : Platform {
+        val played = CopyOnWriteArrayList<SoundJob>(); val open = CopyOnWriteArrayList<app.liverelay.core.store.LiveStore>()
+        override val name = "android"; override val deviceName = "Test"; override val relay: RelayDialer? = null; override val isHost = false; override val updateUrl = ""; override val updateKey = ""
+        override val connector = { _: () -> String? -> live }
+        override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, "dev", version).also { open += it }
+        override fun asset(m: Manifest) = m.android; var packed: Map<AlertKind, ByteArray> = emptyMap(); override fun starterSounds() = packed; override suspend fun play(job: SoundJob) { played += job; delay(20) }; override suspend fun install(file: File, m: Manifest): String? = null
+    }
+    private fun app(p: FakePlatform = FakePlatform(), block: suspend CoroutineScope.(AppCore, FakePlatform) -> Unit) = runBlocking<Unit> { withTimeout(40_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try { block(AppCore(p, s).also { it.start() }, p) } finally { s.cancel() } } }
+
+    @Test fun `built-in checks pass and leave no files`() = app { a, p ->
+        for ((name, _) in a.selfTests.names) { val r = a.selfTests.run(name); println("SELFTEST ${r.name} ${r.ms}ms ${r.steps.joinToString { it.text + "=" + it.actual }}"); assertTrue(r.ok, "$r") }
+        assertTrue(p.dataDir.list()!!.none { it.startsWith("selftest") })
+    }
+    private val wav = Pcm(ShortArray(9_600) { if (it < 2_000) 0 else (Math.sin(it / 9.0) * 9_000).toInt().toShort() }, 48_000, 1).wav()
+    @Test fun `packed sounds are used once, and what the streamer chose stays`() {
+        val dir = Files.createTempDirectory("lr-app").toFile(); val p = FakePlatform(dataDir = dir).apply { packed = mapOf(AlertKind.FOLLOW to wav, AlertKind.GIFT to wav) }
+        app(p) { a, _ -> a.settings.first { it.alerts.follow.sound.isNotEmpty() && it.alerts.gift.sound.isNotEmpty() }; assertEquals(2, a.sounds.value.size); a.deleteSound(a.settings.value.alerts.gift.sound); assertEquals("", a.settings.value.alerts.gift.sound)
+            val f = File(dir, "horn.wav").apply { writeBytes(wav) }; val s = a.addSound("horn.wav", f); a.saveAlerts { it.withSound(AlertKind.SUBSCRIBE, s) }; delay(300) }
+        p.open.forEach { it.close() }
+        app(FakePlatform(dataDir = dir).apply { packed = mapOf(AlertKind.FOLLOW to wav, AlertKind.GIFT to wav, AlertKind.BIG_GIFT to wav) }) { a, _ -> a.settings.first { it.alerts.bigGift.sound.isNotEmpty() }; assertEquals("", a.settings.value.alerts.gift.sound); assertTrue(a.settings.value.alerts.isOn(AlertKind.SUBSCRIBE)); assertEquals(3, a.sounds.value.size) }
+    }
+    @Test fun `trying an alert shows and plays it and stores nothing`() = app { a, p ->
+        val s = a.addSound("bell.wav", File(p.dataDir, "bell.wav").apply { writeBytes(wav) }); a.previewAlert(AlertKind.SUPER_FAN, AlertRule(enabled = false, sound = s)); val c = a.popups.first { it.isNotEmpty() }.single(); assertEquals(AlertKind.SUPER_FAN, c.kind); while (p.played.isEmpty()) delay(20)
+        a.popups.first { it.isEmpty() }; a.saveAlerts { it.withSound(AlertKind.GIFT, s).withSound(AlertKind.FOLLOW, s) }; p.played.clear(); a.previewRush(); val names = HashSet<String>(); withTimeoutOrNull(9_500) { a.popups.collect { l -> names += l.map { it.name } } }
+        assertEquals(setOf("Ali", "Siti", "Farah", "Daniel"), names); assertEquals(4, p.played.size); assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() }); assertEquals(0, a.production.store.read { it.recentDeliveries(10).executeAsList() }.size)
+    }
+    @Test fun `S23 simulation never reaches the production database`() = app { a, p ->
+        val s = a.addSound("bell.wav", File(p.dataDir, "bell.wav").apply { writeBytes(wav) }); a.saveAlerts { it.withSound(AlertKind.GIFT, s) }; a.startSimulation(60.0); val snap = a.snapshot.first { (it.stats?.giftCount ?: 0) > 5 }; assertEquals(Mode.SIMULATION, snap.mode); assertTrue(snap.session!!.id.startsWith("sim:"))
+        while (p.played.isEmpty()) delay(20); assertTrue(a.popups.first { it.isNotEmpty() }.all { it.simulated })
+        a.inject { listOf(gift(users[0], SimFactory.LION)) }; a.snapshot.first { s -> s.gifters.any { it.total_coins >= 29_999 } }
+        assertEquals(0, a.production.store.sessions().size); assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() })
+        a.switchMode(Mode.PRODUCTION); assertNull(a.snapshot.first { it.mode == Mode.PRODUCTION }.session); a.monitorState.first { it.phase == Phase.IDLE }
+    }
+    @Test fun `a moderator's comment fills the player list and shows a silent pop-up, for that LIVE only`() = app { a, p ->
+        a.startSimulation(2.0); a.monitorState.first { it.phase == Phase.CONNECTED }; a.players.first { it.sessionId != null }; assertTrue(a.players.value.waiting.isEmpty())
+        a.inject { listOf(chat(users[1], "!main Viewer 111111111"), chat(users[7], "!main Akim 737373737")) }
+        assertEquals("Akim", a.popups.first { l -> l.any { it.kind == AlertKind.PLAYER } }.single { it.kind == AlertKind.PLAYER }.name); assertEquals(listOf("737373737"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id })
+        a.setPlayer("737373737", app.liverelay.core.players.PlayerState.DONE); a.players.first { it.done.size == 1 && it.waiting.isEmpty() }
+        assertTrue(a.allowHelper("@Sim_User_1")); assertEquals(listOf("111111111"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id }); assertFalse(a.allowHelper("not a name")); a.addPlayers(app.liverelay.core.players.PlayerCommands.read("Mei 515151515")); a.players.first { it.waiting.size == 2 }
+        a.switchMode(Mode.PRODUCTION); assertNull(a.players.first { it.sessionId == null }.sessionId); assertEquals(0, a.production.store.sessions().size); assertTrue(p.played.isEmpty())
+        a.saveAlerts { it.copy(player = AlertRule(enabled = false)) }; a.previewAlert(AlertKind.PLAYER); assertEquals(AlertKind.PLAYER, a.popups.first { l -> l.any { it.kind == AlertKind.PLAYER && !it.simulated } }.first { !it.simulated }.kind)
+        a.popupsInTheWay.value = true; assertTrue(a.popups.first { it.isEmpty() }.isEmpty()); a.popupsInTheWay.value = false; a.popups.first { it.isNotEmpty() }
+    }
+    @Test fun `diagnostics reach a paired app only when switched on, and hold no names`() = app { a, _ ->
+        a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; assertNull(a.beat().report)
+        a.saveSettings { it.copy(shareDiagnostics = true) }; val r = a.beat().report!!; assertTrue("Events per second" in r); assertTrue(r.values.none { "streamer" in it }, "$r")
+    }
+    @Test fun `settings and monitoring survive a restart`() {
+        val dir = Files.createTempDirectory("lr-app").toFile(); val p = FakePlatform(dataDir = dir)
+        app(p) { a, _ -> a.saveSettings { it.copy(apiKey = "k", rawDays = 3) }; a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; delay(300); assertTrue("k=" !in a.debugReport()) }
+        p.open.forEach { it.close() }
+        app(FakePlatform("1.0.1", dir)) { a, _ -> assertEquals(3, a.settings.value.rawDays); assertEquals("streamer", a.monitorState.first { it.phase == Phase.CONNECTED }.username); assertEquals("INTERRUPTED", a.production.store.sessions().last().let { s -> a.production.store.spans(s.id).first().end_reason }); a.disconnect(); a.monitorState.first { it.phase == Phase.IDLE } }
+    }
+    @Test fun `recording goes on while the system asks about the update, and is stopped first where the app has to close itself`() {
+        for (asks in listOf(true, false)) app(FakePlatform(installerAsksFirst = asks)) { a, p ->
+            a.connect("@streamer"); val since = a.monitorState.first { it.phase == Phase.CONNECTED }.connectedSince
+            val f = File(p.dataDir, "u.apk").apply { writeText("app") }; val m = Manifest("9.0.0", android = Asset("https://x/u.apk", java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }, 3))
+            a.updater.set(UpdateState.Ready(m, f)); assertTrue(a.install() is AppCore.InstallAnswer.NoBackup); assertEquals(AppCore.InstallAnswer.Started, a.install(withoutBackup = true))
+            assertEquals(asks, a.production.monitor.state.value.phase == Phase.CONNECTED); a.installAborted("cancelled"); val now = a.monitorState.first { it.phase == Phase.CONNECTED }.connectedSince
+            assertEquals(asks, since == now); assertEquals(1, a.production.store.sessions().size)
+        }
+    }
+    @Test fun `a full disk is reported and monitoring keeps trying`() = runBlocking<Unit> { withTimeout(20_000) {
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); val store = memoryStore(clock = System::currentTimeMillis); val d = app.liverelay.core.diag.Diagnostics(null)
+        val m = Monitor(store, SimConnector(50.0), s, d, MonitorConfig(batchMs = 5)); m.start("streamer"); m.state.first { it.phase == Phase.CONNECTED }; store.close()
+        val st = m.state.first { it.phase == Phase.RECONNECTING }; assertTrue(st.detail!!.startsWith("Events could not be saved"), st.detail); assertTrue(d.recent().any { "Internal error" in it.message }); s.cancel()
+    } }
+}

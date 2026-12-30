@@ -1,0 +1,62 @@
+package app.liverelay.android
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import app.liverelay.core.app.AppCore
+import app.liverelay.core.monitor.Monitor
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+class App : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Null when the stored data cannot be opened; [openProblem] then says why. Nothing is deleted. */
+    val core: AppCore? by lazy { try { AppCore(AndroidPlatform(this), scope) } catch (e: Exception) { openProblem = e.message ?: e.javaClass.simpleName; null } }
+    var openProblem: String? = null; private set
+    private var begun = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e -> runCatching { core?.diag?.error("app", "Crash: ${e.stackTraceToString().take(2000)}") }; previous?.uncaughtException(t, e) }
+        getSystemService(NotificationManager::class.java).apply {
+            createNotificationChannel(NotificationChannel(RECORDING, "Recording", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+            createNotificationChannel(NotificationChannel(ATTENTION, "Recording was interrupted", NotificationManager.IMPORTANCE_HIGH))
+        }
+    }
+
+    /** Called by whatever brought the process to life: the screen, the service, or a restart after an update. */
+    @Synchronized fun begin() {
+        val c = core ?: return
+        if (begun) return
+        begun = true
+        scope.launch { c.production.monitor.state.map { it.phase.active }.distinctUntilChanged().collect { if (it) startService() } }
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) = c.networkBack() }) }
+        scope.launch(Dispatchers.Main) { try { PopupOverlay(this@App, c).start(scope) } catch (e: Exception) { c.diag.warn("popup", "Pop-ups are not available: ${e.message}") } }
+        scope.launch(Dispatchers.IO) { c.start() }
+    }
+    fun wanted() = core?.production?.store?.setting(Monitor.INTENT) != null
+
+    /** Android may refuse to start the service from the background; then the user has to tap. */
+    fun startService() {
+        try { ContextCompat.startForegroundService(this, Intent(this, MonitorService::class.java)) } catch (e: Exception) {
+            core?.diag?.warn("service", "Android refused the background service: ${e.javaClass.simpleName}")
+            attention("Recording needs you", "Tap to continue recording.")
+        }
+    }
+    fun attention(title: String, text: String) { runCatching { getSystemService(NotificationManager::class.java).notify(2, NotificationCompat.Builder(this, ATTENTION).setSmallIcon(R.drawable.ic_stat).setContentTitle(title).setContentText(text).setContentIntent(open(this)).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build()) } }
+
+    companion object {
+        const val RECORDING = "recording"; const val ATTENTION = "attention"
+        fun open(c: Context): PendingIntent = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+}
+val Context.app get() = applicationContext as App

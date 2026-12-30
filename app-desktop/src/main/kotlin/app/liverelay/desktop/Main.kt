@@ -1,0 +1,155 @@
+package app.liverelay.desktop
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.res.loadImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.*
+import app.liverelay.core.app.AppCore
+import app.liverelay.core.app.Platform
+import app.liverelay.core.monitor.Monitor
+import app.liverelay.core.monitor.Phase
+import app.liverelay.core.recovery.PeerManager
+import app.liverelay.jdbc.DatabaseTooNewException
+import app.liverelay.ui.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.awt.Dimension
+import java.awt.Frame
+import java.io.File
+import java.io.RandomAccessFile
+import javax.swing.JOptionPane
+import kotlin.system.exitProcess
+
+enum class Tab(val label: String, val icon: ImageVector) {
+    Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Top("Top 10", Icons.Leaderboard), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Sessions("Sessions", Icons.History),
+    Recovery("Recovery", Icons.Sync), Settings("Settings", Icons.Settings), Updates("Updates", Icons.SystemUpdate), Testing("Testing", Icons.Science), Diagnostics("Diagnostics", Icons.MonitorHeart)
+}
+/** The first of the second group: below it are the pages that are needed only now and then. */
+private val seldom = Tab.Recovery
+
+fun dataFolder() = File(System.getenv("LIVERELAY_HOME")?.takeIf { it.isNotBlank() } ?: ((System.getenv("APPDATA") ?: System.getProperty("user.home")) + File.separator + "LiveRelay"))
+
+fun main() = launchApp { dir, exit -> DesktopPlatform(dir, exit) }
+
+fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Platform) {
+    val dir = dataFolder().apply { mkdirs() }
+    // Two copies writing one database would each believe they record the LIVE.
+    val lock = RandomAccessFile(File(dir, "running.lock"), "rw").channel.tryLock()
+    if (lock == null) { JOptionPane.showMessageDialog(null, "LiveRelay is already running.", "LiveRelay", JOptionPane.INFORMATION_MESSAGE); return }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val app = try { AppCore(platform(dir) { scope.launch { delay(300); exitProcess(0) } }, scope) } catch (e: Exception) {
+        val why = if (e is DatabaseTooNewException) "Your data was saved by a newer version of LiveRelay. Install the newest version to open it. Nothing was changed." else "LiveRelay could not open its data in $dir.\n${e.message}"
+        JOptionPane.showMessageDialog(null, why, "LiveRelay", JOptionPane.ERROR_MESSAGE); exitProcess(1)
+    }
+    Thread.setDefaultUncaughtExceptionHandler { _, e -> app.diag.error("app", "Unexpected: ${e.stackTraceToString().take(2000)}") }
+    app.start(); ready(app)
+    scope.launch { app.production.monitor.state.map { it.phase.active }.distinctUntilChanged().collect { Awake.set(it) } }
+    scope.launch(Dispatchers.IO) { var old = PeerManager.localAddresses().toSet(); while (true) { delay(2_000); val now = PeerManager.localAddresses().toSet(); if ((now - old).isNotEmpty()) app.networkBack(); old = now } }
+    application(exitProcessOnExit = true) {
+        PopupWindow(app)
+        var closing by remember { mutableStateOf(false) }; val state by app.production.monitor.state.collectAsState(); var palette by remember { mutableStateOf(false) }
+        val win = rememberWindowState(size = DpSize(1280.dp, 780.dp), position = WindowPosition(Alignment.Center)); val icon = remember { Tab::class.java.getResourceAsStream("/icon.png")?.use { BitmapPainter(loadImageBitmap(it)) } }
+        fun quit() { runBlocking { withTimeoutOrNull(4000) { app.production.monitor.stop() } }; app.peers.stop(); exitApplication() }
+        Window({ if (state.phase.active) closing = true else quit() }, win, title = if (state.phase == Phase.CONNECTED) "LiveRelay · recording @${state.username}" else "LiveRelay", icon = icon, onPreviewKeyEvent = { e -> if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.K) { palette = !palette; true } else false }) {
+            LaunchedEffect(Unit) { window.minimumSize = Dimension(900, 540); window.background = java.awt.Color(C.bg.toArgb()) }
+            val host = remember { DesktopHost({ window as Frame }, dir) }
+            LrTheme(app, host) {
+                val dark = C.dark; LaunchedEffect(dark) { window.background = java.awt.Color(C.bg.toArgb()); TitleBar.apply(window, dark, C.surface.toArgb(), C.text.toArgb()) }
+                DesktopUi(palette) { palette = it }
+                LaunchedEffect(state.phase.active) { if (!state.phase.active) closing = false }
+                if (closing) Sheet("@${state.username} is being recorded", { closing = false }, { Btn("Stop recording and close", { quit() }, danger = true) }, { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { TextBtn("Cancel", { closing = false }); Btn("Minimise", { closing = false; win.isMinimized = true }, primary = true) } }) { Text("Closing LiveRelay stops the recording. Minimise it to keep recording.", color = C.muted) }
+            }
+        }
+    }
+}
+
+@Composable fun DesktopUi(palette: Boolean = false, start: Tab = Tab.Dashboard, setPalette: (Boolean) -> Unit = {}) = CompositionLocalProvider(LocalBar provides { s, m -> ScrollBar(s, m) }) {
+    var tab by remember { mutableStateOf(start) }; var person by remember { mutableStateOf<String?>(null) }; val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val peers by app.peers.peers.collectAsState(); val players by app.players.collectAsState()
+    // In Settings the pop-up is as see-through as it is set, or the slider would seem to do nothing.
+    val front = LocalWindowInfo.current.isWindowFocused && tab != Tab.Settings; DisposableEffect(front) { app.inFront.value = front; onDispose { app.inFront.value = false } }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // The usual window is 1280 wide including its frame, and has room for the names beside the icons.
+        val full = maxWidth >= 1160.dp; val low = maxHeight < 620.dp
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.width(if (full) 208.dp else 68.dp).fillMaxHeight().background(C.surface)) {
+                Row(Modifier.padding(start = if (full) 20.dp else 17.dp, top = if (low) 12.dp else 18.dp, bottom = if (low) 6.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) { Image(rememberVectorPainter(Icons.Mark), if (full) null else "LiveRelay", Modifier.size(34.dp)); if (full) Text("LiveRelay", Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge) }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, low, if (t == Tab.Players) players.waiting.size else 0) { tab = t; if (t != Tab.Gifters) person = null } } }
+                if (full) Column(Modifier.padding(12.dp).fillMaxWidth().background(C.raised, MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StateBadge(state); BackupBadge(peers, state.roomId) }
+                else Box(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = state.phase.label }, contentAlignment = Alignment.Center) { val c = when (state.phase) { Phase.CONNECTED -> C.accent; Phase.RECONNECTING -> C.warn; Phase.FAILED -> C.error; else -> C.offText }; Box(Modifier.size(22.dp).background(c.copy(alpha = 0.18f), CircleShape), Alignment.Center) { Box(Modifier.size(11.dp).background(c, CircleShape)) } }
+            }
+            VerticalDivider(color = C.line)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) { Text(if (tab == Tab.Recovery) "Pairing and recovery" else if (tab == Tab.Top) "Top 10 gifters" else tab.label, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                    Row(Modifier.clip(MaterialTheme.shapes.small).background(C.surface).border(1.dp, C.border, MaterialTheme.shapes.small).clickable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Search, null, Modifier.size(16.dp), tint = C.muted); Text("Go to…", Modifier.padding(start = 8.dp, end = 26.dp), color = C.muted, style = MaterialTheme.typography.bodySmall); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
+                ModeBanner(); NoticeBar()
+                Box(Modifier.weight(1f)) { when (tab) {
+                    Tab.Dashboard -> DashboardScreen({ tab = Tab.Gifters }, { tab = Tab.Top }, { tab = Tab.Activity }) { person = it.user_id; tab = Tab.Gifters }
+                    Tab.Gifters -> GiftersScreen(false, null, person) { person = it }; Tab.Players -> PlayersScreen(); Tab.Top -> GiftersScreen(true, null, person) { person = it }
+                    Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
+                } } }
+        }
+    }
+    if (palette) Palette({ setPalette(false) }) { t, p -> tab = t; person = p; setPalette(false) }
+}
+
+@Composable private fun ScrollBar(s: ScrollableState, m: Modifier) { val look = LocalScrollbarStyle.current.copy(thickness = 8.dp, unhoverColor = C.field.copy(alpha = 0.7f), hoverColor = C.muted.copy(alpha = 0.7f)); val at = m.padding(2.dp)
+    when (s) { is LazyListState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look); is LazyGridState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look); is ScrollState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look) } }
+
+@Composable private fun NavItem(t: Tab, on: Boolean, full: Boolean, low: Boolean, count: Int, click: () -> Unit) {
+    val ink = if (on) C.link else C.muted; val number = if (count > 99) "99+" else "$count"
+    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).clip(MaterialTheme.shapes.small).background(if (on) C.selected else Color.Transparent).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 12.dp else 14.dp, vertical = if (low) 6.dp else 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        val icon: @Composable () -> Unit = { Icon(t.icon, if (full) null else t.label, Modifier.size(20.dp), tint = ink) }
+        val pill: @Composable (Modifier) -> Unit = { m -> Badge(m, containerColor = C.accent, contentColor = C.onAccent) { Text(number, Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold) } }
+        // With icons only, the number has to be on the icon.
+        if (full || count == 0) icon() else BadgedBox({ pill(Modifier.offset(5.dp, (-3).dp)) }) { icon() }
+        if (full) { Text(t.label, Modifier.padding(start = 12.dp).weight(1f), color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier) } } }
+    @OptIn(ExperimentalMaterial3Api::class) if (full) row() else TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(if (count > 0) "${t.label} · $count waiting" else t.label) } }, rememberTooltipState()) { row() }
+}
+
+private enum class Part(val label: String) { ALERTS("Sounds and pop-ups"), DATA("Connection and data"), LOOK("Appearance") }
+@Composable private fun SettingsTab() { var part by remember { mutableStateOf(Part.ALERTS) }
+    Column(Modifier.fillMaxSize()) { Segments(part, Part.entries.map { it to it.label }, Modifier.padding(start = 24.dp, bottom = 8.dp).widthIn(max = 560.dp)) { part = it }
+        when (part) { Part.ALERTS -> AlertsScreen(); Part.DATA -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { DataSettings() } }; Part.LOOK -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { LookSection(); AboutSection() } } } } }
+
+/** Ctrl+K: jump to a screen, a gifter, or connect to a username. */
+@Composable private fun Palette(close: () -> Unit, go: (Tab, String?) -> Unit) { val app = LocalApp.current; val snap by app.snapshot.collectAsState(); var q by remember { mutableStateOf("") }; val focus = remember { FocusRequester() }; LaunchedEffect(Unit) { focus.requestFocus() }
+    val n = q.trim().removePrefix("@").lowercase()
+    val hits = buildList<Pair<String, () -> Unit>> {
+        Tab.entries.filter { n in it.label.lowercase() }.forEach { t -> add("Open ${t.label}" to { go(t, null) }) }
+        if (n.length >= 2) {
+            snap.gifters.filter { n in (it.nickname ?: "").lowercase() || n in (it.handle ?: "").lowercase() }.take(8).forEach { g -> add("Gifter ${g.nickname ?: g.handle}" to { go(Tab.Gifters, g.user_id) }) }
+            if (!app.lane.value.monitor.state.value.phase.active) Monitor.cleanUsername(n)?.let { u -> add("Connect to @$u" to { app.connect(u); go(Tab.Dashboard, null) }) }
+        }
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = close) { Surface(Modifier.width(520.dp).heightIn(max = 420.dp), color = C.raised, shape = MaterialTheme.shapes.extraLarge) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field(q, { q = it }, Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.Enter) { hits.firstOrNull()?.second?.invoke(); true } else if (e.type == KeyEventType.KeyDown && e.key == Key.Escape) { close(); true } else false }, hint = "Go to a screen, a gifter or a username", leading = Icons.Search)
+        LazyColumn { itemsIndexed(hits) { i, (l, a) -> Text(l, Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(if (i == 0 && n.isNotEmpty()) C.selected else Color.Transparent).clickable(onClick = a).padding(horizontal = 12.dp, vertical = 10.dp), color = if (i == 0 && n.isNotEmpty()) C.link else C.text, style = MaterialTheme.typography.labelLarge) } } } } } }
