@@ -79,6 +79,9 @@ data class GiftData(
     val sendSize: Int get() = maxOf(1, groupCount)
 }
 
+/** A picture inside a comment, for example one of the fan club. [url] is on TikTok's image servers. */
+@Serializable data class Sticker(val id: String, val url: String? = null)
+
 /** One normalized event. Ids are strings: TikTok ids are 64-bit and must never pass through a double. */
 @Serializable
 data class CanonicalEvent(
@@ -101,6 +104,8 @@ data class CanonicalEvent(
     val action: Int? = null,
     val text: String? = null,
     val subMonths: Int? = null,
+    /** The first few pictures of a comment. Null when there are none, and for comments recorded before version 1.9.0. */
+    val stickers: List<Sticker>? = null,
 ) {
     /** Identifies one gift streak on any device. Null for everything that is not a gift. */
     val streakKey: String?

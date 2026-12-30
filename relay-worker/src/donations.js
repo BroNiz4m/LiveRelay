@@ -20,13 +20,35 @@ export function read(raw) {
   return o.data && typeof o.data === 'object' && !Array.isArray(o.data) && o.amount === undefined ? { ...o, ...o.data } : o;
 }
 
+const SKIP = /message|note|avatar|profile|e-?mail|callback|webhook|redirect|receipt|invoice/i;
+const address = v => { try { const u = new URL(v); return u.protocol === 'https:' && !u.username && v.length <= 1_000 ? u : null; } catch { return null; } };
+/**
+ * Voice messages and videos. Sociabuzz does not say which field they come in, so an address counts by its ending, by
+ * where it leads, or by the name of its field. Never one that somebody wrote into the message.
+ */
+export function media(o) {
+  const found = new Map(); let seen = 0;
+  const look = (v, name, depth) => {
+    if (depth > 4 || ++seen > 300 || SKIP.test(name)) return;
+    if (v && typeof v === 'object') { for (const [k, x] of Object.entries(v)) look(x, Array.isArray(v) ? name : name + '.' + k, depth + 1); return; }
+    if (typeof v !== 'string') return;
+    const s = v.trim(), u = address(/youtube|\byt/i.test(name) && /^[\w-]{11}$/.test(s) ? 'https://www.youtube.com/watch?v=' + s : s); if (!u) return;
+    const kind = /\.(mp4|webm|mov|m4v)$/i.test(u.pathname) || /(^|\.)(youtube\.com|youtu\.be|tiktok\.com|instagram\.com)$/i.test(u.hostname) ? 'video' : /\.(mp3|wav|ogg|oga|opus|m4a|aac|weba)$/i.test(u.pathname) ? 'voice'
+      : /\.(png|jpe?g|gif|webp|svg)$/i.test(u.pathname) ? '' : /voice|audio|sound|record|vn\b/i.test(name) ? 'voice' : /video|media/i.test(name) ? 'video' : '';
+    if (kind && found.size < 4) found.set(u.href, { kind, url: u.href });
+  };
+  look(o, '', 0); return [...found.values()];
+}
+/** Names only, also of what is inside: "media.url". */
+const names = (o, at = '', depth = 0) => Object.entries(o).flatMap(([k, v]) => [at + k, ...(v && typeof v === 'object' && !Array.isArray(v) && depth < 2 ? names(v, at + k + '.', depth + 1) : [])]);
+
 /** Only what the apps show. Everything else, the e-mail address above all, ends here. */
 export function donation(o) {
   const email = first(o, ['email_supporter', 'supporter_email', 'email']), message = first(o, ['message', 'supporter_message', 'note']).slice(0, 500);
   return {
     id: first(o, ['id', 'transaction_id', 'invoice_id']).slice(0, 100), name: first(o, ['supporter', 'supporter_name', 'name', 'donator_name']).slice(0, 80), message,
     amount: first(o, ['amount', 'total', 'nominal', 'amount_raw']).slice(0, 40), currency: first(o, ['currency', 'currency_code']).slice(0, 8),
-    settled: first(o, ['amount_settled']).slice(0, 40), settledCurrency: first(o, ['currency_settled']).slice(0, 8), created: first(o, ['created_at', 'created', 'date']).slice(0, 40),
+    settled: first(o, ['amount_settled']).slice(0, 40), settledCurrency: first(o, ['currency_settled']).slice(0, 8), created: first(o, ['created_at', 'created', 'date']).slice(0, 40), media: media(o),
     test: /@example\.(com|org|net)$/i.test(email) || /^(ini )?hanya test notifikasi/i.test(message) || /^this is (only |just )?a test notification/i.test(message),
   };
 }
@@ -75,7 +97,7 @@ export class Donations extends DurableObject {
     const given = [...request.headers.values(), ...TOKEN_FIELDS.map(f => o[f])].map(v => text(v, 301).replace(/^Bearer\s+/i, '')).filter(v => v && v.length <= 300);
     const hashes = await Promise.all([...new Set(given)].map(sha));
     if (!hashes.includes(want)) { this.note('token'); return new Response('The token in LiveRelay is a different one', { status: 401 }); }
-    const d = donation(o), fields = Object.keys(o).filter(f => !TOKEN_FIELDS.includes(f)); if (!/\d/.test(d.amount)) { this.note('no-amount', fields); return new Response('No amount found'); }
+    const d = donation(o), fields = names(o).filter(f => !TOKEN_FIELDS.includes(f)); if (!/\d/.test(d.amount)) { this.note('no-amount', fields); return new Response('No amount found'); }
     const now = Date.now();
     // Sent twice is counted once. Sociabuzz gives every test the same id, and a test may be repeated.
     const print = d.test ? 'test-' + crypto.randomUUID() : await sha(JSON.stringify([d.id, d.created, d.name, d.amount, d.currency, d.message, d.id || d.created ? 0 : Math.floor(now / 600_000)]));

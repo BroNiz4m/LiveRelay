@@ -35,10 +35,12 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import app.liverelay.core.alerts.AlertConfig
 import app.liverelay.core.alerts.CommentConfig
 import app.liverelay.core.alerts.PopupConfig
 import app.liverelay.core.alerts.PopupSize
 import app.liverelay.core.app.AppCore
+import app.liverelay.core.donations.DonationMedia
 import app.liverelay.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -80,13 +82,20 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     /** Usable part of the screen in pixels: without the bars that are visible now and without the cut-out. */
     private class Area(val w: Int, val h: Int) { val wide get() = w > h }
 
-    private val host = object : DrawOnlyHost(true) { override fun decodeImage(bytes: ByteArray) = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+    private val host = object : DrawOnlyHost(true) { override fun decodeImage(bytes: ByteArray) = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        @Composable override fun Moving(name: String, load: () -> ByteArray?, modifier: Modifier) = MovingImage(name, load, modifier)
+        @Composable override fun Video(media: DonationMedia, volume: Int, ended: (String?) -> Unit, modifier: Modifier) = DonationVideo(media, volume, ended, modifier) }
 
     fun start(scope: CoroutineScope) {
         app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener { override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}; override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) turned.value++ } }, Handler(Looper.getMainLooper()))
         scope.launch(Dispatchers.Main) {
             combine(core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts.comment to it.alerts.popup.size }.distinctUntilChanged(), turned, core.inFront) { any, (comment, size), _, own -> Triple(any && !own, comment, size) }.collect { (any, comment, size) ->
                 try { comment(any, comment, size) } catch (e: Exception) { core.diag.warn("popup", "A comment cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeComment() }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            combine(core.donation.map { it != null }.distinctUntilChanged(), core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts }.distinctUntilChanged(), turned, core.inFront) { any, comment, a, _, own -> Triple(any && !own, comment, a) }.collect { (any, comment, a) ->
+                try { donation(any, comment, a) } catch (e: Exception) { core.diag.warn("popup", "A donation cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeDonation() }
             }
         }
         scope.launch(Dispatchers.Main) {
@@ -137,6 +146,22 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     }
     @Composable private fun DrawnComment() { val c = core.comments.card.collectAsState().value ?: return; val (size, wide) = commentLook.value; CommentPopup(c, size, wide, { core.comments.close(c.id) }, Modifier.fillMaxWidth()) }
     private fun removeComment() { commentView?.let { v -> runCatching { windows.removeViewImmediate(v) } }; commentOwner?.stop(); commentView = null; commentParams = null; commentOwner = null }
+
+    private var donationView: FrameLayout? = null; private var donationParams: WindowManager.LayoutParams? = null; private var donationOwner: Owner? = null; private class DonationState(val alerts: AlertConfig, val wide: Boolean, val compact: Boolean); private val donationLook = mutableStateOf(DonationState(AlertConfig(), false, false))
+    /** A donation: a picture and words without a background. The window takes no touches, because sideways it stands above the game. */
+    private fun donation(on: Boolean, comment: Boolean, a: AlertConfig) {
+        if (!on || !Settings.canDrawOverlays(app)) return removeDonation()
+        val d = density; val area = area(); val wide = area.wide; val size = a.popup.size
+        val p = donationParams ?: WindowManager.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT).apply { title = "LiveRelay donation"; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL }
+        val covered = if (comment) a.comment.place(wide) else null; core.popupsBesideDonation = DonationGeometry.beside(a, covered, wide, area.w / d, area.h / d)
+        p.width = (DonationGeometry.width(area.w / d, wide, size) * d).toInt(); p.y = (DonationGeometry.top(a.donations, covered, wide, area.h / d, size) * d).toInt(); p.alpha = PhonePopups.maxOpacity(app) / 100f
+        donationLook.value = DonationState(a, wide, comment); val v = donationView; if (v != null) { windows.updateViewLayout(v, p); return }
+        val o = Owner(); val f = FrameLayout(context); f.setViewTreeLifecycleOwner(o); f.setViewTreeSavedStateRegistryOwner(o)
+        f.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { DrawnDonation() } } })
+        windows.addView(f, p); o.start(); donationView = f; donationParams = p; donationOwner = o
+    }
+    @Composable private fun DrawnDonation() { val c = core.donation.collectAsState().value ?: return; val l = donationLook.value; DonationOverlay(c, l.alerts.donations, l.alerts.donation.volume, l.alerts.popup.size, l.wide, l.compact, core::videoEnded, Modifier.fillMaxWidth()) }
+    private fun removeDonation() { donationView?.let { v -> runCatching { windows.removeViewImmediate(v) } }; donationOwner?.stop(); donationView = null; donationParams = null; donationOwner = null }
 
     /** Not called Content: inside a ComposeView that name means the view's own content, which would then draw itself without end. */
     @Composable private fun Drawn() { val l = look.value; val cards by core.popups.collectAsState()

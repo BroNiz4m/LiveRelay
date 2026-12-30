@@ -17,14 +17,17 @@ data class PeerStatus(
 )
 
 /** The code shown as a QR. It works once and for five minutes; the lasting secret is created during pairing. */
-data class PairingOffer(val pairId: String, val secret: ByteArray, val port: Int, val hosts: List<String>, val relay: String?, val name: String, val expiresAt: Long) {
-    fun code() = listOf("LRP1", pairId, Crypto.b64(secret), port, hosts.joinToString(","), Crypto.b64((relay ?: "").toByteArray()), Crypto.b64(name.toByteArray())).joinToString(";")
+data class PairingOffer(val pairId: String, val secret: ByteArray, val port: Int, val hosts: List<String>, val relay: String?, val expiresAt: Long,
+    /** The same offer for somebody who types: see [ShortCode]. */
+    val short: String = "") {
+    /** For the QR. The last field was the computer's name until 1.8.0; older apps still expect the field. */
+    fun code() = listOf("LRP1", pairId, Crypto.b64(secret), port, hosts.joinToString(","), Crypto.b64((relay ?: "").toByteArray()), "").joinToString(";")
     companion object {
         fun parse(code: String): PairingOffer? = try {
             val p = code.trim().split(';'); require(p.size == 7 && p[0] == "LRP1")
             val secret = Crypto.unb64(p[2]); require(secret.size == 32 && Crypto.unb64(p[1]).size == 16)
             val hosts = p[4].split(',').filter { Regex("""\d{1,3}(\.\d{1,3}){3}""").matches(it) }.take(8)
-            PairingOffer(p[1], secret, p[3].toInt().also { require(it in 1..65535) }, hosts, String(Crypto.unb64(p[5])).takeIf { it.isNotEmpty() }, String(Crypto.unb64(p[6])).take(60), 0)
+            PairingOffer(p[1], secret, p[3].toInt().also { require(it in 1..65535) }, hosts, String(Crypto.unb64(p[5])).takeIf { it.isNotEmpty() }, 0)
         } catch (_: Exception) { null }
     }
 }
@@ -90,39 +93,62 @@ class PeerManager(
     // ------------------------------------------------------------------ pairing
 
     fun offer(relayUrl: String? = null): PairingOffer {
-        val o = PairingOffer(Crypto.b64(Crypto.random(16)), Crypto.random(32), port ?: tcpPort, localAddresses(), relayUrl?.takeIf { it.isNotBlank() }, deviceName, clock() + OFFER_MS)
-        offer = o
-        if (o.relay != null && relay != null) scope.launch(Dispatchers.IO) {
-            try { withTimeout(OFFER_MS) { serveHost(relay.connect(o.relay, mailbox(o.secret))) } } catch (e: Exception) { if (offer === o && e !is CancellationException) diag.warn("recovery", "Relay pairing: ${e.message}") }
+        val o = PairingOffer(Crypto.b64(Crypto.random(16)), Crypto.random(32), port ?: tcpPort, localAddresses(), relayUrl?.takeIf { it.isNotBlank() }, clock() + OFFER_MS, ShortCode.create())
+        offer = o; tries = 0
+        // Waits again after a mistyped code, and as long as the code is shown.
+        if (o.relay != null && relay != null) for (box in listOf(mailbox(o.secret), ShortCode.mailbox(o.short))) scope.launch(Dispatchers.IO) {
+            withTimeoutOrNull(OFFER_MS) { while (offer === o) { try { serveHost(relay.connect(o.relay, box)) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (offer === o) diag.info("recovery", "Relay pairing: ${e.message}") }; delay(1_000) } }
         }
         return o
     }
     fun cancelOffer() { offer = null }
     val offerActive: Boolean get() = offer?.let { clock() < it.expiresAt } == true
+    @Volatile private var tries = 0
 
-    /** Android side: uses a scanned or pasted code. Returns the name of the paired computer. */
-    suspend fun accept(code: String): String {
-        val o = PairingOffer.parse(code) ?: throw PeerError("This is not a LiveRelay pairing code")
+    /** Android side: uses a scanned or typed code. [relayUrl] finds a computer on another network. Returns the name of the paired computer. */
+    suspend fun accept(code: String, relayUrl: String? = null): String {
+        ShortCode.read(code)?.let { return acceptShort(it, relayUrl?.takeIf { u -> u.isNotBlank() }) }
+        val o = PairingOffer.parse(code) ?: throw PeerError("This is not a LiveRelay code. It looks like K7QM-4XRD.")
         var last: Exception? = null
         val dials = o.hosts.map { h -> suspend { TcpLink.connect(h, o.port, 2_500) as PeerLink } to h } + listOfNotNull(if (o.relay != null && relay != null) suspend { relay.connect(o.relay, mailbox(o.secret)) } to null else null)
         for ((dial, h) in dials) try {
             return withTimeout(15_000) {
-                val secure = SecureLink.asClient(dial(), o.pairId, o.secret)
-                val s = PeerSession(secure) { null }
-                coroutineScope {
-                    val run = launch { runCatching { s.run() } }
-                    val r = try { s.request(Msg("PAIR", hello = hello()), 10_000) } finally { s.close() }
-                    run.join()
-                    val name = r.hello?.name?.take(60) ?: o.name
-                    store.update { it.putPeer(o.pairId, CLIENT, name, r.secret ?: throw PeerError("The other app sent no key"), h, o.port.toLong(), o.relay, clock()) }
-                    diag.info("recovery", "Paired with $name")
-                    reload(); if (job != null) dial(o.pairId)
-                    name
-                }
+                pairAsClient(SecureLink.asClient(dial(), o.pairId, o.secret), h, o.port, o.relay)
             }
         } catch (e: Exception) { last = e; currentCoroutineContext().ensureActive() }
         throw PeerError(when (last) { is UnauthorizedPeer -> "The code has expired. Create a new one."; null -> "The code contains no usable address"
             else -> "The computer could not be reached. Check that both are on the same Wi-Fi and that Windows Firewall allows LiveRelay." })
+    }
+
+    private suspend fun pairAsClient(secure: SecureLink, h: String?, port: Int?, relayUrl: String?): String = coroutineScope {
+        val s = PeerSession(secure) { null }
+        val run = launch { runCatching { s.run() } }
+        val r = try { s.request(Msg("PAIR", hello = hello()), 10_000) } finally { s.close() }
+        run.join()
+        val name = r.hello?.name?.take(60) ?: "Computer"
+        store.update { it.putPeer(secure.pairId, CLIENT, name, r.secret ?: throw PeerError("The other app sent no key"), h, port?.toLong(), relayUrl, clock()) }
+        diag.info("recovery", "Paired with $name")
+        reload(); if (job != null) dial(secure.pairId)
+        name
+    }
+
+    /** Looks for the computer that shows this code: on this network first, then at the relay. */
+    private suspend fun acceptShort(code: String, relayUrl: String?): String {
+        var wrong = false
+        suspend fun pair(link: PeerLink, h: String?, port: Int?): String? = try {
+            withTimeout(15_000) {
+                val x = ShortCode.Exchange(code); link.send(byteArrayOf(SHORT) + x.mine)
+                val a = link.receive(); if (a?.size != ShortCode.SIZE + 16) throw UnauthorizedPeer("no answer to a short code")
+                val id = a.copyOfRange(ShortCode.SIZE, a.size); val theirs = a.copyOf(ShortCode.SIZE)
+                wrong = true; pairAsClient(SecureLink.asClient(link, Crypto.b64(id), x.key(theirs, x.mine, theirs, id)), h, port, relayUrl)
+            }
+        } catch (e: Exception) { currentCoroutineContext().ensureActive(); diag.info("recovery", "Short code: ${e.message}"); null } finally { link.close() }
+        var at: Pair<String, Int>? = null
+        repeat(2) { if (at == null) discover("LRQ2".toByteArray() + ShortCode.place(code).toByteArray()) { h, port -> at = h to port }?.let { l -> pair(l, at?.first, at?.second)?.let { return it } } }
+        if (!wrong && relayUrl != null && relay != null) try { withTimeout(20_000) { relay.connect(relayUrl, ShortCode.mailbox(code)) }.let { l -> pair(l, null, null)?.let { return it } } } catch (e: Exception) { currentCoroutineContext().ensureActive(); diag.info("recovery", "Short code: ${e.message}") }
+        throw PeerError(when { wrong -> "This code is not right. Compare it with the one on the computer, or make a new one there."
+            relayUrl == null -> "No computer with this code was found on this Wi-Fi. On different networks, connect Sociabuzz on both first."
+            else -> "No computer with this code was found. Keep the code open on the computer and try again." })
     }
 
     fun unpair(peerId: String) {
@@ -150,10 +176,9 @@ class PeerManager(
             udp = u; val buf = ByteArray(64)
             while (isActive) try {
                 val p = DatagramPacket(buf, buf.size); runInterruptible { u.receive(p) }
-                if (p.length == 20 && String(buf, 0, 4) == "LRQ1") {
-                    val id = Crypto.b64(buf.copyOfRange(4, 20))
-                    if (store.read { it.peerById(id).executeAsOneOrNull() } != null) { val a = "LRA1${sock.localPort}".toByteArray(); u.send(DatagramPacket(a, a.size, p.socketAddress)) }
-                }
+                val mine = when { p.length == 20 && String(buf, 0, 4) == "LRQ1" -> store.read { it.peerById(Crypto.b64(buf.copyOfRange(4, 20))).executeAsOneOrNull() } != null
+                    p.length == 8 && String(buf, 0, 4) == "LRQ2" -> offer?.takeIf { clock() < it.expiresAt }?.let { ShortCode.place(it.short) } == String(buf, 4, 4); else -> false }
+                if (mine) { val a = "LRA1${sock.localPort}".toByteArray(); u.send(DatagramPacket(a, a.size, p.socketAddress)) }
             } catch (_: Exception) { if (u.isClosed) break }
         }
     }
@@ -161,9 +186,21 @@ class PeerManager(
     private suspend fun serveHost(link: PeerLink) {
         val o = offer
         val secure = try {
-            withTimeout(if (link is TcpLink) 10_000 else OFFER_MS) { SecureLink.asHost(link) { id -> if (o != null && id == o.pairId && clock() < o.expiresAt) o.secret else store.read { it.peerById(id).executeAsOneOrNull() }?.let { Crypto.unb64(it.secret) } } }
+            withTimeout(if (link is TcpLink) 10_000 else OFFER_MS) {
+                val first = link.receive() ?: throw UnauthorizedPeer("closed before the handshake")
+                if (first.size == 1 + ShortCode.SIZE && first[0] == SHORT) return@withTimeout shortAsHost(link, first.copyOfRange(1, first.size), o)
+                SecureLink.asHost(link, first) { id -> if (o != null && id == o.pairId && clock() < o.expiresAt) o.secret else store.read { it.peerById(id).executeAsOneOrNull() }?.let { Crypto.unb64(it.secret) } }
+            }
         } catch (e: Exception) { link.close(); throw e }
         if (o != null && secure.pairId == o.pairId) pairAsHost(secure, o) else serve(secure)
+    }
+
+    /** Every answer is one chance to guess the second half of the code, so there are only a few. */
+    private suspend fun shortAsHost(link: PeerLink, theirs: ByteArray, o: PairingOffer?): SecureLink {
+        if (o == null || clock() >= o.expiresAt || offer !== o) throw UnauthorizedPeer("no code is shown here")
+        if (++tries > ShortCode.TRIES) { offer = null; diag.warn("recovery", "The pairing code was entered wrongly too often and is no longer valid"); throw UnauthorizedPeer("too many tries") }
+        val x = ShortCode.Exchange(o.short); val id = Crypto.unb64(o.pairId); link.send(x.mine + id); val key = x.key(theirs, theirs, x.mine, id)
+        return SecureLink.asHost(link) { if (it == o.pairId) key else null }
     }
 
     private suspend fun pairAsHost(secure: SecureLink, o: PairingOffer) {
@@ -201,23 +238,22 @@ class PeerManager(
 
     private suspend fun reach(id: String, host: String?, port: Int?, relayUrl: String?, secret: String): PeerLink? {
         if (host != null && port != null) try { return TcpLink.connect(host, port) } catch (_: java.io.IOException) {}
-        discover(id)?.let { return it }
+        discover("LRQ1".toByteArray() + Crypto.unb64(id)) { h, port -> store.update { u -> u.setPeerAddress(h, port.toLong(), id) } }?.let { return it }
         return if (relayUrl != null && relay != null) relay.connect(relayUrl, mailbox(Crypto.unb64(secret))) else null
     }
 
-    /** Asks every local network who has this pairing and connects to the first answer that works: a computer with virtual adapters answers from several addresses. */
-    private suspend fun discover(pairId: String): PeerLink? = withContext(Dispatchers.IO) {
+    /** Asks every local network who has this pairing, or shows this code, and connects to the first answer that works: a computer with virtual adapters answers from several addresses. */
+    private suspend fun discover(q: ByteArray, found: (String, Int) -> Unit): PeerLink? = withContext(Dispatchers.IO) {
         try {
             DatagramSocket().use { s ->
                 s.broadcast = true; val end = System.nanoTime() + 1_200_000_000L; val tried = HashSet<Pair<String, Int>>()
-                val q = "LRQ1".toByteArray() + Crypto.unb64(pairId)
                 (listOf("255.255.255.255") + broadcasts()).distinct().forEach { runCatching { s.send(DatagramPacket(q, q.size, InetAddress.getByName(it), udpPort)) } }
                 while (true) {
                     ensureActive(); s.soTimeout = ((end - System.nanoTime()) / 1_000_000).toInt().coerceAtLeast(1)
                     val p = DatagramPacket(ByteArray(32), 32); s.receive(p)
                     val a = String(p.data, 0, p.length); val port = a.removePrefix("LRA1").toIntOrNull(); if (!a.startsWith("LRA1") || port == null) continue
                     val h = plainAddress(p.address); if (!tried.add(h to port)) continue
-                    try { return@withContext TcpLink.connect(h, port).also { store.update { u -> u.setPeerAddress(h, port.toLong(), pairId) } } } catch (_: java.io.IOException) {}
+                    try { return@withContext TcpLink.connect(h, port).also { found(h, port) } } catch (_: java.io.IOException) {}
                 }
                 @Suppress("UNREACHABLE_CODE") null
             }
@@ -287,6 +323,9 @@ class PeerManager(
         live.filter { it.value.hello != null }.map { (id, a) -> async { (_peers.value.find { it.peerId == id }?.name ?: "the paired app") to try { a.session.request(m, 3_000); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "LOST" } } }.awaitAll()
     }
 
+    /** Something in our state that the other app shows has just changed; the next beat would come too late. */
+    fun beatNow() = live.values.filter { it.hello != null }.forEach { a -> scope.launch(Dispatchers.IO) { runCatching { a.session.send(Msg("BEAT", beat = beat())) } } }
+
     // ------------------------------------------------------------------ update lease
 
     /** Asks the backup app to keep recording while this one installs an update. */
@@ -308,7 +347,7 @@ class PeerManager(
     private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch)
 
     companion object {
-        const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L
+        const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SHORT: Byte = 2
         /** Role stored for the other app's pairing: did we dial it, or does it dial us? */
         const val CLIENT = "CLIENT"; const val HOST = "HOST"
         private val EXPLAIN = mapOf("NO_SESSION" to "The other app has not recorded this LIVE", "MODE_MISMATCH" to "The other app is in a different mode")

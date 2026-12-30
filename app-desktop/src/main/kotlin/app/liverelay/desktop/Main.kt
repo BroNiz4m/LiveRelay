@@ -51,7 +51,7 @@ import kotlin.system.exitProcess
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Top("Top 10", Icons.Leaderboard), Sociabuzz("Sociabuzz", Icons.Heart), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Sessions("Sessions", Icons.History),
-    Recovery("Recovery", Icons.Sync), Settings("Settings", Icons.Settings), Updates("Updates", Icons.SystemUpdate), Testing("Testing", Icons.Science), Diagnostics("Diagnostics", Icons.MonitorHeart)
+    Recovery("Pairing", Icons.Sync), Settings("Settings", Icons.Settings), Updates("Updates", Icons.SystemUpdate), Testing("Testing", Icons.Science), Diagnostics("Diagnostics", Icons.MonitorHeart)
 }
 /** The first of the second group: below it are the pages that are needed only now and then. */
 private val seldom = Tab.Recovery
@@ -75,7 +75,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
     scope.launch { app.production.monitor.state.map { it.phase.active }.distinctUntilChanged().collect { Awake.set(it) } }
     scope.launch(Dispatchers.IO) { var old = PeerManager.localAddresses().toSet(); while (true) { delay(2_000); val now = PeerManager.localAddresses().toSet(); if ((now - old).isNotEmpty()) app.networkBack(); old = now } }
     application(exitProcessOnExit = true) {
-        PopupWindow(app); CommentWindow(app)
+        PopupWindow(app); DonationWindow(app); CommentWindow(app)
         var closing by remember { mutableStateOf(false) }; val state by app.production.monitor.state.collectAsState(); var palette by remember { mutableStateOf(false) }
         val win = rememberWindowState(size = DpSize(1280.dp, 780.dp), position = WindowPosition(Alignment.Center)); val icon = remember { Tab::class.java.getResourceAsStream("/icon.png")?.use { BitmapPainter(loadImageBitmap(it)) } }
         fun quit() { runBlocking { withTimeoutOrNull(4000) { app.production.monitor.stop() } }; app.peers.stop(); exitApplication() }
@@ -94,8 +94,8 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 }
 
 @Composable fun DesktopUi(palette: Boolean = false, start: Tab = Tab.Dashboard, setPalette: (Boolean) -> Unit = {}) = CompositionLocalProvider(LocalBar provides { s, m -> ScrollBar(s, m) }) {
-    var tab by remember { mutableStateOf(start) }; var person by remember { mutableStateOf<String?>(null) }; val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val peers by app.peers.peers.collectAsState(); val players by app.players.collectAsState()
-    val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES) tab = Tab.Updates; if (goal != null) { delay(50); app.goTo.value = null } }; val new by app.newVersion.collectAsState()
+    var tab by remember { mutableStateOf(start) }; var mods by remember { mutableStateOf(false) }; var person by remember { mutableStateOf<String?>(null) }; val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val peers by app.peers.peers.collectAsState(); val players by app.players.collectAsState()
+    val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES) tab = Tab.Updates else if (goal == AppCore.PAIRING) tab = Tab.Recovery; if (goal != null) { delay(50); app.goTo.value = null } }; val new by app.newVersion.collectAsState()
     // In Settings the pop-up is as see-through as it is set, or the slider would seem to do nothing.
     val front = LocalWindowInfo.current.isWindowFocused && tab != Tab.Settings; DisposableEffect(front) { app.inFront.value = front; onDispose { app.inFront.value = false } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -104,19 +104,19 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.width(if (full) 208.dp else 68.dp).fillMaxHeight().background(C.surface)) {
                 Row(Modifier.padding(start = if (full) 20.dp else 17.dp, top = if (low) 12.dp else 18.dp, bottom = if (low) 6.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) { Image(rememberVectorPainter(Icons.Mark), if (full) null else "LiveRelay", Modifier.size(34.dp)); if (full) Text("LiveRelay", Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, low, if (t == Tab.Players) players.waiting.size else 0, t == Tab.Updates && new != null) { tab = t; if (t != Tab.Gifters) person = null } } }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, low, if (t == Tab.Players) players.waiting.size else 0, t == Tab.Updates && new != null) { tab = t; mods = false; if (t != Tab.Gifters) person = null } } }
                 if (full) Column(Modifier.padding(12.dp).fillMaxWidth().background(C.raised, MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StateBadge(state); BackupBadge(peers, state.roomId) }
                 else Box(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = state.phase.label }, contentAlignment = Alignment.Center) { val c = when (state.phase) { Phase.CONNECTED -> C.accent; Phase.RECONNECTING -> C.warn; Phase.FAILED -> C.error; else -> C.offText }; Box(Modifier.size(22.dp).background(c.copy(alpha = 0.18f), CircleShape), Alignment.Center) { Box(Modifier.size(11.dp).background(c, CircleShape)) } }
             }
             VerticalDivider(color = C.line)
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) { Text(if (tab == Tab.Recovery) "Pairing and recovery" else if (tab == Tab.Top) "Top 10 gifters" else tab.label, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) { Text(if (tab == Tab.Top) "Top 10 gifters" else tab.label, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     Row(Modifier.clip(MaterialTheme.shapes.small).background(C.surface).border(1.dp, C.border, MaterialTheme.shapes.small).clickable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Search, null, Modifier.size(16.dp), tint = C.muted); Text("Go to…", Modifier.padding(start = 8.dp, end = 26.dp), color = C.muted, style = MaterialTheme.typography.bodySmall); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
-                ModeBanner(); NoticeBar()
+                ModeBanner(); EndedBar { tab = Tab.Dashboard }; NoticeBar()
                 Box(Modifier.weight(1f)) { when (tab) {
-                    Tab.Dashboard -> DashboardScreen({ tab = Tab.Gifters }, { tab = Tab.Top }, { tab = Tab.Activity }) { person = it.user_id; tab = Tab.Gifters }
+                    Tab.Dashboard -> DashboardScreen({ tab = Tab.Gifters }, { tab = Tab.Top }, { mods = false; tab = Tab.Activity }, { mods = true; tab = Tab.Activity }, { tab = Tab.Sessions }) { person = it.user_id; tab = Tab.Gifters }
                     Tab.Gifters -> GiftersScreen(false, null, person) { person = it }; Tab.Players -> PlayersScreen(); Tab.Top -> GiftersScreen(true, null, person) { person = it }
-                    Tab.Sociabuzz -> SociabuzzScreen(); Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
+                    Tab.Sociabuzz -> SociabuzzScreen(); Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(mods); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
                 } } }
         }
     }
@@ -140,8 +140,8 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 
 private enum class Part(val label: String) { ALERTS("Sounds and pop-ups"), DATA("Connection and data"), LOOK("Appearance") }
 @Composable private fun SettingsTab() { var part by remember { mutableStateOf(Part.ALERTS) }
-    Column(Modifier.fillMaxSize()) { Segments(part, Part.entries.map { it to it.label }, Modifier.padding(start = 24.dp, bottom = 8.dp).widthIn(max = 560.dp)) { part = it }
-        when (part) { Part.ALERTS -> AlertsScreen(); Part.DATA -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { DataSettings() } }; Part.LOOK -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { LookSection(); AboutSection() } } } } }
+    Column(Modifier.fillMaxSize()) { AboutSection(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)); Segments(part, Part.entries.map { it to it.label }, Modifier.padding(start = 24.dp, bottom = 8.dp).widthIn(max = 560.dp)) { part = it }
+        when (part) { Part.ALERTS -> AlertsScreen(); Part.DATA -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { DataSettings() } }; Part.LOOK -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { LookSection() } } } } }
 
 /** Ctrl+K: jump to a screen, a gifter, or connect to a username. */
 @Composable private fun Palette(close: () -> Unit, go: (Tab, String?) -> Unit) { val app = LocalApp.current; val snap by app.snapshot.collectAsState(); var q by remember { mutableStateOf("") }; val focus = remember { FocusRequester() }; CursorAt(focus)

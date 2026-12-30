@@ -7,14 +7,14 @@ import kotlin.random.Random
 import kotlin.test.*
 
 class DonationTest {
-    private fun d(key: String, at: Long, rm: Long = 1_000, name: String = "Ali", cur: String = "MYR", test: Boolean = false, message: String = "") = Donation(key, at, name, message, rm, cur, if (test) 1 else 0)
+    private fun d(key: String, at: Long, rm: Long = 1_000, name: String = "Ali", cur: String = "MYR", test: Boolean = false, message: String = "") = Donation(key, at, name, message, rm, cur, if (test) 1 else 0, "")
 
     @Test fun `amounts are read however they are written`() {
         for ((raw, cur, want) in listOf(Triple("10", "MYR", 1_000L), Triple("10.5", "MYR", 1_050L), Triple("10.50", "MYR", 1_050L), Triple("RM 5", "MYR", 500L), Triple("1,250.00", "MYR", 125_000L), Triple("1.250,00", "MYR", 125_000L), Triple("1,250", "MYR", 125_000L), Triple("10.000", "MYR", 1_000L), Triple("25.000", "IDR", 2_500_000L), Triple("Rp1.250.000", "IDR", 125_000_000L), Triple("25000", "IDR", 2_500_000L), Triple("0.01", "MYR", 1L), Triple(" 7 ", "USD", 700L)))
             assertEquals(want, Donations.cents(raw, cur), "$raw $cur")
         for (raw in listOf("", "abc", "0", "0.00", "-5", ".", ",", "99999999999999999999")) assertNull(Donations.cents(raw, "MYR"), raw)
         val r = Random(3); repeat(20_000) { Donations.cents(String(CharArray(r.nextInt(12)) { "0123456789.,- RMx"[r.nextInt(17)] }), if (it % 2 == 0) "MYR" else "IDR")?.let { c -> assertTrue(c >= 0) } }
-        assertEquals(listOf("RM 10.00", "RM 1,250.05", "Rp 25,000", "USD 12.00"), listOf(Donations.money(1_000, "MYR"), Donations.money(125_005, "MYR"), Donations.money(2_500_000, "IDR"), Donations.money(1_200, "USD")))
+        assertEquals(listOf("RM600", "RM12.50", "Rp25,000", "USD 12"), listOf(Donations.short(60_000, "MYR"), Donations.short(1_250, "MYR"), Donations.short(2_500_000, "IDR"), Donations.short(1_200, "USD"))); assertEquals(listOf("RM 10.00", "RM 1,250.05", "Rp 25,000", "USD 12.00"), listOf(Donations.money(1_000, "MYR"), Donations.money(125_005, "MYR"), Donations.money(2_500_000, "IDR"), Donations.money(1_200, "USD")))
         assertEquals(listOf("MYR", "MYR", "MYR", "IDR", "USD", "IDR"), listOf(Donations.currency("RM"), Donations.currency(""), Donations.currency(" myr "), Donations.currency("Rp"), Donations.currency("usd"), Donations.currency("", "idr")))
     }
     @Test fun `viewers do not get to read bad words, links and phone numbers`() {
@@ -37,15 +37,11 @@ class DonationTest {
         assertEquals(listOf("Ali" to 6_000L, "Siti" to 2_000L, "Budi" to 1_200_000L), Donations.top(page.live).map { it.name to it.sums.single().second }); assertEquals(listOf(2, 1, 1), Donations.top(page.live).map { it.count })
         st.setDonationTest("k3", false); assertEquals(0, st.donations().first { it.key == "k3" }.test); st.deleteAllSessions(); assertEquals(3, st.donations().size, "donations stay"); st.deleteDonations(); assertTrue(st.donations().isEmpty())
     }
-    @Test fun `every donation gets its own pop-up and sound, for as long as it takes to read it`() { var now = T0; val out = ArrayList<AlertOutcome>()
-        val e = AlertEngine(AlertConfig(donation = AlertRule(sound = "file:x")), { now }, { 3 }) { k, _, o, _ -> if (k == AlertKind.DONATION) out += o }
-        fun up() = e.cards.value.map { it.name }
-        fun at(ms: Long) { now += ms; e.tick() }
-        repeat(5) { e.donation("k$it", "D$it", "RM $it.00", "hai", it == 4) }; assertEquals(listOf("D0", "D1", "D2"), up()); assertEquals("RM 0.00" to "hai", e.cards.value[0].let { it.amount to it.message }); repeat(3) { assertEquals(AlertKind.DONATION, e.nextSound()!!.kind) }; assertNull(e.nextSound())
-        at(7_900); assertEquals(3, up().size, "8 seconds"); at(200); assertEquals(listOf("D3", "D4"), up()); assertTrue(e.cards.value[1].simulated); assertEquals(2, generateSequence { e.nextSound() }.count()); at(8_100); assertTrue(up().isEmpty()); assertFalse(e.active.value)
-        // A rush never puts two donors on one pop-up, however long the last one has to wait.
-        repeat(30) { e.donation("r$it", "R$it", "RM 1.00", "", false) }; val seen = LinkedHashSet<String>(); repeat(1_000) { at(100); seen += up(); e.cards.value.forEach { c -> assertEquals(0, c.others) } }; assertEquals(30, seen.size)
-        // The same donation can be shown again, and nothing appears when it is switched off.
-        e.donation("k1", "D1", "RM 1.00", "", false); e.donation("k1", "D1", "RM 1.00", "", false); assertEquals(2, up().size); e.clear(); e.configure(AlertConfig(donation = AlertRule(enabled = false))); e.donation("k1", "D1", "RM 1.00", "", false); assertTrue(up().isEmpty()); assertEquals(AlertOutcome.SUPPRESSED_DISABLED, out.last())
+    @Test fun `only safe addresses are taken for voice and video`() { fun m(u: String, k: String = "video") = DonationMedia(k, u)
+        assertEquals("dQw4w9WgXcQ", m("https://www.youtube.com/watch?app=desktop&v=dQw4w9WgXcQ&t=5").youTube); for (u in listOf("https://youtu.be/dQw4w9WgXcQ?si=x", "https://m.youtube.com/shorts/dQw4w9WgXcQ", "https://www.youtube.com/embed/dQw4w9WgXcQ")) assertEquals("dQw4w9WgXcQ", m(u).youTube, u)
+        for (u in listOf("https://evil.example/youtu.be/dQw4w9WgXcQ", "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch?v=short")) assertNull(m(u).youTube, u)
+        assertTrue(m("https://cdn.example/a.MP4?x=1").embeds); assertFalse(m("https://www.tiktok.com/@a/video/1").embeds); assertFalse(m("https://cdn.example/a.mp4", "voice").embeds)
+        for (u in listOf("http://a.example/a.mp3", "javascript:alert(1)", "https://a.example/\"onload=", "https://a.example/a b", "https://a.example/" + "a".repeat(1_000), "file:///etc/passwd")) assertFalse(m(u, "voice").valid, u); assertFalse(m("https://a.example/a.mp3", "page").valid)
+        val l = listOf(m("https://a.example/a.mp3", "voice"), m("https://youtu.be/dQw4w9WgXcQ")); assertEquals(l, DonationMedia.decode(DonationMedia.encode(l))); for (x in listOf("", "x", "[{}]", """[{"kind":"voice","url":"file:///a"}]""")) assertTrue(DonationMedia.decode(x).isEmpty(), x)
     }
 }

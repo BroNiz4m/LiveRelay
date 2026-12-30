@@ -25,6 +25,10 @@ class RelayTest {
         val code = pc.offer(url).copy(hosts = emptyList()).code(); delay(500); assertEquals("PC", phone.accept(code))
         assertEquals("Relay", phone.peers.first { it.any { p -> p.online } }.first().transport)
         while (a.stats(id).uniqueGifters != 401L || b.stats(id).uniqueGifters != 401L) delay(50)
-        println("RELAY ok: 401 gifters on both sides"); scope.cancel()
+        println("RELAY ok: 401 gifters on both sides")
+        // A short code, where the phone is on another network and only knows the relay. First mistyped, then right.
+        val other = node(store("phone2"), false, 43_831); val c = pc.offer(url).short; delay(500)
+        assertFailsWith<PeerError> { other.accept(c.take(4) + if (c.endsWith("2222")) "3333" else "2222", url) }.let { assertTrue("not right" in it.message!!, it.message) }; delay(1_500)
+        assertEquals("PC", other.accept(ShortCode.pretty(c), url)); assertEquals("Relay", other.also { it.start() }.peers.first { it.any { p -> p.online } }.first().transport); println("RELAY ok: short code"); scope.cancel()
     } }
 }

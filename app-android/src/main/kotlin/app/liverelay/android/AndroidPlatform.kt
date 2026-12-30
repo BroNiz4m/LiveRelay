@@ -82,6 +82,13 @@ class AndroidPlatform(private val context: Context) : Platform {
         try { withContext(Dispatchers.IO) { p.setAudioAttributes(attributes); p.setDataSource(path); p.setVolume(volume, volume); p.setOnCompletionListener { done.complete(Unit) }; p.setOnErrorListener { _, w, e -> done.completeExceptionally(IllegalStateException("sound error $w/$e")); true }; p.prepare(); p.start() }; done.await() } finally { p.release() }
     }
 
+    /** A voice message is heard while it is still being fetched. */
+    override val showsVideo = true
+    override suspend fun stream(url: String, volume: Int) = coroutineScope { require(url.startsWith("https://")) { "not a safe address" }
+        val done = CompletableDeferred<Unit>(); val v = volume.coerceIn(0, 100) / 100f; val p = MediaPlayer()
+        try { p.setAudioAttributes(attributes); p.setVolume(v, v); p.setOnPreparedListener { it.start() }; p.setOnCompletionListener { done.complete(Unit) }; p.setOnErrorListener { _, w, e -> done.completeExceptionally(IllegalStateException("sound error $w/$e")); true }
+            withContext(Dispatchers.IO) { p.setDataSource(url) }; p.prepareAsync(); done.await() } finally { withContext(NonCancellable + Dispatchers.IO) { p.release() } } }
+
     /** Android decodes whatever it can play: MP3, M4A, OGG, WAV, and the sound of a video. */
     override suspend fun decode(file: File): Pcm = withContext(Dispatchers.IO) {
         val x = MediaExtractor(); var codec: MediaCodec? = null

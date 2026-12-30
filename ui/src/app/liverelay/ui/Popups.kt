@@ -69,10 +69,10 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
 
 /** All pop-ups that are up. [wide]: a phone held sideways, where every pop-up is one line. */
 @Composable fun PopupStack(cards: List<AlertCard>, size: PopupSize, wide: Boolean, fromBottom: Boolean, modifier: Modifier = Modifier) = Scaled(size) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { if (c.kind == AlertKind.DONATION) DonationPopup(c, wide) else PopupCard(c, wide) } } } }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { PopupCard(c, wide) } } } }
 
 /** Large system text makes the pop-up a little bigger, not so big that it hides the LIVE. */
-@Composable private fun Scaled(size: PopupSize, content: @Composable () -> Unit) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density * size.scale, d.fontScale.coerceIn(0.85f, 1.15f)), content = content) }
+@Composable internal fun Scaled(size: PopupSize, content: @Composable () -> Unit) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density * size.scale, d.fontScale.coerceIn(0.85f, 1.15f)), content = content) }
 
 @Composable private fun Frame(big: Boolean, wide: Boolean, content: @Composable RowScope.() -> Unit) { val shape = RoundedCornerShape(if (wide) 14.dp else 18.dp)
     Row(Modifier.fillMaxWidth().height(if (wide) 44.dp else 62.dp).clip(shape).background(if (big) (if (C.dark) C.warnBg else Color(0xFFFFFBF0)) else C.raised).border(if (big) 2.dp else 1.5.dp, if (big) C.gold else C.peer, shape).padding(horizontal = if (wide) 8.dp else 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 10.dp), content = content) }
@@ -99,14 +99,6 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
     } }
 }
 
-/** A donation: who, how much, and what they wrote. As high as its message. */
-@Composable private fun DonationPopup(c: AlertCard, wide: Boolean) { val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(180)) }; val shape = RoundedCornerShape(if (wide) 14.dp else 18.dp)
-    Column(Modifier.graphicsLayer { alpha = seen.value; val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }.fillMaxWidth().clip(shape).background(if (C.dark) C.warnBg else Color(0xFFFFFBF0)).border(2.dp, C.gold, shape).padding(horizontal = if (wide) 10.dp else 12.dp, vertical = if (wide) 7.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (wide) 2.dp else 5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) { Icon(Icons.Heart, null, Modifier.size(if (wide) 20.dp else 24.dp), tint = C.warn)
-            Text(c.name, Modifier.weight(1f), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-            if (c.simulated) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall); Text(c.amount.orEmpty(), color = C.warn, maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleMedium) }
-        if (c.message.isNotEmpty()) Text(c.message, color = C.text, maxLines = if (wide) 2 else 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) } }
-
 /** The comment a moderator highlighted. Unlike the other pop-ups it can be touched: pushed to either side, or closed with its cross. */
 @Composable fun CommentPopup(c: CommentCard, size: PopupSize, wide: Boolean, close: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { key(c.id) {
     val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(180)) }
@@ -123,7 +115,8 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
             if (c.simulated) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall)
             IconButton(close, Modifier.size(44.dp)) { Icon(Icons.Close, "Close", Modifier.size(20.dp), tint = C.muted) } }
         // TikTok allows 150 characters. A long comment gets smaller letters rather than an end nobody can read.
-        Text(c.text, Modifier.padding(top = 2.dp, end = 8.dp), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = if (wide) 4 else 6, overflow = TextOverflow.Ellipsis, style = if (c.text.length <= 80) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+        if (c.stickers.isNotEmpty()) Stickers(c.stickers, if (c.stickers.size == 1) 96 else if (c.stickers.size <= 4) 64 else 48, 10, Modifier.padding(top = 4.dp, end = 8.dp))
+        if (c.text.isNotEmpty() || c.stickers.isEmpty()) Text(c.text.ifEmpty { "Sticker" }, Modifier.padding(top = 2.dp, end = 8.dp), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = if (wide) 4 else 6, overflow = TextOverflow.Ellipsis, style = if (c.text.length <= 80) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
     }
 } }
 
@@ -139,10 +132,12 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
  * Android makes a window above other apps see-through whatever it asks for, and here the words of the page would show through.
  */
 @Composable fun InAppPopups() {
-    val app = LocalApp.current; val cards by app.popups.collectAsState(); val comment by app.comments.card.collectAsState(); val s by app.settings.collectAsState(); val now by rememberTick(cards.isNotEmpty() || comment != null); val host = LocalHost.current
+    val app = LocalApp.current; val cards by app.popups.collectAsState(); val comment by app.comments.card.collectAsState(); val donation by app.donation.collectAsState(); val s by app.settings.collectAsState(); val now by rememberTick(cards.isNotEmpty() || comment != null || donation != null); val host = LocalHost.current
     val front by app.inFront.collectAsState()
-    if (cards.isEmpty() && comment == null || !front && remember(now) { host.popups.allowed }) return
+    if (cards.isEmpty() && comment == null && donation == null || !front && remember(now) { host.popups.allowed }) return
     BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) { val wide = maxWidth > maxHeight; val p = s.alerts.popup; val at = p.place(wide)
         PopupStack(cards, p.size, wide, PopupGeometry.fromBottom(at), Modifier.align(BiasAlignment(at.x * 2 - 1, at.y * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.width(maxWidth.value, wide, p.size) / p.size.scale).dp))
+        val covered = if (comment != null) s.alerts.comment.place(wide) else null; SideEffect { app.popupsBesideDonation = DonationGeometry.beside(s.alerts, covered, wide, maxWidth.value, maxHeight.value) }
+        donation?.let { d -> DonationOverlay(d, s.alerts.donations, s.alerts.donation.volume, p.size, wide, covered != null, app::videoEnded, Modifier.align(Alignment.TopCenter).padding(top = DonationGeometry.top(s.alerts.donations, covered, wide, maxHeight.value, p.size).dp).width((DonationGeometry.width(maxWidth.value, wide, p.size) / p.size.scale).dp)) }
         comment?.let { c -> CommentPopup(c, p.size, wide, { app.comments.close(c.id) }, Modifier.align(BiasAlignment(0f, s.alerts.comment.place(wide) * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.comment(maxWidth.value, wide, p.size) / p.size.scale).dp)) } }
 }

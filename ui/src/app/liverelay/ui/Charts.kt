@@ -30,7 +30,7 @@ import app.liverelay.core.store.Coverage
         c.complete -> "The whole LIVE was recorded"
         !c.startKnown && c.gaps.isEmpty() -> "No gaps since recording began. TikTok did not say when the LIVE started."
         c.gaps.isEmpty() -> "No gaps"
-        else -> "${c.gaps.size} gap${if (c.gaps.size == 1) "" else "s"}, ${Fmt.dur(c.gaps.sumOf { it.length })} not recorded"
+        else -> { val away = c.gaps.sumOf { it.length }; "${c.gaps.size} gap${if (c.gaps.size == 1) "" else "s"}, ${if (away < 1_000) "less than a second" else Fmt.dur(away)} not recorded" }
     }
     Canvas(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(C.selected).semantics { contentDescription = "Coverage: $text" }) {
         val from = c.segments.firstOrNull()?.from ?: return@Canvas; val total = (c.segments.last().to - from).coerceAtLeast(1).toFloat()

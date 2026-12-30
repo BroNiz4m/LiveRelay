@@ -22,6 +22,9 @@ import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.Toolkit
 
+class DesktopDrawing : DrawOnlyHost(false) { override fun decodeImage(bytes: ByteArray) = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+    @Composable override fun Moving(name: String, load: () -> ByteArray?, modifier: Modifier) = MovingImage(name, load, modifier) }
+
 object DesktopPopups : PopupHost { override val allowed = true; override fun askPermission() {}; override val turns = false; override val maxOpacity = 100 }
 
 /** The main screen without the taskbar. */
@@ -35,7 +38,7 @@ fun workArea(): Rectangle { val g = GraphicsEnvironment.getLocalGraphicsEnvironm
     val h = if (placing) card else 3 * card + 2 * PopupGeometry.GAP * popup.size.scale + 2; val (x, y) = PopupGeometry.offset(at, area.width.toFloat(), area.height.toFloat(), w, card)
     val position = WindowPosition((area.x + x).dp, (if (up) area.y + area.height - y - h else area.y + y).dp); val state = rememberWindowState(position = position, size = DpSize(w.dp, h.dp))
     LaunchedEffect(position, h, w) { state.position = position; state.size = DpSize(w.dp, h.dp) }
-    val host = remember { object : DrawOnlyHost(false) { override fun decodeImage(bytes: ByteArray) = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull() } }
+    val host = remember { DesktopDrawing() }
     key(placing) { Window({ app.placing.value = false }, state, title = "LiveRelay pop-ups", undecorated = true, transparent = true, resizable = false, focusable = false, alwaysOnTop = true) {
         LaunchedEffect(Unit) { ClickThrough.set(window, !placing) }
         LrTheme(app, host, background = false) {
@@ -48,11 +51,21 @@ fun workArea(): Rectangle { val g = GraphicsEnvironment.getLocalGraphicsEnvironm
 /** The comment a moderator highlighted. It can be clicked, so it is a window of its own and only as large as the comment. */
 @Composable fun ApplicationScope.CommentWindow(app: AppCore) {
     val c = app.comments.card.collectAsState().value ?: return; val alerts = app.settings.collectAsState().value.alerts; val size = alerts.popup.size
-    val host = remember { object : DrawOnlyHost(false) { override fun decodeImage(bytes: ByteArray) = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull() } }
+    val host = remember { DesktopDrawing() }
     key(c.id) { val state = rememberWindowState(position = WindowPosition(BiasAlignment(0f, alerts.comment.place(false) * 2 - 1)), size = DpSize(PopupGeometry.comment(workArea().width.toFloat(), false, size).dp, Dp.Unspecified))
         Window({ app.comments.close(c.id) }, state, title = "LiveRelay comment", undecorated = true, transparent = true, resizable = false, focusable = false, alwaysOnTop = true) {
             LaunchedEffect(Unit) { ClickThrough.set(window, false) }
             LrTheme(app, host, background = false) { CommentPopup(c, size, false, { app.comments.close(c.id) }, Modifier.fillMaxWidth()) } } }
+}
+
+/** A donation: a picture and words on nothing, in a window of its own that lets every click through. */
+@Composable fun ApplicationScope.DonationWindow(app: AppCore) {
+    val c = app.donation.collectAsState().value ?: return; val alerts = app.settings.collectAsState().value.alerts; val size = alerts.popup.size; val comment = if (app.comments.card.collectAsState().value != null) alerts.comment.place(false) else null
+    val area = remember(c.id) { workArea() }; val w = DonationGeometry.width(area.width.toFloat(), false, size); val h = DonationGeometry.height(size) + 90 * size.scale; SideEffect { app.popupsBesideDonation = DonationGeometry.beside(alerts, comment, false, area.width.toFloat(), area.height.toFloat()) }; val position = WindowPosition((area.x + (area.width - w) / 2).dp, (area.y + DonationGeometry.top(alerts.donations, comment, false, area.height.toFloat(), size)).dp)
+    val state = rememberWindowState(position = position, size = DpSize(w.dp, h.dp)); LaunchedEffect(position, w, h) { state.position = position; state.size = DpSize(w.dp, h.dp) }; val host = remember { DesktopDrawing() }
+    Window({}, state, title = "LiveRelay donation", undecorated = true, transparent = true, resizable = false, focusable = false, alwaysOnTop = true) {
+        LaunchedEffect(Unit) { ClickThrough.set(window, true) }
+        LrTheme(app, host, background = false) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) { DonationOverlay(c, alerts.donations, alerts.donation.volume, size, false, comment != null, app::videoEnded, Modifier.fillMaxWidth()) } } }
 }
 
 /** Clicks on the pop-up reach the window under it, and the pop-up has no button in the taskbar. */

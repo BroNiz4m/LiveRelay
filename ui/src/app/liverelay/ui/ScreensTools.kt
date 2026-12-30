@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,8 +20,12 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.liverelay.core.alerts.*
 import app.liverelay.core.app.*
 import app.liverelay.core.diag.Level
@@ -39,7 +45,7 @@ private val chips = Arrangement.spacedBy(8.dp)
 @OptIn(ExperimentalLayoutApi::class) @Composable fun TestingScreen() {
     val app = LocalApp.current; val scope = rememberCoroutineScope(); val mode by app.mode.collectAsState(); val state by app.monitorState.collectAsState(); val snap by app.snapshot.collectAsState(); val settings by app.settings.collectAsState()
     var rate by remember { mutableStateOf(5f) }; var drop by remember { mutableStateOf(false) }; val results = remember { mutableStateMapOf<String, TestResult>() }; var running by remember { mutableStateOf<String?>(null) }
-    val sim = mode == Mode.SIMULATION && state.phase.active
+    val sim = mode == Mode.SIMULATION && state.phase.active; val testing by app.testing.collectAsState()
     Page {
         Two({ Section("What LiveRelay is recording") {
             Segments(mode, listOf(Mode.PRODUCTION to "Your LIVE", Mode.OBSERVER to "Observer", Mode.SIMULATION to "Simulation")) { app.switchMode(it) }
@@ -52,16 +58,15 @@ private val chips = Arrangement.spacedBy(8.dp)
             FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = chips, verticalArrangement = chips) {
                 if (!sim) Btn("Start simulation", { app.startSimulation(rate.toDouble(), if (drop) 20 else null) }, primary = true, icon = Icons.PlayArrow) else {
                     Btn("Stop", { app.stopSimulation() }, icon = Icons.Stop)
-                    Btn("Rose × 10", { app.inject { streak(users[rnd.nextInt(50)], SimFactory.ROSE, 10, stepMs = 50) } }); Btn("Lion", { app.inject { listOf(gift(users[rnd.nextInt(50)], SimFactory.LION)) } })
-                    Btn("Follow", { app.inject { listOf(follow(users[rnd.nextInt(4000)])) } }); Btn("Subscribe", { app.inject { listOf(subscribe(users[rnd.nextInt(4000)])) } }); Btn("Super Fan", { app.inject { listOf(superFan(users[rnd.nextInt(4000)])) } })
+                    Btn("Rose × 10", { app.tryEvent { streak(users[rnd.nextInt(50)], SimFactory.ROSE, 10, stepMs = 50) } }, enabled = !testing); Btn("Lion", { app.tryEvent { listOf(gift(users[rnd.nextInt(50)], SimFactory.LION)) } }, enabled = !testing)
+                    Btn("Follow", { app.tryEvent { listOf(follow(users[rnd.nextInt(4000)])) } }, enabled = !testing); Btn("Subscribe", { app.tryEvent { listOf(subscribe(users[rnd.nextInt(4000)])) } }, enabled = !testing); Btn("Super Fan", { app.tryEvent { listOf(superFan(users[rnd.nextInt(4000)])) } }, enabled = !testing)
                     fun main() = "${PlayerCommands.ADD} ${listOf("Akim", "Siti", "Raj", "Mei Ling", "Hafiz", "Farah").random()} ${(100_000_000..999_999_999).random()} (${(1000..9999).random()})"
-                    Btn("Moderator highlights a comment", { app.inject { val u = users[rnd.nextInt(8, 4000)]; listOf(chat(u, "bang kalau mvp dapat main lagi kan bang"), chat(users[7], "@${u.nickname} ${Highlights.SHOW}")) } }); Btn("Moderator writes ${PlayerCommands.ADD}", { app.inject { listOf(chat(users[7], main())) } }); Btn("Viewer writes ${PlayerCommands.ADD}", { app.inject { listOf(chat(users[rnd.nextInt(8, 4000)], main())) } })
+                    Btn("Moderator highlights a comment", { app.tryEvent { val u = users[rnd.nextInt(8, 4000)]; listOf(chat(u, "bang kalau mvp dapat main lagi kan bang"), chat(users[7], "@${u.nickname} ${Highlights.SHOW}")) } }, enabled = !testing); Btn("Moderator writes ${PlayerCommands.ADD}", { app.tryEvent { listOf(chat(users[7], main())) } }, enabled = !testing); Btn("Viewer writes ${PlayerCommands.ADD}", { app.tryEvent { listOf(chat(users[rnd.nextInt(8, 4000)], main())) } }, enabled = !testing)
                     Btn("Pause LIVE", { app.inject { listOf(control(ControlAction.PAUSED)) } }); Btn("Continue LIVE", { app.inject { listOf(control(ControlAction.UNPAUSED)) } }); Btn("End LIVE", { app.inject { listOf(control(ControlAction.ENDED)) } })
                 }
             }
             if (mode == Mode.SIMULATION && snap.stats != null) Muted("Gifts ${Fmt.n(snap.stats?.giftCount)} · gifters ${Fmt.n(snap.stats?.uniqueGifters)} · coin value ${Fmt.n(snap.stats?.giftCoins)}", Modifier.padding(top = 10.dp))
         } }, { Section("Checks on this device", trailing = { TextBtn(if (running == null) "Run all" else "Running…", { scope.launch { for ((n, _) in app.selfTests.names) { running = n; results[n] = app.selfTests.run(n) }; running = null } }, enabled = running == null) }) {
-            Muted("Each check runs the real recording code on a temporary database and compares the numbers."); Spacer(Modifier.height(6.dp))
             app.selfTests.names.forEach { (n, about) -> val r = results[n]
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(n, style = MaterialTheme.typography.titleSmall); Muted(about) }; Spacer(Modifier.width(8.dp))
@@ -84,9 +89,9 @@ private val chips = Arrangement.spacedBy(8.dp)
     if (export) ExportDialog(sessions, peers) { export = false }
     locked?.let { f -> var pw by remember { mutableStateOf("") }; Sheet("Password of this file", { locked = null }, { Btn("Import", { locked = null; import(f, pw) }, primary = true, enabled = pw.isNotEmpty()) }) { Field(pw, { pw = it }, Modifier.fillMaxWidth(), label = "Password", secret = true) } }
     Page {
-        Text("When two paired apps record the same LIVE, each fills in what the other missed. Events that neither app received cannot be recovered.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
+        Text("Two paired apps fill in what the other missed.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
         Two({ Section("Paired apps") { Btn(if (host.isPhone) "Pair with a computer" else "Pair a phone", { pairing = true }, primary = true, icon = Icons.Link); Spacer(Modifier.height(10.dp))
-            if (peers.isEmpty()) Panel { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, color = C.raised); Muted("No app is paired. LiveRelay works fully on its own. Pairing adds a backup, and the Highlight button on the computer then puts a comment straight on the phone's screen.", Modifier.weight(1f)) } }
+            if (peers.isEmpty()) Panel { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, color = C.raised); Muted("No app is paired. LiveRelay also works on its own.", Modifier.weight(1f)) } }
             else Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, tint = if (p.online) C.link else C.muted, color = C.raised); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall); Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }
                     if (p.syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); IconButton({ unpair = p }) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(20.dp), tint = C.muted) } }
@@ -104,29 +109,32 @@ private val chips = Arrangement.spacedBy(8.dp)
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = chips, verticalArrangement = chips) { Btn("Export a LIVE", { export = true }, enabled = sessions.isNotEmpty() && !busy, icon = Icons.FileUpload); Btn("Import a file", { scope.launch { host.openFile("Choose a recovery file")?.let { (_, b) -> if (Bundle.needsPassword(b)) locked = b else import(b, null) } } }, enabled = !busy, icon = Icons.FileDownload) }
         }
         Section("Different networks (optional)") {
-            Muted("If phone and computer are not on the same Wi-Fi, they can meet at your own free relay. It cannot read what they send each other. The page Sociabuzz uses the same relay. Leave empty to use only the local network."); var url by remember(settings.relayUrl) { mutableStateOf(settings.relayUrl) }
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(url, { url = it }, Modifier.weight(1f), hint = "https://…workers.dev", wrong = url.isNotBlank() && !url.startsWith("https://")); Btn("Save", { app.saveSettings { it.copy(relayUrl = url.trim()) }; peers.forEach { app.peers.setRelay(it.peerId, url.trim()) } }, enabled = url != settings.relayUrl && (url.isBlank() || url.startsWith("https://"))) }
+            Muted("Only for phone and computer on different networks."); var url by remember(settings.relayUrl) { mutableStateOf(settings.relayUrl) }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(url, { url = it }, Modifier.weight(1f), hint = "https://…", wrong = url.isNotBlank() && !url.startsWith("https://")); Btn("Save", { app.saveSettings { it.copy(relayUrl = url.trim()) }; peers.forEach { app.peers.setRelay(it.peerId, url.trim()) } }, enabled = url != settings.relayUrl && (url.isBlank() || url.startsWith("https://"))) }
         }
         })
     }
 }
 
 @Composable private fun PairDialog(close: () -> Unit) {
-    val app = LocalApp.current; val host = LocalHost.current; val scope = rememberCoroutineScope(); val peers by app.peers.peers.collectAsState(); val before = remember { peers.map { it.peerId } }; var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var code by remember { mutableStateOf("") }
+    val app = LocalApp.current; val host = LocalHost.current; val scope = rememberCoroutineScope(); val peers by app.peers.peers.collectAsState(); val before = remember { peers.map { it.peerId } }; var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var code by remember { mutableStateOf("") }; var copied by remember { mutableStateOf(false) }
     val offer = remember { if (host.isPhone) null else app.peers.offer(app.settings.value.relayUrl) }; val now by rememberTick(offer != null)
     LaunchedEffect(peers) { peers.firstOrNull { it.peerId !in before }?.let { app.notice.value = Notice("Paired with ${it.name}"); close() } }
-    fun use(c: String) { busy = true; error = null; scope.launch { runCatching { app.peers.accept(c) }.onFailure { error = it.message }; busy = false } }
-    fun leave() { if (offer != null) app.peers.cancelOffer(); close() }
+    fun use(c: String) { if (busy) return; busy = true; error = null; scope.launch { runCatching { app.pair(c) }.onFailure { error = it.message }; busy = false } }
+    fun leave() { if (offer != null) app.peers.cancelOffer(); close() }; val settings by app.settings.collectAsState(); val sameWifi = if (settings.relayUrl.isBlank()) " Use the same Wi-Fi." else ""
     Sheet(if (host.isPhone) "Pair with a computer" else "Pair a phone", ::leave, { TextBtn("Cancel", ::leave) }, null) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (offer != null) {
-                val left = (offer.expiresAt - now) / 1000
-                Muted("On the phone, open Settings, Pairing and recovery, Pair with a computer. Scan this code. " + if (offer.relay.isNullOrBlank()) "Both devices must be on the same Wi-Fi." else "They can be on different networks: your own relay joins them.")
-                if (left > 0) { val m = remember { host.qr(offer.code()) }; Canvas(Modifier.size(260.dp).align(Alignment.CenterHorizontally).background(Color.White, MaterialTheme.shapes.large).padding(16.dp).semantics { contentDescription = "Pairing code" }) { val u = size.width / m.size; m.forEachIndexed { y, r -> r.forEachIndexed { x, on -> if (on) drawRect(Color.Black, Offset(x * u, y * u), Size(u + 0.5f, u + 0.5f)) } } }
-                    Muted("Works once, for ${left / 60}:${"%02d".format(left % 60)}. If Windows asks about the firewall, allow private networks."); Btn("Copy as text", { host.copy(offer.code()) }, icon = Icons.ContentCopy) } else Banner("This code has expired. Close this window and start again.", Tone.WARN, icon = Icons.Warning)
+            if (offer != null) { val left = (offer.expiresAt - now) / 1000; val pretty = ShortCode.pretty(offer.short)
+                if (left > 0 && app.peers.offerActive) { Muted("On the phone open Settings, Pairing, Pair with a computer, and type this code.$sameWifi")
+                    Row(Modifier.fillMaxWidth().background(C.surface2, MaterialTheme.shapes.medium).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { SelectionContainer(Modifier.weight(1f)) { Text(pretty, color = C.link, style = MaterialTheme.typography.displaySmall.copy(letterSpacing = 1.5.sp), maxLines = 1, softWrap = false) }; Btn(if (copied) "Copied" else "Copy", { host.copy(pretty); copied = true }, icon = if (copied) Icons.Check else Icons.ContentCopy, color = C.raised) }
+                    Muted("Works once, for ${left / 60}:${"%02d".format(left % 60)}. If Windows asks about the firewall, allow private networks."); Text("Or scan it", style = MaterialTheme.typography.titleSmall)
+                    val m = remember { host.qr(offer.code()) }; Canvas(Modifier.size(210.dp).align(Alignment.CenterHorizontally).background(Color.White, MaterialTheme.shapes.large).padding(14.dp).semantics { contentDescription = "Pairing code" }) { val u = size.width / m.size; m.forEachIndexed { y, r -> r.forEachIndexed { x, on -> if (on) drawRect(Color.Black, Offset(x * u, y * u), Size(u + 0.5f, u + 0.5f)) } } }
+                } else Banner("This code has expired. Close this window and start again.", Tone.WARN, icon = Icons.Warning)
             } else {
-                Muted("On the computer, open LiveRelay, Recovery, Pair a phone. Both devices must be on the same Wi-Fi, unless the computer uses your own relay."); Btn("Scan the code", { scope.launch { host.scanCode()?.let { use(it) } } }, Modifier.fillMaxWidth(), primary = true, enabled = !busy, icon = Icons.QrCode)
-                Field(code, { code = it }, Modifier.fillMaxWidth(), label = "Or paste the code", lines = 3); Btn("Pair", { use(code) }, enabled = !busy && code.isNotBlank()); if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Muted("On the computer open Pairing, Pair a phone.$sameWifi")
+                Field(code, { code = it }, Modifier.fillMaxWidth(), label = "Code", hint = "K7QM-4XRD", keyboard = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go), actions = KeyboardActions(onGo = { if (code.isNotBlank()) use(code) }))
+                Btn("Pair", { use(code) }, Modifier.fillMaxWidth(), primary = true, enabled = !busy && code.isNotBlank()); if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Btn("Scan the code instead", { scope.launch { host.scanCode()?.let { use(it) } } }, Modifier.fillMaxWidth(), enabled = !busy, icon = Icons.QrCode)
             }
             error?.let { Banner(it, Tone.ERROR, icon = Icons.Error) }
         }
@@ -168,7 +176,7 @@ private val chips = Arrangement.spacedBy(8.dp)
     val app = LocalApp.current; val scope = rememberCoroutineScope(); val s by app.updater.state.collectAsState(); val st by app.production.monitor.state.collectAsState(); val settings by app.settings.collectAsState(); val peers by app.peers.peers.collectAsState(); var ask by remember { mutableStateOf<String?>(null) }; var msg by remember { mutableStateOf<String?>(null) }; var now by remember { mutableStateOf(false) }
     val front by app.inFront.collectAsState(); DisposableEffect(s is UpdateState.Available, front) { app.updatesOpen(front); onDispose { app.updatesOpen(false) } }
     fun install(alone: Boolean) { scope.launch { when (val a = app.install(alone)) { is AppCore.InstallAnswer.NoBackup -> ask = a.reason; is AppCore.InstallAnswer.Failed -> msg = a.reason; AppCore.InstallAnswer.Started -> msg = null } } }
-    if (now) Ask("Install now?", "Recording stops for a moment. Comments and gifts during that time may be missing from this LIVE. LiveRelay then opens again and goes on recording by itself. The LIVE on TikTok is not affected.", "Install now", true, { now = false }) { app.installLater(false); install(peers.none { it.online }) }
+    if (now) Ask("Install now?", "Recording stops for a moment and then goes on by itself. What happens meanwhile is missed.", "Install now", true, { now = false }) { app.installLater(false); install(peers.none { it.online }) }
     ask?.let { r -> Ask("Update without a backup?", "$r Everything that happens while LiveRelay restarts will be missing from this LIVE.", "Update anyway", true, { ask = null }) { install(true) } }
     Page {
         Panel(gap = 10.dp) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) { Image(rememberVectorPainter(Icons.Mark), null, Modifier.size(38.dp)); Text("LiveRelay ${app.platform.version}", style = MaterialTheme.typography.titleMedium) }; when (val x = s) {
@@ -184,8 +192,7 @@ private val chips = Arrangement.spacedBy(8.dp)
             is UpdateState.Installing -> Text(if (app.platform.installerAsksFirst) "Confirm the installation of ${x.m.version}. Recording continues until then and again after the restart." else "Installing ${x.m.version}. Recording continues after the restart.", style = MaterialTheme.typography.bodyMedium)
             is UpdateState.Failed -> { Banner(x.reason, Tone.WARN, icon = Icons.Warning); x.m?.let { m -> Btn("Try again", { scope.launch { app.updater.download(m) } }) } }
         }; msg?.let { Banner(it, Tone.WARN, icon = Icons.Warning) } }
-        if (s != UpdateState.NotConfigured) { Btn("Check now", { scope.launch { app.updater.check() } }, enabled = s !is UpdateState.Checking && s !is UpdateState.Downloading && s !is UpdateState.Installing, icon = Icons.Sync); Toggle("Look for updates automatically", (if (app.platform.installerAsksFirst) "Every six hours, and twice a day while LiveRelay is closed." else "Every six hours while LiveRelay is open.") + " A notification tells you about a new version, but not during a LIVE. Nothing is installed without asking.", settings.autoCheckUpdates) { v -> app.saveSettings { it.copy(autoCheckUpdates = v) } } }
-        Muted("During a LIVE, a paired app keeps recording while this one restarts, and only one of the two updates at a time. Afterwards the missing part is copied over. LiveRelay cannot promise that nothing is lost.")
+        if (s != UpdateState.NotConfigured) { Btn("Check now", { scope.launch { app.updater.check() } }, enabled = s !is UpdateState.Checking && s !is UpdateState.Downloading && s !is UpdateState.Installing, icon = Icons.Sync); Toggle("Look for updates automatically", "A notification tells you about a new version. Nothing is installed without asking.", settings.autoCheckUpdates) { v -> app.saveSettings { it.copy(autoCheckUpdates = v) } } }
     }
 }
 
@@ -196,16 +203,17 @@ private val chips = Arrangement.spacedBy(8.dp)
     val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val a = s.alerts; val sounds by app.sounds.collectAsState(); val scope = rememberCoroutineScope()
     var edit by remember { mutableStateOf<AlertKind?>(null) }; var gift by remember { mutableStateOf<Int?>(null) }; var busy by remember { mutableStateOf(false) }; val device = if (host.isPhone) "phone" else "computer"
     fun pick(set: (String) -> Unit) { scope.launch { try { host.pickSound()?.let { (name, file) -> busy = true; set(app.addSound(name, file)) } } catch (e: CancellationException) { throw e } catch (e: Exception) { app.notice.value = Notice("Sound not added: ${e.message}", true) } finally { busy = false } } }
-    fun setSound(k: AlertKind, sound: String) { app.saveAlerts { it.withSound(k, sound) }; if (sound.isNotEmpty()) app.previewAlert(k) }
+    fun setSound(k: AlertKind, sound: String) { app.saveAlerts { it.withSound(k, sound) }; if (sound.isNotEmpty()) app.previewAlert(k, instead = true) }
     fun add(k: AlertKind) { if (sounds.isEmpty()) pick { setSound(k, it) } else edit = k }
     edit?.let { k -> val r = a.rule(k); fun set(n: AlertRule) { app.saveAlerts { it.with(k, n) } }
         AlertDialogBox(k.label, r, sounds, busy, { edit = null }, { app.previewAlert(k) }, { setSound(k, it) }, { pick { setSound(k, it) } }, ::set) {
             if (k == AlertKind.GIFT) Choice("Leave out gifts below", a.minGiftCoins, listOf(0, 5, 10, 50, 100, 500), { if (it == 0) "none" else "${Fmt.n(it)} coins" }, Modifier.padding(top = 10.dp).fillMaxWidth()) { v -> app.saveAlerts { it.copy(minGiftCoins = v) } }
             if (k == AlertKind.BIG_GIFT) { Choice("From", a.bigGiftCoins, listOf(100, 500, 1_000, 5_000, 10_000, a.bigGiftCoins).distinct().sorted(), { "${Fmt.n(it)} coins" }, Modifier.padding(top = 10.dp).fillMaxWidth()) { v -> app.saveAlerts { it.copy(bigGiftCoins = v) } }; Muted("Big gifts have a gold frame and appear before the others.", Modifier.padding(top = 8.dp)) } } }
     gift?.let { i -> a.giftRules.getOrNull(i)?.let { g -> fun set(n: GiftRule) { app.saveAlerts { it.copy(giftRules = it.giftRules.mapIndexed { j, o -> if (j == i) n else o }) } }
-        AlertDialogBox(g.giftName, g.rule, sounds, busy, { gift = null }, { app.previewAlert(AlertKind.GIFT, g.rule, g.giftName) }, { v -> set(g.copy(rule = g.rule.copy(sound = v))); if (v.isNotEmpty()) app.previewAlert(AlertKind.GIFT, g.rule.copy(sound = v), g.giftName) }, { pick { v -> set(g.copy(rule = g.rule.copy(sound = v))) } }, { set(g.copy(rule = it)) }, { app.saveAlerts { it.copy(giftRules = it.giftRules.filterIndexed { j, _ -> j != i }) }; gift = null }) {} } }
+        AlertDialogBox(g.giftName, g.rule, sounds, busy, { gift = null }, { app.previewAlert(AlertKind.GIFT, g.rule, g.giftName) }, { v -> set(g.copy(rule = g.rule.copy(sound = v))); if (v.isNotEmpty()) app.previewAlert(AlertKind.GIFT, g.rule.copy(sound = v), g.giftName, true) }, { pick { v -> set(g.copy(rule = g.rule.copy(sound = v))) } }, { set(g.copy(rule = it)) }, { app.saveAlerts { it.copy(giftRules = it.giftRules.filterIndexed { j, _ -> j != i }) }; gift = null }) {} } }
+    val testing by app.testing.collectAsState()
     /** Trying it out and switching it: the same two things at the end of every row. */
-    @Composable fun ends(k: AlertKind, play: Boolean, change: (Boolean) -> Unit) { if (play) IconButton({ app.previewAlert(k) }) { Icon(Icons.PlayArrow, "Try ${k.label}", Modifier.size(20.dp), tint = C.link) }; Sw(a.isOn(k), change, Modifier.padding(start = 4.dp), about = k.label) }
+    @Composable fun ends(k: AlertKind, play: Boolean, change: (Boolean) -> Unit) { if (play) IconButton({ app.previewAlert(k) }, enabled = !testing) { Icon(Icons.PlayArrow, "Try ${k.label}", Modifier.size(20.dp), tint = if (testing) C.offText else C.link) }; Sw(a.isOn(k), change, Modifier.padding(start = 4.dp), about = k.label) }
     Page {
         Panel(padding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) { Toggle("Alerts on this $device", if (host.isPhone) "Sounds and pop-ups while your LIVE is recorded." else "Sounds and pop-ups while a LIVE is recorded. Normally off, so that only the phone makes a sound.", s.alertsOnThisDevice) { v -> app.saveSettings { it.copy(alertsOnThisDevice = v) } } }
         Two({
@@ -228,9 +236,9 @@ private val chips = Arrangement.spacedBy(8.dp)
 }
 
 @Composable internal fun AlertDialogBox(title: String, r: AlertRule, sounds: List<String>, busy: Boolean, close: () -> Unit, test: () -> Unit, choose: (String) -> Unit, add: () -> Unit, set: (AlertRule) -> Unit, delete: (() -> Unit)? = null, more: @Composable () -> Unit) {
-    val app = LocalApp.current; val host = LocalHost.current; val notice by app.notice.collectAsState(); val opened = remember { System.currentTimeMillis() }; var drop by remember { mutableStateOf<String?>(null) }
+    val app = LocalApp.current; val host = LocalHost.current; val notice by app.notice.collectAsState(); val opened = remember { System.currentTimeMillis() }; var drop by remember { mutableStateOf<String?>(null) }; val testing by app.testing.collectAsState()
     drop?.let { d -> Ask("Delete the sound “${SoundLibrary.name(d)}”?", "It is removed from LiveRelay and from every alert that uses it. Your original file is not touched.", "Delete", true, { drop = null }) { app.deleteSound(d) } }
-    Sheet(title, close, { Btn("Done", close, primary = true) }, { Row(horizontalArrangement = chips) { if (delete != null) Btn("Delete", delete, danger = true); Btn("Test", test, icon = Icons.PlayArrow) } }) {
+    Sheet(title, close, { Btn("Done", close, primary = true) }, { Row(horizontalArrangement = chips) { if (delete != null) Btn("Delete", delete, danger = true); Btn("Test", test, enabled = !testing, icon = Icons.PlayArrow) } }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             (listOf("") + (sounds + r.sound).filter { it.isNotEmpty() }.distinct()).forEach { x -> val on = x == r.sound
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(on, role = Role.RadioButton) { choose(x) }, verticalAlignment = Alignment.CenterVertically) {
@@ -247,7 +255,7 @@ private val chips = Arrangement.spacedBy(8.dp)
 private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to PopupPlace(0.5f, 0f), "Top right" to PopupPlace(1f, 0f), "Middle" to PopupPlace(0.5f, 0.5f), "Bottom left" to PopupPlace(0f, 1f), "Bottom middle" to PopupPlace(0.5f, 1f), "Bottom right" to PopupPlace(1f, 1f))
 
 @OptIn(ExperimentalLayoutApi::class) @Composable private fun PopupSettings() {
-    val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val p = s.alerts.popup; val now by rememberTick(); val allowed = remember(now) { host.popups.allowed }; val placing by app.placing.collectAsState()
+    val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val p = s.alerts.popup; val now by rememberTick(); val allowed = remember(now) { host.popups.allowed }; val placing by app.placing.collectAsState(); val testing by app.testing.collectAsState()
     fun set(f: (PopupConfig) -> PopupConfig) = app.saveAlerts { it.copy(popup = f(it.popup)) }
     @Composable fun place(label: String, wide: Boolean, m: Modifier) { val at = p.place(wide); val all = PLACES.map { it.second }; Choice(label, at, if (at in all) all else all + at, { x -> PLACES.firstOrNull { it.second == x }?.first ?: "where you dragged it" }, m) { v -> set { it.with(wide, v) } } }
     @Composable fun size(m: Modifier) = Choice("Size", p.size, PopupSize.entries, { it.label }, m) { v -> set { it.copy(size = v) } }
@@ -256,7 +264,7 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
         if (p.enabled) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Line()
             var guide by remember { mutableStateOf(false) }; if (guide && !allowed) PopupGuide { guide = false }
             if (!allowed) Column(Modifier.fillMaxWidth().background(C.warnBg, MaterialTheme.shapes.medium).padding(14.dp), verticalArrangement = chips) { Badge(Icons.Warning, "Not allowed above TikTok yet", C.warn); Muted("Until you allow it, pop-ups appear only inside LiveRelay."); Btn("Show me how", { guide = true }, primary = true) }
-            FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewRush() }, icon = Icons.PlayArrow); if (allowed) Btn(if (placing) "Stop moving" else "Move it", { app.placing.value = !placing }, icon = Icons.OpenWith) }
+            FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewRush() }, enabled = !testing, icon = Icons.PlayArrow); if (allowed) Btn(if (placing) "Stop moving" else "Move it", { app.placing.value = !placing }, icon = Icons.OpenWith) }
             if (placing) Banner(if (host.isPhone) "Open TikTok now if you like, drag the pop-up to its place and tap Done. Turn the phone to set the other way of holding it." else "Drag the pop-up to its place and click Done.", Tone.INFO)
             if (host.popups.turns) { Row(horizontalArrangement = chips) { place("Upright", false, Modifier.weight(1f)); place("Sideways", true, Modifier.weight(1f)) }; size(Modifier.fillMaxWidth()) } else Row(horizontalArrangement = chips) { place("Place", false, Modifier.weight(1f)); size(Modifier.weight(1f)) }
             val clear = 100 - p.opacity.coerceAtMost(host.popups.maxOpacity)
@@ -267,16 +275,16 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
 }
 
 /** Where and how long a highlighted comment is shown. */
-@OptIn(ExperimentalLayoutApi::class) @Composable private fun CommentSettings() { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val c = s.alerts.comment
+@OptIn(ExperimentalLayoutApi::class) @Composable private fun CommentSettings() { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val c = s.alerts.comment; val testing by app.testing.collectAsState()
     fun set(f: (CommentConfig) -> CommentConfig) = app.saveAlerts { it.copy(comment = f(it.comment)) }
     @Composable fun place(label: String, v: Float, m: Modifier, change: (Float) -> Unit) = Choice(label, v, HEIGHTS.map { it.second }, { x -> HEIGHTS.firstOrNull { it.second == x }?.first ?: "Middle" }, m, change)
     Section("Highlighted comments") { Panel(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (c.enabled) 16.dp else 8.dp)) {
         Toggle("Show highlighted comments", "A moderator answers a comment with !\u2060show" + (if (host.isPhone) ", or presses Highlight on the paired computer" else "") + ", and it appears large on this ${if (host.isPhone) "phone" else "computer"}. No sound.", c.enabled, enabled = s.alerts.popup.enabled) { v -> set { it.copy(enabled = v) }; if (!v) app.comments.clear() }
         if (c.enabled && s.alerts.popup.enabled) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Line()
-            Btn("Show an example", { app.previewComment() }, icon = Icons.PlayArrow)
+            Btn("Show an example", { app.previewComment() }, enabled = !testing, icon = Icons.PlayArrow)
             if (host.popups.turns) Row(horizontalArrangement = chips) { place("Upright", c.upright, Modifier.weight(1f)) { v -> set { it.copy(upright = v) } }; place("Sideways", c.sideways, Modifier.weight(1f)) { v -> set { it.copy(sideways = v) } } } else place("Place", c.upright, Modifier.fillMaxWidth()) { v -> set { it.copy(upright = v) } }
             Column { Text("Stays for ${c.seconds} seconds", style = MaterialTheme.typography.bodyMedium); Slide(c.seconds.toFloat(), { v -> set { it.copy(seconds = Math.round(v)) } }, 4f..20f, steps = 15, about = "Seconds for a comment") }
-            Muted("Push it to the left or right to remove it, or press its cross. The size is that of the other pop-ups.") }
+            Muted("Push it aside or press its cross to remove it.") }
     } }
 }
 private val HEIGHTS = listOf("Top" to 0f, "Above the middle" to 0.25f, "Middle" to 0.5f, "Below the middle" to 0.75f, "Bottom" to 1f)
@@ -288,12 +296,14 @@ private val HEIGHTS = listOf("Top" to 0f, "Above the middle" to 0.25f, "Middle" 
 @Composable fun DataSettings() {
     val app = LocalApp.current; val s by app.settings.collectAsState(); var key by remember(s.apiKey) { mutableStateOf(s.apiKey) }; var show by remember { mutableStateOf(false) }; var wipe by remember { mutableStateOf(false) }; val st by app.production.monitor.state.collectAsState()
     if (wipe) Ask("Delete every recorded LIVE?", "All sessions, gifters and events on this device are removed. This cannot be undone.", "Delete everything", true, { wipe = false }) { app.viewing.value = null; app.production.store.deleteAllSessions(); app.notice.value = Notice("All recorded LIVEs were deleted") }
-    Section("Connection key (optional)") { Muted("TikTok requires a signed address for every connection. The free service Euler Stream signs it, up to a daily limit shared by your internet address. With your own free key from eulerstream.com the limit is yours alone. The key is stored on this device only.")
+    Section("Connection key (optional)") { Muted("Connections use the free service Euler Stream, which has a daily limit. With your own free key from eulerstream.com the limit is yours alone.")
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = chips) { Field(key, { key = it.trim() }, Modifier.weight(1f), label = "Key", secret = !show, trailing = { IconButton({ show = !show }) { Icon(Icons.Visibility, if (show) "Hide" else "Show", Modifier.size(20.dp), tint = if (show) C.link else C.muted) } }); Btn("Save", { app.saveSettings { it.copy(apiKey = key) }; app.notice.value = Notice("Key saved") }, Modifier.heightIn(min = 54.dp), enabled = key != s.apiKey) } }
-    Section("Stored data") { Muted("Everything stays on this device. Raw messages of finished LIVEs are kept for a while so that a reading error can be corrected later."); Choice("Keep raw messages", s.rawDays, listOf(1, 3, 7, 14, 30), { "$it days" }, Modifier.padding(top = 10.dp).then(if (LocalHost.current.isPhone) Modifier.fillMaxWidth() else Modifier.width(240.dp))) { v -> app.saveSettings { it.copy(rawDays = v) } }
+    Section("Stored data") { Muted("Everything stays on this device."); Choice("Keep raw messages", s.rawDays, listOf(1, 3, 7, 14, 30), { "$it days" }, Modifier.padding(top = 10.dp).then(if (LocalHost.current.isPhone) Modifier.fillMaxWidth() else Modifier.width(240.dp))) { v -> app.saveSettings { it.copy(rawDays = v) } }
         Btn("Delete all recorded LIVEs", { wipe = true }, Modifier.padding(top = 10.dp), danger = true, enabled = !st.phase.active, icon = Icons.Delete) }
 }
-@Composable fun AboutSection() { val app = LocalApp.current; Panel { Text("About", style = MaterialTheme.typography.titleMedium); KeyValue("Version", app.platform.version, line = false); Muted("LiveRelay is not affiliated with TikTok. It reads the public LIVE stream without logging in, and TikTok can change or block this at any time. Coin values are gift prices, not the streamer's income.") } }
+/** The first thing in Settings, and all there is to say about LiveRelay itself. */
+@Composable fun AboutSection(modifier: Modifier = Modifier) { val app = LocalApp.current
+    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Image(rememberVectorPainter(Icons.Mark), null, Modifier.size(if (LocalHost.current.isPhone) 58.dp else 46.dp)); Column { Text("Made by Nizam", style = MaterialTheme.typography.displaySmall.copy(fontSize = if (LocalHost.current.isPhone) 27.sp else 25.sp, lineHeight = 32.sp)); Muted("LiveRelay ${app.platform.version}") } } }
 
 /** How to let pop-ups appear above TikTok, with both system pages one press away. It stays open behind them, and the caller closes it once the permission is there. */
 @Composable fun PopupGuide(close: () -> Unit) { val popups = LocalHost.current.popups

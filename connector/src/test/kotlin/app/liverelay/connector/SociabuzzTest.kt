@@ -33,10 +33,12 @@ class SociabuzzTest {
         call(setup.webhook, """{"id":"same","amount":50000,"currency":"IDR","supporter":"Jessica","email_supporter":"jessica@example.com","message":"Ini hanya test notifikasi","created_at":"x"}""", "tok"); phone.has(2); assertEquals(1, phone.store.donations().first { it.name == "Jessica" }.test)
         // The computer gets the connection as a code and catches up. The phone is away for two donations.
         val pc = Node("pc"); pc.box.save(LiveCode.through(setup)); pc.has(2); phone.box.save(DonationSetup()); call(setup.webhook, body(2), "tok"); call(setup.webhook, body(3), "tok"); pc.has(4); phone.box.save(setup); phone.has(4); assertEquals(phone.store.donations(), pc.store.donations()); assertEquals(4, phone.fresh.size); assertEquals(phone.fresh.map { it.key }.toSet().size, 4)
+        // What comes with a donation reaches both apps as well.
+        call(setup.webhook, body(5, ""","media":{"type":"youtube","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}"""), "tok"); phone.has(5); pc.has(5); for (n in listOf(phone, pc)) assertEquals("dQw4w9WgXcQ", n.store.donations().first { it.name == "Donor 5" }.sent.single().youTube); assertTrue(phone.store.donations().filter { it.name != "Donor 5" }.all { it.sent.isEmpty() })
         // Somebody with another key gets nothing.
         val thief = Node("thief"); val e = assertFailsWith<DonationRefused> { SociabuzzFeed().listen(setup.webhook, Donations.newKey()) { fail("nothing may arrive") } }; assertEquals(403, e.code); assertEquals(403, assertFailsWith<DonationRefused> { SociabuzzFeed().forget(setup.webhook, Donations.newKey()) }.code); assertTrue(thief.store.donations().isEmpty())
-        thief.box.save(setup.copy(url = "$url/nothing")); assertTrue(thief.box.state.first { it.problem != null }.problem!!.contains("too old"))
-        assertNull(phone.box.disconnect(true)); assertEquals(404, call(setup.webhook, body(9), "tok")); assertEquals(4, phone.store.donations().size); println("SOCIABUZZ ok"); scope.cancel()
+        thief.box.save(setup.copy(url = "$url/nothing")); assertTrue(thief.box.state.first { it.problem != null }.problem!!.contains("out of date"))
+        assertNull(phone.box.disconnect(true)); assertEquals(404, call(setup.webhook, body(9), "tok")); assertEquals(5, phone.store.donations().size); println("SOCIABUZZ ok"); scope.cancel()
     } }
     private object LiveCode { fun through(s: DonationSetup): DonationSetup { val c = Donations.fromCode(Donations.code(s.copy(url = "https://relay.example.dev")))!!; assertEquals(s.key, c.key); return c.copy(url = s.url) } }
 }

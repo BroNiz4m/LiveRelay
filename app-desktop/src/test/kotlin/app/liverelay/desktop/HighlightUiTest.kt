@@ -17,6 +17,7 @@ import app.liverelay.core.highlight.CommentCard
 import app.liverelay.core.monitor.*
 import app.liverelay.core.sim.SimConnector
 import app.liverelay.core.update.*
+import app.liverelay.core.model.ControlAction
 import app.liverelay.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -67,6 +68,12 @@ class HighlightUiTest {
     @Test fun `a highlighted comment keeps its button`() = desk { record(); app.saveSettings { it.copy(alertsOnThisDevice = true) }
         live.make { listOf(chat(users[7], "@${users[30].nickname} !show")) }; val marked = app.highlighted.first { it?.comment != null }!!.comment!!
         for (phone in listOf(true, false)) { val s = if (phone) open(360, 760) { ActivityScreen() } else open(1280, 720, phone = false, d = 1f) { DesktopUi(start = Tab.Activity) }; try { s.run(900); s.shot(if (phone) "again-360" else "again-pc"); if (phone) s.tap(-94f, 362f) else s.tap(1_150f, 307f); assertEquals(marked.key, app.highlighting.first { it != null }!!.comment.key); app.highlighting.value = null } finally { s.close() } } }
+    @Test fun `the card Moderators on phone and PC`() = desk { record(); live.make { listOf(chat(users[7], "Jom semua, lepas ni giliran Akim"), chat(users[7], "", stickers = listOf(1, 2, 3)), chat(users[31], "", stickers = listOf(4)), chat(users[7], "Jangan lupa follow abang, share LIVE ni dan tekan tekan skrin sampai penuh ya kawan-kawan semua")) }; val said = app.moderators.first { it.size == 3 }
+        for ((n, w) in listOf("mods-pc" to 1280, "mods-1024" to 1024, "mods-900" to 900)) { val s = open(w, 720, phone = false, d = 1f) { DesktopUi() }; try { s.run(900); s.shot(n); if (w == 1024) { s.tap(411f, 419f); s.run(300); s.shot("mods-1024-tab") } } finally { s.close() } }
+        app.highlight(said[2].event).join(); app.highlighting.value = null; val s = open(360, 1000) { DashboardScreen({}, {}, {}, {}, {}) {} }; try { s.run(900); s.shot("mods-360") } finally { s.close() }; val l = open(360, 760) { ActivityScreen(true) }; try { l.run(900); l.shot("mods-all-360") } finally { l.close() } }
+    @Test fun `after the LIVE and before pairing`() = desk { record(); live.make { listOf(control(ControlAction.ENDED)) }; app.endedLive.first { it != null }
+        for ((n, w, c) in listOf<Triple<String, Int, @Composable () -> Unit>>(Triple("ended-360", 360) { Column { EndedBar {}; DashboardScreen({}, {}, {}, {}, {}) {} } }, Triple("pair-phone", 361) { RecoveryScreen() })) { val s = open(w, 700, content = c); try { s.run(700); if (w == 361) s.tap(100f, 105f); s.run(300); s.shot(n) } finally { s.close() } }
+        val e = open(1280, 720, phone = false, d = 1f) { DesktopUi() }; try { e.run(900); e.shot("ended-pc") } finally { e.close() }; val r = open(1280, 720, phone = false, d = 1f) { DesktopUi(start = Tab.Recovery) }; try { r.run(700); r.shot("pairing-pc"); r.tap(300f, 225f); r.run(400); r.shot("pair-pc"); assertTrue(app.peers.offerActive) } finally { r.close() } }
     @Test fun `settings of the comment`() = desk { val s = open(360, 1500) { AlertsScreen() }; try { s.run(600); s.shot("settings-360") } finally { s.close() } }
     @Test fun `updating during a LIVE`() = desk { record(); val f = File(dir, "u.msi").apply { writeText("app") }; app.updater.set(UpdateState.Ready(Manifest("9.0.0", notes = "x", android = Asset("https://x/u.msi", Updater.hash(f), 3)), f))
         val s = open(1000, 520, phone = false, d = 1f) { UpdatesScreen() }; try { s.run(500); s.shot("update-live"); s.tap(150f, 137f); s.shot("update-later"); assertTrue(app.installLater.value); assertTrue(installs.isEmpty()) } finally { s.close() }

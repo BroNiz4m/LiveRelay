@@ -54,7 +54,8 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
     fun subscribe(u: SimUser, months: Int = 1, time: Long = now()) = raw("WebcastSubNotifyMessage", time) { c -> msg(1, c); user(2, u); int(4, months) }
     fun superFan(u: SimUser, time: Long = now()) = raw("WebcastBarrageMessage", time) { c -> msg(1, c); msg(5) { str(1, "ttlive_superFan_commentNotif_superFanJoined") }; user(50, u) }
     fun control(action: Int, time: Long = now()) = raw("WebcastControlMessage", time) { c -> msg(1, c); int(2, action) }
-    fun chat(u: SimUser, text: String, time: Long = now()) = raw("WebcastChatMessage", time) { c -> msg(1, c); user(2, u); str(3, text) }
+    /** [stickers]: numbers of pictures from the fan club, which stand in the comment as well as or instead of words. */
+    fun chat(u: SimUser, text: String, time: Long = now(), stickers: List<Int> = emptyList()) = raw("WebcastChatMessage", time) { c -> msg(1, c); user(2, u); str(3, text); stickers.forEach { n -> msg(13) { msg(2) { str(1, "74000000000000$n"); msg(2) { str(1, "https://p16-webcast.tiktokcdn.com/sticker-$n.webp") } } } } }
     fun join(u: SimUser, time: Long = now()) = raw("WebcastMemberMessage", time) { c -> msg(1, c); user(2, u) }
 
     companion object {

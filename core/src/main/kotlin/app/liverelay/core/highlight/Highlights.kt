@@ -64,12 +64,14 @@ object Highlights {
     private fun pick(theirs: List<CanonicalEvent>, rest: String): CanonicalEvent? {
         val words = rest.trim(' ', ':', ',', '.', '"', '\'', '“', '”'); if (words.isEmpty()) return theirs.firstOrNull()
         val each = words.split(' ')
-        return theirs.firstOrNull { words in plain(it.text!!) } ?: theirs.firstOrNull { e -> plain(e.text!!).let { t -> each.all { it in t } } } ?: each[0].takeIf { CODE.matches(it) }?.let { w -> theirs.firstOrNull { code(it).startsWith(w) } }
+        return theirs.firstOrNull { words in plain(it.text.orEmpty()) } ?: theirs.firstOrNull { e -> plain(e.text.orEmpty()).let { t -> each.all { it in t } } } ?: each[0].takeIf { CODE.matches(it) }?.let { w -> theirs.firstOrNull { code(it).startsWith(w) } }
     }
 
     /** A number for exactly this comment, the same in every app that saw it: made of who wrote it and what it says. */
     fun code(e: CanonicalEvent): String {
-        val h = MessageDigest.getInstance("SHA-256").digest("${e.user?.id}\n${e.text.orEmpty().trim()}".toByteArray())
+        // Only a comment without words is known by its stickers, so that the number of every other one stays what older versions say.
+        val said = e.text.orEmpty().trim().ifEmpty { e.stickers?.joinToString(",", "sticker:") { it.id }.orEmpty() }
+        val h = MessageDigest.getInstance("SHA-256").digest("${e.user?.id}\n$said".toByteArray())
         return ((0 until 7).fold(0L) { n, i -> (n shl 8) or (h[i].toLong() and 0xff) } % 100_000_000L).toString().padStart(MAX_CODE, '0')
     }
     /** As short as it can be without meaning a newer comment as well, now and for the next two minutes. [comments]: newest first. */
@@ -85,25 +87,26 @@ object Highlights {
         var n = MIN_CODE; while (n < MAX_CODE && coming * RISK > Math.pow(10.0, n.toDouble())) n++; return n
     }
 
-    fun usable(e: CanonicalEvent) = e.type == EventType.CHAT && e.user != null && !e.text.isNullOrBlank() && parse(e.text) == null
+    fun usable(e: CanonicalEvent) = e.type == EventType.CHAT && e.user != null && (!e.text.isNullOrBlank() || !e.stickers.isNullOrEmpty()) && parse(e.text) == null
     private fun plain(s: String) = PlayerCommands.clean(s).replace(SPACE, " ").trim().lowercase()
     private fun names(u: EventUser) = listOfNotNull(u.nickname, u.handle).map(::plain).filter { it.isNotEmpty() }
     private fun begins(text: String, name: String) = text.startsWith(name) && (text.length == name.length || !text[name.length].isLetterOrDigit())
 }
 
 /** One comment as it is drawn. */
-data class CommentCard(val id: String, val name: String, val avatar: String?, val text: String, val simulated: Boolean = false)
+data class CommentCard(val id: String, val name: String, val avatar: String?, val text: String, val simulated: Boolean = false, val stickers: List<String> = emptyList())
 
-/** Shows one comment at a time, each for its full time, in the order they were asked for. */
+/** Shows one comment at a time. Those asked for in the chat take turns; one chosen with the button comes at once. */
 class CommentBoard(private val clock: () -> Long = System::currentTimeMillis) {
     @Volatile var seconds = 8
     private val waiting = ArrayDeque<CommentCard>(); private var since = 0L
     private val _card = MutableStateFlow<CommentCard?>(null)
     val card: StateFlow<CommentCard?> = _card
 
-    @Synchronized fun show(c: CommentCard) {
+    @Synchronized fun show(c: CommentCard, now: Boolean = false) {
         if (_card.value?.id == c.id) { since = clock(); return }
-        waiting.removeAll { it.id == c.id }; waiting.addLast(c); while (waiting.size > MAX_WAITING) waiting.removeFirst()
+        waiting.removeAll { it.id == c.id }; if (now) { since = clock(); _card.value = c; return }
+        waiting.addLast(c); while (waiting.size > MAX_WAITING) waiting.removeFirst()
         if (_card.value == null) next()
     }
     /** Takes away the comment on screen, or only [id] if that is still the one. */

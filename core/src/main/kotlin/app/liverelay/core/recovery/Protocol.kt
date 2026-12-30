@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicLong
     val quietFor: Long? = null, val updating: Boolean = false,
     /** Technical numbers for the other app's Diagnostics screen. Only sent when the user has switched that on. */
     val report: Map<String, String>? = null,
+    /** The donation that is on the screen of this device right now. */
+    val donation: String? = null,
 )
 @Serializable data class Span(val from: Long, val to: Long, val open: Boolean = false)
 @Serializable data class Digest(val bucket: Long, val count: Int, val xor: String)
@@ -27,10 +29,11 @@ import java.util.concurrent.atomic.AtomicLong
 @Serializable data class LeaseMsg(val op: String, val id: String = "", val roomId: String? = null, val ttlMs: Long = 0, val granted: Boolean = false, val reason: String? = null)
 
 /** A comment that the other app is to show on its screen now. [key] is TikTok's number of it; the rest is for an app that did not receive it. */
-@Serializable data class CommentAsk(val roomId: String, val key: String, val name: String? = null, val avatar: String? = null, val text: String = "")
+@Serializable data class CommentAsk(val roomId: String, val key: String, val name: String? = null, val avatar: String? = null, val text: String = "", val stickers: List<String> = emptyList())
 
-/** A donation that the other app is to show on its screen once more. */
-@Serializable data class DonationAsk(val key: String, val name: String, val cents: Long, val currency: String, val message: String = "", val test: Boolean = false)
+/** A donation that the other app is to show on its screen once more, to play its [video], or to take away again ([stop]). */
+@Serializable data class DonationAsk(val key: String, val name: String, val cents: Long, val currency: String, val message: String = "", val test: Boolean = false,
+    val media: List<app.liverelay.core.donations.DonationMedia> = emptyList(), val video: Boolean = false, val stop: Boolean = false)
 
 /** Every message between the two apps. Unknown fields and unknown [t] values are ignored, so versions can differ. */
 @Serializable data class Msg(

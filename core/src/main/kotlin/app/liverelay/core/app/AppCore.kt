@@ -43,6 +43,10 @@ interface Platform {
     fun asset(m: Manifest): Asset?
     /** Plays one sound and returns when it has finished. Throws when it cannot be played. */
     suspend fun play(job: SoundJob)
+    /** Plays a sound from the internet, a voice message for example, and returns when it has finished. */
+    suspend fun stream(url: String, volume: Int) { error("not possible on this device") }
+    /** A video can be shown above other apps here. */
+    val showsVideo: Boolean get() = false
     /** Where the streamer's own sounds are kept. */
     val soundsDir: File get() = File(dataDir, "sounds")
     /** Reads a sound file of any kind this system understands. */
@@ -88,6 +92,9 @@ data class Snapshot(
     companion object { fun empty(mode: Mode) = Snapshot(mode, null, null, emptyList(), emptyList(), Coverage(emptyList(), false), emptyList(), emptyList(), emptyList(), 0) }
 }
 
+/** A LIVE that is over and that the user has not been told about yet. */
+data class EndedLive(val session: Session, val gaps: Int, val missingMs: Long)
+
 data class Notice(val text: String, val error: Boolean = false, val at: Long = System.currentTimeMillis())
 
 /** The whole application without its screens. Android and Windows run the same instance of this class. */
@@ -100,11 +107,15 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     inner class Lane(val mode: Mode, val connector: LiveConnector, val store: LiveStore, val diag: Diagnostics) {
         init { store.helpers = { settings.value.playerHelpers } }
         val monitor = Monitor(store, connector, bg, diag)
-        val alerts = AlertEngine(AlertConfig(), slots = { popupPlaces }) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
+        val alerts = AlertEngine(AlertConfig(), slots = ::places) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
         internal fun log(key: String?, kind: AlertKind, outcome: AlertOutcome, detail: String?) = store.update { it.insertDelivery(monitor.state.value.sessionId, key, kind.name, outcome.name, store.clock(), detail) }
     }
     /** How many pop-ups fit on the screen at once. Set by the platform: three upright, two sideways. */
     @Volatile var popupPlaces = 3
+    private val _donation = MutableStateFlow<DonationCard?>(null)
+    /** How many of them have room beside the donation that is up. Set by whoever draws it; the others wait until it is over. */
+    @Volatile var popupsBesideDonation = 3
+    private fun places() = if (_donation.value == null) popupPlaces else minOf(popupPlaces, popupsBesideDonation)
 
     val production: Lane = Lane(Mode.PRODUCTION, platform.connector { settings.value.apiKey }, platform.openStore(Mode.PRODUCTION), diag)
     val settings: MutableStateFlow<AppSettings> = MutableStateFlow(production.store.setting(SETTINGS)?.let { runCatching { LiveJson.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }?.let { it.copy(alerts = it.alerts.cleaned()) } ?: AppSettings(alertsOnThisDevice = platform.name == "android"))
@@ -144,7 +155,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** Every sound the streamer added, as used in [AlertRule.sound]. */
     val sounds = MutableStateFlow(library.list())
     /** Tries out settings: same rules, same pop-ups, same sounds, nothing stored. */
-    private val trial = AlertEngine(AlertConfig(), slots = { popupPlaces })
+    private val trial = AlertEngine(AlertConfig(), slots = ::places)
     /** Two sounds never play over each other, whatever they belong to. */
     private val speaker = Mutex()
     /** True while the streamer drags the pop-up to where it should be. */
@@ -155,7 +166,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val inFront = MutableStateFlow(false)
     /** What is to be drawn above everything else right now. */
     val popups: StateFlow<List<AlertCard>> = combine(production.alerts.cards, trial.cards, simState.flatMapLatest { it?.alerts?.cards ?: flowOf(emptyList()) }, popupsInTheWay) { real, test, sim, hide ->
-        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(popupPlaces) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
+        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(places()) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
 
     // ------------------------------------------------------------------ highlighted comments
 
@@ -186,11 +197,14 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
      * pressed, and nothing is written in the chat. Without such an app the code for the chat appears instead.
      */
     fun highlight(e: CanonicalEvent) = bg.launch {
-        val l = lane.value; val asked = if (l.mode == Mode.PRODUCTION) peers.show(CommentAsk(e.roomId, e.key, e.user?.nickname ?: e.user?.handle, e.user?.avatar, e.text.orEmpty())) else emptyList(); val there = asked.filter { it.second == null }.map { it.first }
+        val l = lane.value
+        // The streamer's own phone: what is pressed here belongs on this screen.
+        if (!platform.isHost && platform.popupsSeen && showsComments(l.mode)) { _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis()); showComment(e, l.mode == Mode.SIMULATION, true); notice.value = Notice("Shown on this phone"); return@launch }
+        val asked = if (l.mode == Mode.PRODUCTION) peers.show(CommentAsk(e.roomId, e.key, e.user?.nickname ?: e.user?.handle, e.user?.avatar, e.text.orEmpty(), e.stickers.orEmpty().mapNotNull { it.url })) else emptyList(); val there = asked.filter { it.second == null }.map { it.first }
         if (there.isEmpty()) { val away = peers.peers.value.firstOrNull { !it.online }?.name.takeIf { l.mode == Mode.PRODUCTION && asked.isEmpty() }
             highlighting.value = ByCode(e, if (showsComments(l.mode)) null else asked.firstOrNull()?.let { (name, why) -> explainComment(name, why!!) } ?: away?.let { "$it is not connected, so the comment has to go through the chat." }); return@launch }
         highlighting.value = null; _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis())
-        notice.value = Notice("On the screen of ${there.joinToString(" and ")}: “${e.text.orEmpty().trim().take(60)}”")
+        notice.value = Notice("On the screen of ${there.joinToString(" and ")}: “${e.text.orEmpty().trim().take(60).ifEmpty { "Sticker" }}”")
     }
     private fun explainComment(name: String, why: String) = when (why) { "OFF" -> "Highlighted comments are switched off on $name."; "OTHER_LIVE" -> "$name is not recording this LIVE."; "NO_PERMISSION" -> "$name is not allowed to show pop-ups above TikTok. LiveRelay asks for it there under Sounds and pop-ups."
         "UNSUPPORTED" -> "$name needs the newest LiveRelay before a comment can go there directly."; else -> "$name did not answer, so the comment has to go through the chat." }
@@ -199,14 +213,15 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         if (production.monitor.state.value.roomId != c.roomId) throw PeerError("OTHER_LIVE")
         if (!showsComments(Mode.PRODUCTION)) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION")
         // Our own copy when there is one. This connection may have missed the comment, so the other app sends it along.
-        val e = production.store.event(c.roomId, c.key) ?: CanonicalEvent(key = c.key.take(80), roomId = c.roomId, type = EventType.CHAT, serverTime = 0, receivedAt = 0, receivedBy = "", user = EventUser("", nickname = c.name?.take(80), avatar = c.avatar?.takeIf { it.startsWith("https://") }), text = c.text.take(500))
-        if (e.text.isNullOrBlank()) throw PeerError("NO_TEXT")
+        val e = production.store.event(c.roomId, c.key) ?: CanonicalEvent(key = c.key.take(80), roomId = c.roomId, type = EventType.CHAT, serverTime = 0, receivedAt = 0, receivedBy = "", user = EventUser("", nickname = c.name?.take(80), avatar = c.avatar?.takeIf(::picture)), text = c.text.take(500), stickers = c.stickers.filter(::picture).take(10).mapIndexed { i, u -> Sticker("$i", u) }.ifEmpty { null })
+        if (e.text.isNullOrBlank() && e.stickers.isNullOrEmpty()) throw PeerError("NO_TEXT")
         production.store.update { it.insertDelivery(production.monitor.state.value.sessionId, e.key, "COMMENT", AlertOutcome.SHOWN.name, production.store.clock(), "from $name") }
-        _highlighted.value = Highlighted(c.roomId, EventUser("", nickname = name), "", e, System.currentTimeMillis()); showComment(e)
+        _highlighted.value = Highlighted(c.roomId, EventUser("", nickname = name), "", e, System.currentTimeMillis()); showComment(e, now = true)
     }
+    private fun picture(url: String) = url.startsWith("https://") && url.length < 1_000
     /** Shows a comment on this device, whoever asked for it. */
-    fun showComment(e: CanonicalEvent, simulated: Boolean = false) { comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard(e.key, e.user?.nickname?.takeIf { it.isNotBlank() } ?: e.user?.handle ?: "Someone", e.user?.avatar, e.text.orEmpty().trim(), simulated)) }
-    fun previewComment() { val u = sample.users[samples++ % 12]; comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard("example$samples", u.nickname, null, "Bang, kalau MVP dapat main lagi kan?", true)) }
+    fun showComment(e: CanonicalEvent, simulated: Boolean = false, now: Boolean = false) { comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard(e.key, e.user?.nickname?.takeIf { it.isNotBlank() } ?: e.user?.handle ?: "Someone", e.user?.avatar, e.text.orEmpty().trim(), simulated, e.stickers.orEmpty().mapNotNull { it.url }), now) }
+    fun previewComment() = test({ comments.card.value?.simulated == true }) { val u = sample.users[samples++ % 12]; comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard("example$samples", u.nickname, null, "Bang, kalau MVP dapat main lagi kan?", true)) }
     /** What to write in the chat for exactly this comment. */
     fun highlightCode(e: CanonicalEvent): String { val s = lane.value.store; val near = s.comments(e.roomId, Highlights.LOOK_BACK)
         return "${Highlights.SHOW} ${Highlights.shortCode(e, if (near.size < Highlights.LOOK_BACK || near.any { it.key == e.key }) near else near + s.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, skip = near.size.toLong()))}" }
@@ -215,25 +230,74 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     val sociabuzz = DonationBox(production.store, platform.donations, diag, bg)
     /** Always from the real recordings: a simulation has no donations. */
+    private val seenDonations = MutableStateFlow(production.store.setting(DONATIONS_SEEN)?.toLongOrNull() ?: 0L)
+    /** A donation came that nobody has looked at on this device. Tests do not count. */
+    val unseenDonation: StateFlow<Boolean> by lazy { combine(donations, seenDonations) { p, at -> (p.live + p.outside).any { it.test == 0L && it.at > at } }.stateIn(bg, SharingStarted.WhileSubscribed(5_000), false) }
+    fun donationsSeen() { val at = donations.value.let { it.live + it.outside }.maxOfOrNull { it.at } ?: return; if (at <= seenDonations.value) return; seenDonations.value = at; bg.launch(Dispatchers.IO) { production.store.putSetting(DONATIONS_SEEN, "$at") } }
     val donations: StateFlow<DonationPage> = combine(combine(laneFlow, viewing) { l, v -> v.takeIf { l === production } }, production.store.donationsRevision, production.monitor.state.map { it.sessionId to it.recording }.distinctUntilChanged(), sociabuzz.state.map { it.setup.streamer }.distinctUntilChanged()) { viewed, _, (current, recording), streamer ->
         val s = production.store; val all = s.donations(); val id = shown(production, viewed); fun mine(x: Session) = streamer.isEmpty() || x.streamer_handle.equals(streamer, true)
         val times = s.sessions().filter(::mine).associate { it.id to s.donationTime(it, recording && it.id == current) }; val here = id?.let { times[it] }; val live = if (here == null) emptyList() else all.filter { it.at in here }
         DonationPage(id, live, all.filter { d -> times.values.none { d.at in it } }, Donations.top(live), Donations.top(all), true)
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), DonationPage())
 
-    private fun popup(e: AlertEngine, key: String, name: String, cents: Long, currency: String, message: String, test: Boolean) { val look = settings.value.alerts.donations
-        e.donation(key, Donations.clean(name, look).ifEmpty { "Someone" }, Donations.money(cents, currency), if (look.message) Donations.clean(message, look).take(160) else "", test) }
+    // One after the other, whoever asked. A line of its own: donations must not wait for gifts, nor take their places.
+    private class Turn(val ask: DonationAsk, /** Somebody has just asked for it, so it appears although donations may be switched off. */ val asked: Boolean)
+    private val turns = kotlinx.coroutines.channels.Channel<Turn>(kotlinx.coroutines.channels.Channel.UNLIMITED); private val inLine = java.util.concurrent.atomic.AtomicInteger()
+    /** The donation on the screen of this device. */
+    val donation: StateFlow<DonationCard?> = _donation
+    private val announcing = MutableStateFlow<String?>(null)
+    /** Key of the donation that is on a screen now, on this device or on the paired one. None can be shown again until it is over. */
+    val donationBusy: StateFlow<String?> = combine(announcing, peers.peers.map { l -> l.firstNotNullOfOrNull { p -> p.takeIf { it.online }?.health?.beat?.donation } }) { mine, theirs -> mine ?: theirs }.stateIn(bg, SharingStarted.Eagerly, null)
+    @Volatile private var turn: Job? = null
+    @Volatile private var videoOver: CompletableDeferred<Unit>? = null
+    /** The video on the screen has ended, or cannot be played. */
+    fun videoEnded(problem: String? = null) { problem?.let { diag.warn("sociabuzz", "Video: $it") }; videoOver?.complete(Unit) }
+
+    private fun announce(d: DonationAsk, asked: Boolean) { inLine.incrementAndGet(); turns.trySend(Turn(d, asked)) }
+    private suspend fun CoroutineScope.takeTurns() { for (t in turns) { inLine.decrementAndGet(); val j = launch { runCatching { onScreen(t) }.onFailure { if (it is CancellationException) throw it; diag.warn("sociabuzz", "Donation: ${it.message}") } }; turn = j; j.join(); turn = null; delay(250) } }
+    private suspend fun onScreen(t: Turn) = coroutineScope { val d = t.ask; val a = settings.value.alerts; val look = a.donations; val r = a.donation
+        val media = d.media.filter { it.valid }; val video = if (d.video) media.firstOrNull { it.embeds } else null
+        val card = DonationCard("${d.key}:${samples++}", Donations.clean(d.name, look).ifEmpty { "Someone" }, Donations.short(d.cents, d.currency), if (look.message) Donations.clean(d.message, look).take(160) else "", d.test, media, video)
+        announcing.value = d.key; peers.beatNow(); var failed: Throwable? = null
+        suspend fun play(longest: Long, f: suspend () -> Unit) = try { speaker.withLock { withTimeout(longest) { f() } } } catch (e: TimeoutCancellationException) { } catch (e: CancellationException) { throw e } catch (e: Exception) { failed = e; diag.warn("sociabuzz", "Could not play: ${e.message}") }
+        try {
+            if (t.asked || a.popup.enabled && r.popup) _donation.value = card
+            // Many at once: each is still seen, but nobody has to wait for minutes.
+            val stay = launch { delay(look.seconds.coerceIn(3, 30).let { if (inLine.get() >= 3) minOf(it, 5) else it } * 1000L) }
+            if (video != null) { val over = CompletableDeferred<Unit>(); videoOver = over; withTimeoutOrNull(LONGEST_VIDEO) { over.await() }; stay.cancel() }
+            else {
+                if (r.sound.isNotEmpty() || r.vibrate) play(30_000) { if (r.sound.isNotEmpty() && !library.exists(r.sound)) error("the sound file is missing"); platform.play(SoundJob(AlertKind.DONATION, r.sound, r.volume, r.vibrate, d.key)) }
+                if (look.voice) media.firstOrNull { it.kind == DonationMedia.VOICE }?.let { play(LONGEST_VOICE) { platform.stream(it.url, r.volume) } }
+            }
+            stay.join()
+        } finally { _donation.value = null; announcing.value = null; videoOver = null; peers.beatNow()
+            if (!d.test) production.log(d.key, AlertKind.DONATION, if (failed != null) AlertOutcome.FAILED else if (r.sound.isEmpty()) AlertOutcome.SHOWN else AlertOutcome.PLAYED, failed?.message) }
+    }
+
+    private fun ask(d: Donation, video: Boolean = false) = DonationAsk(d.key, d.name, d.cents, d.currency, d.message, d.test != 0L, d.sent, video)
     /** A new donation. Below the smallest amount it is only listed; other currencies cannot be compared with it. */
-    private fun donated(d: Donation) { if (d.currency == Donations.RM && d.cents < settings.value.alerts.donations.minCents && d.test == 0L) production.log(d.key, AlertKind.DONATION, AlertOutcome.SUPPRESSED_DISABLED, "below the smallest amount")
-        else popup(production.alerts, d.key, d.name, d.cents, d.currency, d.message, d.test != 0L) }
-    /** Shows it although donations may be switched off: somebody has just asked for it. */
-    private fun donationAgain(d: DonationAsk) { trial.configure(settings.value.alerts.let { it.copy(enabled = true, donation = it.donation.copy(enabled = true, popup = true)) }); popup(trial, d.key, d.name, d.cents, d.currency, d.message, d.test) }
-    /** "Show again": on the paired app as well when it is connected, because that is the screen of the LIVE. */
-    fun showDonation(d: Donation) = bg.launch { val a = DonationAsk(d.key, d.name, d.cents, d.currency, d.message, d.test != 0L); val there = peers.show(a).filter { it.second == null }.map { it.first }
-        if (there.isEmpty()) donationAgain(a) else notice.value = Notice("On the screen of ${there.joinToString(" and ")}: ${d.name}, ${Donations.money(d.cents, d.currency)}") }
-    private fun donationFrom(name: String, d: DonationAsk) { val s = settings.value; if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.popup.enabled || !s.alerts.donation.enabled) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION")
-        if (d.cents <= 0) throw PeerError("NO_AMOUNT"); diag.info("sociabuzz", "$name shows a donation again"); donationAgain(d.copy(key = d.key.take(80), name = d.name.take(80), currency = d.currency.take(5), message = d.message.take(500))) }
-    fun previewDonation() { donationAgain(DonationAsk("example${samples++}", sample.users[samples % 12].nickname, listOf(500L, 1_000L, 2_550L)[samples % 3], Donations.RM, "Terbaik bang, main elok-elok!", true)) }
+    private fun donated(d: Donation) { val s = settings.value
+        if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.donation.enabled) production.log(d.key, AlertKind.DONATION, AlertOutcome.SUPPRESSED_DISABLED, "")
+        else if (d.currency == Donations.RM && d.cents < s.alerts.donations.minCents && d.test == 0L) production.log(d.key, AlertKind.DONATION, AlertOutcome.SUPPRESSED_DISABLED, "below the smallest amount")
+        else announce(ask(d), false) }
+    /** "Show again" and "Play video": on the paired app when it is connected, because that is the screen of the LIVE. [open]: a video that can only be played by its own page. */
+    fun showDonation(d: Donation, video: Boolean = false, open: (String) -> Unit = {}) = bg.launch { if (donationBusy.value != null) return@launch
+        val a = ask(d, video); val clip = d.sent.firstOrNull { it.isVideo }
+        val asked = if (!platform.isHost || video && clip?.embeds != true) emptyList() else peers.show(a); val there = asked.filter { it.second == null }.map { it.first }
+        if (there.isNotEmpty()) { notice.value = Notice("On the screen of ${there.joinToString(" and ")}: ${d.name}, ${Donations.money(d.cents, d.currency)}"); return@launch }
+        asked.firstOrNull { it.second == "BUSY" }?.let { notice.value = Notice("${it.first} is still showing a donation."); return@launch }
+        if (video && clip != null && (!clip.embeds || !platform.showsVideo)) open(clip.url) else announce(a, true) }
+    /** Takes the donation away that is on the screen now, here or on the paired app. The next one in line follows. */
+    fun stopDonation() { if (announcing.value != null) turn?.cancel() else donationBusy.value?.let { key -> bg.launch { peers.show(DonationAsk(key, "", 0, "", stop = true)) } } }
+    private fun donationFrom(name: String, d: DonationAsk) { if (d.stop) { turn?.cancel(); return }
+        val s = settings.value; if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.popup.enabled || !s.alerts.donation.enabled) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION"); if (announcing.value != null) throw PeerError("BUSY")
+        if (d.cents <= 0) throw PeerError("NO_AMOUNT"); diag.info("sociabuzz", "$name shows a donation again"); announce(d.copy(key = d.key.take(80), name = d.name.take(80), currency = d.currency.take(5), message = d.message.take(500), media = d.media.take(4), video = d.video && platform.showsVideo), true) }
+    fun previewDonation() = test({ donationBusy.value != null }) { announce(DonationAsk("example${samples++}", sample.users[samples % 12].nickname, listOf(500L, 1_000L, 2_550L)[samples % 3], Donations.RM, "Terbaik bang, main elok-elok!", true), true) }
+
+    /** Copies the streamer's own picture or GIF into the app and uses it for donations. The old one goes. */
+    suspend fun addDonationPicture(name: String, file: File) = withContext(Dispatchers.IO) { require(file.length() in 1..10L * 1024 * 1024) { "The file is empty or larger than 10 MB" }
+        val dir = File(platform.dataDir, "pictures").apply { mkdirs() }; val to = File(dir, "donation-${System.currentTimeMillis()}.${name.substringAfterLast('.', "gif").filter(Char::isLetterOrDigit).take(5).ifEmpty { "gif" }}")
+        file.copyTo(to); saveAlerts { it.copy(donations = it.donations.copy(picture = DonationPicture.OWN, own = to.path)) }; dir.listFiles()?.filter { it != to }?.forEach { it.delete() } }
 
     /** Connects this app: the address for Sociabuzz exists from then on. */
     fun connectSociabuzz(url: String, streamer: String) { useRelay(url.trim()); sociabuzz.save(DonationSetup(url.trim().trimEnd('/'), Donations.newKey(), Monitor.cleanUsername(streamer).orEmpty())) }
@@ -273,26 +337,38 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         }
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(2_000), Snapshot.empty(Mode.PRODUCTION))
 
-    private fun shown(l: Lane, viewed: String?): String? = viewed ?: l.monitor.state.value.sessionId ?: l.store.sessions().firstOrNull()?.id
+    /** The LIVE on screen: one opened from Sessions, else the running one. Null when it is over: then the pages are empty. */
+    private fun shown(l: Lane, viewed: String?): String? { if (viewed != null) return viewed; val s = l.monitor.state.value; if (s.recording) return s.sessionId
+        return (s.sessionId?.let(l.store::session) ?: l.store.sessions().firstOrNull())?.takeUnless(l.store::over)?.id }
+    private fun Lane.current() = monitor.state.map { it.sessionId to it.recording }.distinctUntilChanged()
+
+    private val toldEnded = MutableStateFlow(production.store.setting(ENDED_SEEN))
+    /** The newest LIVE when it is over, until the user has opened it or closed the message. */
+    val endedLive: StateFlow<EndedLive?> = combine(laneFlow, viewing, production.current(), toldEnded, production.store.playersRevision) { l, v, (_, recording), told, _ ->
+        if (l !== production || v != null || recording) return@combine null
+        val s = production.store.sessions().firstOrNull()?.takeIf { it.id != told && it.status == LiveStore.ENDED && System.currentTimeMillis() - production.store.lastSeen(it) < 48 * LiveStore.HOUR } ?: return@combine null
+        val c = production.store.coverage(s.id, System.currentTimeMillis()); EndedLive(s, c.gaps.size, c.gaps.sumOf { it.length })
+    }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), null)
+    fun endedSeen(id: String) { toldEnded.value = id; bg.launch(Dispatchers.IO) { production.store.putSetting(ENDED_SEEN, id) } }
 
     /** The player list of the LIVE on screen. Read only when it changed. */
     val players: StateFlow<PlayerList> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
-        combine(l.store.playersRevision, l.monitor.state.map { it.sessionId }.distinctUntilChanged(), _vips) { _, _, vips ->
-            val id = shown(l, v) ?: return@combine PlayerList()
+        combine(l.store.playersRevision, l.current(), _vips) { _, _, vips ->
+            val id = shown(l, v) ?: return@combine PlayerList(earlier = l.store.lastWaiting())
             val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
             val since = l.store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.first_monitored; val at = since ?: System.currentTimeMillis()
             val left = vips.filter { it.active(at) }; val here = if (left.isEmpty()) emptyMap() else buildMap { for (p in all) Vips.find(left, p.game_id, p.name)?.let { put(p.game_id, it) } }
             PlayerList(id, Vips.first(waiting) { it.game_id in here }, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList(), here, since)
         }
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.Eagerly, PlayerList())
-    /** Game IDs that viewers wrote in the LIVE on screen, newest first, each once. Followed only while somebody looks. */
-    val idsInChat: StateFlow<List<ChatId>> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) -> flow {
-        var id: String? = null; var seq = 0L; val found = LinkedHashMap<String, ChatId>()
-        combine(l.store.revision, l.monitor.state.map { it.sessionId }.distinctUntilChanged()) { _, _ -> }.conflate().collect {
+    /** What moderators wrote in the LIVE on screen, newest first, without commands. Followed only while somebody looks. */
+    val moderators: StateFlow<List<LiveStore.Activity>> = combine(laneFlow, viewing, settings.map { it.playerHelpers }.distinctUntilChanged()) { l, v, _ -> l to v }.flatMapLatest { (l, v) -> flow {
+        var id: String? = null; var seq = 0L; val found = ArrayDeque<LiveStore.Activity>(); emit(emptyList())
+        combine(l.store.revision, l.current()) { _, _ -> }.conflate().collect {
             val now = shown(l, v); var new = now != id; if (new) { id = now; seq = 0; found.clear() }
             while (now != null) { val page = l.store.chatAfter(now, seq); if (page.isEmpty()) break
-                seq = page.last().first; for ((_, e) in page) ChatIds.of(e)?.let { val k = Vips.key(it.gameId); found.remove(k); found[k] = it; new = true } }
-            if (new) emit(found.values.reversed().take(300)); delay(700)
+                seq = page.last().first; for ((n, e) in page) if (l.store.byModerator(e) && Highlights.usable(e) && PlayerCommands.parse(e.text).isEmpty()) { found.addFirst(LiveStore.Activity(n, e, "LOCAL")); if (found.size > 500) found.removeLast(); new = true } }
+            if (new) emit(found.toList()); delay(500)
         }
     } }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), emptyList())
     private fun onPlayers(f: (LiveStore, String) -> Unit) { val l = lane.value; val id = players.value.sessionId ?: return; bg.launch(Dispatchers.IO) { f(l.store, id) } }
@@ -326,7 +402,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         diag.info("app", "LiveRelay ${platform.version} started on ${platform.name}")
         val update = Updater.afterRestart(production.store)
         update?.let { (p, ok) -> notice.value = if (ok) Notice("Updated to ${platform.version}") else Notice("The update to ${p.to} was not installed. Version ${platform.version} is still running.", true); diag.info("update", "Update ${p.from} -> ${p.to}: ${if (ok) "installed" else "not installed"}") }
-        attachAlerts(production); bg.launch { perform(trial, null) }
+        attachAlerts(production); bg.launch { perform(trial, null) }; bg.launch { takeTurns() }
         bg.launch { settings.collect { s -> production.alerts.configure(s.alerts.copy(enabled = s.alerts.enabled && s.alertsOnThisDevice)); simLane?.alerts?.configure(s.alerts.copy(enabled = s.simulationAlerts)) } }
         bg.launch { while (true) { comments.card.first { it != null }; delay(200); comments.tick() } }
         bg.launch { _installLater.collectLatest { on -> while (on) { awaitEnd(); bg.launch { installDue() }.join(); production.monitor.state.first { it.recording } } } }
@@ -355,7 +431,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     internal fun beat(): Beat {
         val s = production.monitor.state.value
-        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null)
+        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value)
     }
     /** Numbers only: no names, addresses or keys. */
     private fun sharedReport(s: MonitorState) = linkedMapOf("State" to s.phase.label, "Events per second" to "%.1f (1 min) · %.1f (5 min)".format(diag.rate(60), diag.rate(300)), "Connected / reconnected" to "${diag.connects} / ${diag.reconnects}",
@@ -373,6 +449,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** Called by the platform when a network appears. */
     fun networkBack() { production.monitor.networkBack(); peers.networkBack(); sociabuzz.networkBack() }
     fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); comments.clear() } }
+    /** Uses a scanned or typed code. On another network the computer is found through the relay that Sociabuzz uses too. */
+    suspend fun pair(code: String): String = peers.accept(code, settings.value.relayUrl)
     fun saveSettings(f: (AppSettings) -> AppSettings) { settings.update(f)
         // Always the newest state: a slider saves many times in a row, and the writes may overtake each other.
         bg.launch(Dispatchers.IO) { synchronized(settings) { production.store.putSetting(SETTINGS, LiveJson.encodeToString(AppSettings.serializer(), settings.value)) } } }
@@ -399,8 +477,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             while (true) {
                 e.active.first { it }
                 val job = e.nextSound(); if (job == null) { delay(50); continue }
-                val r = runCatching { speaker.withLock { withTimeout(30_000) { if (job.sound.isNotEmpty() && !library.exists(job.sound)) error("the sound file is missing"); platform.play(job) } } }
-                currentCoroutineContext().ensureActive()
+                // In a job of its own, so that a test can be ended without ending everything after it.
+                var r = Result.success(Unit)
+                val p = this@perform.launch { try { speaker.withLock { withTimeout(30_000) { if (job.sound.isNotEmpty() && !library.exists(job.sound)) error("the sound file is missing"); platform.play(job) } } } catch (e: Exception) { if (e is CancellationException && e !is TimeoutCancellationException) throw e; r = Result.failure(e) } }
+                if (l == null) trialSound = p; p.join(); currentCoroutineContext().ensureActive()
                 r.exceptionOrNull()?.let { diag.warn("alerts", "Could not play ${job.kind}: ${it.message}"); if (l == null) notice.value = Notice("This sound could not be played: ${it.message}", true) }
                 l?.log(job.eventKey, job.kind, if (r.isSuccess) AlertOutcome.PLAYED else AlertOutcome.FAILED, r.exceptionOrNull()?.message)
             }
@@ -415,31 +495,44 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** Each packed sound is offered once, to an alert that has none: what the streamer chose stays. */
     private fun addStarterSounds() {
-        val done = production.store.setting(STARTER)?.split(',').orEmpty(); val new = platform.starterSounds().filterKeys { it.name !in done }
-        for ((k, wav) in new) try { val s = library.add(k.label, Pcm.fromWav(wav)); sounds.value = library.list(); saveAlerts { if (it.rule(k).sound.isEmpty()) it.withSound(k, s) else it } } catch (e: Exception) { diag.warn("alerts", "Packed sound ${k.label}: ${e.message}") }
+        // The opening sound of a donation was made by the maker of this app, so every build has it.
+        val chime = AppCore::class.java.getResourceAsStream("/liverelay/chime.wav")?.use { mapOf(AlertKind.DONATION to it.readBytes()) }.orEmpty()
+        val done = production.store.setting(STARTER)?.split(',').orEmpty(); val new = (chime + platform.starterSounds()).filterKeys { it.name !in done }
+        for ((k, wav) in new) try { val s = library.add(if (k == AlertKind.DONATION) "Chime" else k.label, Pcm.fromWav(wav)); sounds.value = library.list(); saveAlerts { if (it.rule(k).sound.isEmpty()) it.withSound(k, s) else it } } catch (e: Exception) { diag.warn("alerts", "Packed sound ${k.label}: ${e.message}") }
         if (new.isNotEmpty()) production.store.putSetting(STARTER, (done + new.keys.map { it.name }).joinToString(","))
     }
 
     private val sample = SimFactory(System.currentTimeMillis() and 0xffff); private val reader = Normalizer("trial"); private var samples = 0
     private fun trySettings(c: AlertConfig, raw: RawMessage) { trial.configure(c); (reader.normalize(raw, "0") as? Normalizer.Result.Event)?.let { trial.offer(it.event) } }
 
-    /** Shows and plays one alert exactly as a real one, also when it is switched off, without storing anything. */
-    fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null) = bg.launch {
-        if (kind == AlertKind.DONATION) { previewDonation(); return@launch }
-        if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@launch }
-        val u = sample.users[samples % 12].copy(id = 6_700_000_000_000_000_000L + samples++); val a = settings.value.alerts
-        val c = a.copy(minGiftCoins = 0, giftRules = if (giftName == null) emptyList() else listOf(GiftRule(giftName, rule))).let { if (giftName == null) it.with(kind, rule.copy(enabled = true)) else it }
-        trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER, AlertKind.DONATION -> chat(u, "") } })
+    private val _testing = MutableStateFlow(false)
+    /** A test is still seen or heard. Until it is over no other one begins, so nobody can pile them up. Real alerts never wait for it. */
+    val testing: StateFlow<Boolean> = _testing
+    private var testJob: Job? = null; @Volatile private var trialSound: Job? = null
+    private fun trialBusy() = trial.active.value || trialSound?.isActive == true
+    private fun test(busy: () -> Boolean, longest: Long = 45_000, run: suspend () -> Unit) { if (!_testing.compareAndSet(false, true)) return
+        testJob = bg.launch { run(); delay(1_000); withTimeoutOrNull(longest) { while (busy()) delay(100) } }.also { it.invokeOnCompletion { _testing.value = false } } }
+    /** Ends the test at once: another sound was chosen. */
+    private suspend fun endTest() { testJob?.cancelAndJoin(); trial.clear(); trialSound?.cancel(); if (announcing.value?.startsWith("example") == true) turn?.cancelAndJoin() }
+
+    /** Shows and plays one alert exactly as a real one, also when it is switched off, without storing anything. [instead]: ends a test that is still running. */
+    fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null, instead: Boolean = false) = bg.launch {
+        if (instead) endTest(); if (kind == AlertKind.DONATION) { previewDonation(); return@launch }
+        test(::trialBusy) {
+            if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@test }
+            val u = sample.users[samples % 12].copy(id = 6_700_000_000_000_000_000L + samples++); val a = settings.value.alerts
+            val c = a.copy(minGiftCoins = 0, giftRules = if (giftName == null) emptyList() else listOf(GiftRule(giftName, rule))).let { if (giftName == null) it.with(kind, rule.copy(enabled = true)) else it }
+            trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER, AlertKind.DONATION -> chat(u, "") } })
+        }
     }
-    private var rush: Job? = null
     /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */
-    fun previewRush() { rush?.cancel(); trial.clear(); rush = bg.launch {
+    fun previewRush() = test(::trialBusy) { trial.clear()
         val c = settings.value.alerts.let { it.copy(minGiftCoins = 0, giftRules = emptyList(), gift = it.gift.copy(enabled = true), follow = it.follow.copy(enabled = true)) }
         fun who(n: Int, name: String) = SimUser(6_800_000_000_000_000_000L + n, name.lowercase(), name)
         val ali = sample.nextGroup(); val siti = sample.nextGroup()
         for (t in 0..20) { if (t < 20) trySettings(c, sample.gift(who(1, "Ali"), SimFactory.ROSE, t + 1, t == 19, ali)); if (t in 2..16) trySettings(c, sample.gift(who(2, "Siti"), SimFactory.FINGER_HEART, t - 1, t == 16, siti))
             if (t == 8) trySettings(c, sample.follow(who(3, "Farah"))); if (t == 12) trySettings(c, sample.follow(who(4, "Daniel"))); delay(250) }
-    } }
+    }
 
     // ------------------------------------------------------------------ simulation
 
@@ -449,7 +542,9 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     fun startSimulation(rate: Double, dropAfterSec: Int? = null) { val old = simLane; bg.launch { old?.monitor?.stop() }; val l = newSim(rate, dropAfterSec); viewing.value = null; _mode.value = Mode.SIMULATION; laneFlow.value = l; l.monitor.start("simulated.live") }
     fun stopSimulation() { simLane?.let { l -> bg.launch { l.monitor.stop(); l.alerts.clear() } } }
-    fun inject(build: app.liverelay.core.sim.SimFactory.() -> List<RawMessage>) { sim?.make(build) }
+    /** A single event in the running simulation. The next one waits until its sound and its pop-up are gone, but not for events that come by themselves. */
+    fun tryEvent(build: SimFactory.() -> List<RawMessage>) = test({ simLane?.alerts?.active?.value == true || comments.card.value?.simulated == true }, (settings.value.alerts.popup.seconds + 6) * 1000L) { inject(build) }
+    fun inject(build: SimFactory.() -> List<RawMessage>) { sim?.make(build) }
 
     val selfTests = SelfTests({ name -> platform.openStore(Mode.SIMULATION, name) }, platform.dataDir)
 
@@ -531,5 +626,5 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     fun databaseBytes() = File(platform.dataDir, Mode.PRODUCTION.file).length() + File(platform.dataDir, Mode.PRODUCTION.file + "-wal").length()
 
-    companion object { const val UPDATES = "updates"; private const val SETTINGS = "app_settings"; private const val VIPS = "vip_players"; private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
+    companion object { const val UPDATES = "updates"; const val PAIRING = "pairing"; private const val DONATIONS_SEEN = "donations_seen"; private const val ENDED_SEEN = "ended_seen"; private const val LONGEST_VOICE = 60_000L; private const val LONGEST_VIDEO = 90_000L; private const val SETTINGS = "app_settings"; private const val VIPS = "vip_players"; private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
 }

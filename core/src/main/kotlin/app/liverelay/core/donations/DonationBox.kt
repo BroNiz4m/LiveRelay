@@ -23,7 +23,7 @@ class DonationRefused(val code: Int) : IOException("HTTP $code")
 
 /** Sociabuzz's last call, so that the page can say why nothing arrives. [fields] are names only. */
 @Serializable data class LastCall(val at: Long, val result: String, val fields: List<String> = emptyList())
-@Serializable private data class Given(val seq: Long, val key: String, val at: Long, val name: String = "", val message: String = "", val amount: String = "", val currency: String = "", val settled: String = "", val settledCurrency: String = "", val test: Boolean = false)
+@Serializable private data class Given(val seq: Long, val key: String, val at: Long, val name: String = "", val message: String = "", val amount: String = "", val currency: String = "", val settled: String = "", val settledCurrency: String = "", val test: Boolean = false, val media: List<DonationMedia> = emptyList())
 @Serializable private data class Message(val t: String, val now: Long = 0, val box: String? = null, val token: Boolean = false, val last: LastCall? = null, val list: List<Given> = emptyList())
 
 data class DonationState(val setup: DonationSetup = DonationSetup(), val online: Boolean = false, val problem: String? = null, val tokenSet: Boolean? = null, val last: LastCall? = null)
@@ -74,9 +74,9 @@ class DonationBox(private val store: LiveStore, private val source: DonationSour
         return false
     }
     private fun read(g: Given): Donation? { val c = Donations.currency(g.currency, g.settledCurrency); val cents = Donations.cents(g.amount, c) ?: return null.also { diag.warn("sociabuzz", "An amount could not be read") }
-        return Donation(g.key.take(80), g.at, g.name.trim().take(80).ifEmpty { "Someone" }, g.message.trim().take(500), cents, c, if (g.test) 1 else 0) }
+        return Donation(g.key.take(80), g.at, g.name.trim().take(80).ifEmpty { "Someone" }, g.message.trim().take(500), cents, c, if (g.test) 1 else 0, DonationMedia.encode(g.media.filter { it.valid }.take(4))) }
 
-    private fun explain(e: Exception) = when ((e as? DonationRefused)?.code) { null -> "The relay cannot be reached. LiveRelay keeps trying."; 403 -> "The relay does not accept this app. Connect it again."; 404, 426 -> "The relay at this address is too old for Sociabuzz, or the address is wrong. Deploy it again with the newest version."; else -> "The relay answers with an error (${e.code})." }
+    private fun explain(e: Exception) = when ((e as? DonationRefused)?.code) { null -> "The relay cannot be reached. LiveRelay keeps trying."; 403 -> "The relay does not accept this app. Connect it again."; 404, 426 -> "This address is wrong or out of date."; else -> "The relay answers with an error (${e.code})." }
 
     companion object { private const val SETUP = "sociabuzz"; private const val AT = "sociabuzz_at"; private const val FRESH_MS = 120_000L }
 }

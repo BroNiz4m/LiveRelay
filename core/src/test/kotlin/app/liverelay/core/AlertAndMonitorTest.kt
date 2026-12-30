@@ -42,6 +42,13 @@ class AlertTest {
         val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1))); e.offer(ev(f.gift(f.users[1], SimFactory.ROSE, 1))); e.offer(ev(f.follow(f.users[2]))); e.offer(ev(f.follow(f.users[3])))
         val r = e.play(8_000); assertEquals(listOf(bell, bell, voice, voice), r.map { it.second }); assertTrue(r.last().first + 1_200 <= 6_000, "$r")
     }
+    @Test fun `pop-ups make room for a donation, wait, and nobody is lost or rings twice`() {
+        val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); e.wait(500); e.offer(ev(f.follow(f.users[1]))); e.offer(ev(f.follow(f.users[2]))); assertEquals(3, e.cards.value.size); assertEquals(3, e.sounds().size); e.wait(500)
+        places = 1; e.wait(200); assertEquals(listOf(f.users[0].nickname), e.names()); places = 0; e.wait(200); assertTrue(e.cards.value.isEmpty()); assertTrue(e.active.value)
+        e.offer(ev(f.gift(f.users[4], SimFactory.LION, 1, true))); e.offer(ev(f.follow(f.users[5]))); e.wait(6_000); assertTrue(e.cards.value.isEmpty()); assertTrue(e.sounds().isEmpty(), "a sound comes with its pop-up")
+        places = 3; val people = LinkedHashSet<String>(); val heard = ArrayList<String>(); repeat(120) { e.wait(100); people += e.names(); assertTrue(e.cards.value.size <= 3); heard += e.sounds() }
+        assertEquals(listOf(0, 1, 2, 4, 5).map { f.users[it].nickname }.toSet(), people); assertEquals(listOf(voice), heard, "a big gift has no sound of its own here"); assertFalse(e.active.value); assertTrue(AlertOutcome.SKIPPED_LATE !in out)
+    }
     @Test fun `the end marker that comes later does not bring the pop-up back`() {
         val e = engine(); val all = f.streak(f.users[0], SimFactory.ROSE, 5); all.dropLast(1).forEach { e.offer(ev(it)) }; e.sounds(); e.wait(5_000); assertTrue(e.cards.value.isEmpty()); e.offer(ev(all.last())); assertTrue(e.cards.value.isEmpty()); assertTrue(e.sounds().isEmpty())
     }

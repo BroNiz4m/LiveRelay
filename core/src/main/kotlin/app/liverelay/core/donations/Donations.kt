@@ -20,8 +20,39 @@ import java.text.Normalizer
     val webhook: String get() = Donations.address(url, key)
 }
 
-/** Only what decides about the pop-up. Its sound and whether it appears at all are an [app.liverelay.core.alerts.AlertRule]. */
-@Serializable data class DonationLook(val minCents: Long = 0, val seconds: Int = 8, val message: Boolean = true, val hide: Boolean = true, val words: List<String> = emptyList())
+/** Only what decides about the announcement. Its sound and whether it appears at all are an [app.liverelay.core.alerts.AlertRule]. */
+@Serializable data class DonationLook(val minCents: Long = 0, val seconds: Int = 8, val message: Boolean = true, val hide: Boolean = true, val words: List<String> = emptyList(),
+    val picture: DonationPicture = DonationPicture.AUTO,
+    /** File of the streamer's own picture, used with [DonationPicture.OWN]. */
+    val own: String = "",
+    val color: DonationColor = DonationColor.YELLOW,
+    /** How far down it stands on a phone held upright: 0 is the top, 1 the bottom. Sideways it is always at the top. */
+    val place: Float = 0.3f,
+    /** Voice messages are played after the opening sound. */
+    val voice: Boolean = true)
+@Serializable enum class DonationPicture(val label: String) { AUTO("Automatic"), BOY("Boy with a heart"), WORDS("Thank you"), OWN("Own picture"), NONE("No picture") }
+@Serializable enum class DonationColor(val label: String, val rgb: Long) { YELLOW("Yellow", 0xFFFFE23D), BLUE("Light blue", 0xFF8FC4FF), WHITE("White", 0xFFFFFFFF) }
+
+/** Something the supporter sent along: a voice message or a video. */
+@Serializable data class DonationMedia(val kind: String, val url: String) {
+    val isVideo get() = kind == VIDEO
+    /** The number of a YouTube video, or null when it is something else. */
+    val youTube: String? get() = YOUTUBE.find(url)?.groupValues?.get(1)
+    /** Can be shown above the game. TikTok and Instagram only let their own pages play a video. */
+    val embeds get() = isVideo && (youTube != null || FILE.containsMatchIn(url))
+    val valid get() = (kind == VIDEO || kind == VOICE) && url.startsWith("https://") && url.length <= 1_000 && url.none { it.isWhitespace() || it in "\"'<>\\" }
+    companion object {
+        const val VIDEO = "video"; const val VOICE = "voice"
+        private val YOUTUBE = Regex("""^https://(?:[\w-]+\.)*(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/)|youtu\.be/)([\w-]{11})(?![\w-])""")
+        private val FILE = Regex("""\.(?:mp4|webm|m4v|mov)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+        fun encode(l: List<DonationMedia>) = if (l.isEmpty()) "" else LiveJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(serializer()), l)
+        fun decode(s: String): List<DonationMedia> = if (s.isEmpty()) emptyList() else runCatching { LiveJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(serializer()), s) }.getOrDefault(emptyList()).filter { it.valid }.take(4)
+    }
+}
+val Donation.sent: List<DonationMedia> get() = DonationMedia.decode(media)
+
+/** The donation that is being announced on the screen of the LIVE. [video] plays in it. */
+data class DonationCard(val id: String, val name: String, val amount: String, val message: String, val test: Boolean = false, val media: List<DonationMedia> = emptyList(), val video: DonationMedia? = null)
 
 data class Donor(val name: String, val count: Int, val sums: List<Pair<String, Long>>)
 
@@ -66,6 +97,9 @@ object Donations {
     /** "RM 10.00", "Rp 25,000", "USD 12.00". */
     fun money(cents: Long, currency: String): String { val whole = "%,d".format(java.util.Locale.ROOT, cents / 100); val rest = cents % 100
         return when (currency) { RM -> "RM $whole.${"%02d".format(rest)}"; "IDR" -> "Rp $whole" + if (rest == 0L) "" else ".${"%02d".format(rest)}"; else -> "$currency $whole.${"%02d".format(rest)}" } }
+
+    /** For the screen of the LIVE, where every letter counts: RM600, RM12.50. */
+    fun short(cents: Long, currency: String) = money(cents, currency).removeSuffix(".00").let { if (currency == RM || currency == "IDR") it.replaceFirst(" ", "") else it }
 
     fun sums(l: List<Donation>): List<Pair<String, Long>> = l.groupBy { it.currency }.map { (c, d) -> c to d.sumOf { it.cents } }.sortedWith(compareBy<Pair<String, Long>> { it.first != RM }.thenByDescending { it.second })
 

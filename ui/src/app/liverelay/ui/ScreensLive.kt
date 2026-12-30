@@ -62,7 +62,6 @@ import kotlinx.coroutines.*
         when (state.phase) {
             Phase.NOT_LIVE -> Banner("@${state.username} is not live right now.", Tone.INFO, icon = Icons.Info)
             Phase.NO_USER -> Banner("TikTok has no user named @${state.username}.", Tone.ERROR, icon = Icons.Error)
-            Phase.ENDED -> Banner("The LIVE of @${state.username} has ended. Everything recorded is saved below.", Tone.INFO, icon = Icons.CheckCircle)
             Phase.FAILED -> Banner(state.detail ?: "The connection failed.", Tone.ERROR, icon = Icons.Error)
             else -> {}
         }
@@ -75,8 +74,13 @@ import kotlinx.coroutines.*
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val mode by app.mode.collectAsState(); val viewing by app.viewing.collectAsState(); val prod by app.production.monitor.state.collectAsState()
     val text = when { mode == Mode.SIMULATION -> "SIMULATION: none of this is real" + if (prod.phase.active) ". @${prod.username} is still being recorded." else ""; mode == Mode.OBSERVER -> "OBSERVER: test recording, kept apart from your own LIVEs"; viewing != null -> "Past LIVE from ${snap.session?.let { Fmt.date(it.live_started_at ?: it.first_monitored) } ?: ""}"; else -> return }
     val past = viewing != null && mode == Mode.PRODUCTION
-    Banner(text, if (mode == Mode.SIMULATION) Tone.WARN else Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), if (past) Icons.History else Icons.Science, if (viewing != null) "Back to current" else "Leave", onAction = { if (viewing != null) app.viewing.value = null else app.switchMode(Mode.PRODUCTION) })
+    Banner(text, if (mode == Mode.SIMULATION) Tone.WARN else Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), if (past) Icons.History else Icons.Science, if (viewing != null) "Back" else "Leave", onAction = { if (viewing != null) app.viewing.value = null else app.switchMode(Mode.PRODUCTION) })
 }
+
+/** Once, when a LIVE is over and the pages are empty again: where it went, and whether all of it is there. */
+@Composable fun EndedBar(open: () -> Unit) { val app = LocalApp.current; val e = app.endedLive.collectAsState().value ?: return
+    val missing = if (e.gaps == 0 || e.missingMs < 1_000) "" else " ${Fmt.n(e.gaps)} ${if (e.gaps == 1) "gap" else "gaps"}, ${Fmt.dur(e.missingMs)} not recorded."
+    Banner("The LIVE of @${e.session.streamer_handle} has ended. It is saved in Sessions.$missing", Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), Icons.CheckCircle, "Open", true, { app.viewing.value = e.session.id; app.endedSeen(e.session.id); open() }) { app.endedSeen(e.session.id) } }
 
 @Composable fun NoticeBar() { val app = LocalApp.current; val n by app.notice.collectAsState(); n?.let { x ->
     Banner(x.text, if (x.error) Tone.ERROR else Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), if (x.error) Icons.Warning else Icons.CheckCircle, close = { app.notice.value = null })
@@ -91,16 +95,17 @@ private fun figures(s: Snapshot, more: Boolean): List<Figure> { val x = s.stats
 private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val x = s.stats
     return (if (all) listOf("Gifts" to Fmt.n(x?.giftCount), "Follows" to Fmt.n(x?.follows)) else emptyList()) + listOf("Shares" to Fmt.n(x?.shares), "Likes" to Fmt.n(x?.likesRoomTotal), "Subscribers" to Fmt.n(x?.subscriptions), "New Super Fans" to Fmt.n(x?.superFans)) + listOfNotNull(x?.guestGifts?.takeIf { it > 0 }?.let { "Gifts to guests" to Fmt.n(it) }) }
 
-@OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openPeople: (Gifter) -> Unit) {
+private const val NO_MODS = "What moderators write appears here."
+@OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openModerators: () -> Unit, openSessions: () -> Unit, openPeople: (Gifter) -> Unit) {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val peers by app.peers.peers.collectAsState(); val state by app.monitorState.collectAsState(); val viewing by app.viewing.collectAsState()
     val font = LocalDensity.current.fontScale; val side = edge; val session = snap.session; val card = MaterialTheme.shapes.large
-    val marked = app.highlighted.collectAsState().value?.comment?.key; val highlight: ((CanonicalEvent) -> Unit)? = if (session?.status == LiveStore.ACTIVE) { e -> app.highlight(e) } else null; HighlightSheet()
+    val marked = app.highlighted.collectAsState().value?.comment?.key; val highlight: ((CanonicalEvent) -> Unit)? = if (session?.status == LiveStore.ACTIVE) { e -> app.highlight(e) } else null; HighlightSheet(); val mods by app.moderators.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 840.dp; val six = maxWidth >= 980.dp; val width = maxWidth; val short = maxHeight < 600.dp
+        val three = maxWidth >= 1000.dp; val wide = maxWidth >= 840.dp; val six = maxWidth >= 980.dp; val width = maxWidth; val short = maxHeight < 600.dp
         val account: @Composable (Modifier) -> Unit = { m -> if (viewing == null) ConnectBar(m, wide) else Panel(m) { Text("@${session?.streamer_handle ?: ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted(session?.let { Fmt.date(it.live_started_at ?: it.first_monitored) } ?: "") } }
         val coverage: @Composable (Modifier) -> Unit = { m -> Panel(m, outlined = true) { CoverageBar(snap.coverage); if (snap.mode == Mode.PRODUCTION && viewing == null) { Line(Modifier.padding(top = 11.dp, bottom = 10.dp)); BackupBadge(peers, state.roomId) } } }
         val list = remember(snap.activity) { snap.activity.filter { it.event.type != EventType.CHAT }.withoutStreakSteps() }
-        val none: @Composable () -> Unit = { if (snap.loaded) Empty(if (session == null) "No LIVE recorded yet" else "Nothing has happened yet", if (session == null) "Enter the username of someone who is live. Gifts, followers and shares appear here as they happen." else "Gifts, follows and shares appear here as they happen.") }
+        val none: @Composable () -> Unit = { if (snap.loaded) { if (session != null) Empty("Nothing has happened yet", "Gifts, follows and shares appear here as they happen.") else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { Empty("No LIVE right now", "Past LIVEs are in Sessions."); Btn("Open Sessions", openSessions, icon = Icons.History) } } }
         if (wide) { val s = rememberScrollState()
             // On a low screen the page scrolls, so that the lists keep a useful height.
             Column((if (short) Modifier.verticalScroll(s) else Modifier.fillMaxHeight()).fillMaxWidth().padding(start = side, end = side, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -109,8 +114,12 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
                 Figures(figures(snap, six), if (six) 6 else 4)
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { counts(snap, !six).forEach { (l, v) -> Count(l, v) } }
                 Row(if (short) Modifier.height(340.dp) else Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.weight(0.58f).fillMaxHeight().clip(card).border(1.dp, C.border, card)) { Section("Recent activity", Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp), trailing = { TextBtn("Full log", openActivity, more = true) }) {}; if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize(), feedState(list.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(list.take(100), key = { it.seq }) { ActivityRow(it, 16.dp, it.event.key == marked, highlight) } } }
-                    Column(Modifier.weight(0.42f).fillMaxHeight().clip(card).border(1.dp, C.border, card)) { Section("Top 10 gifters", Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp), trailing = { TextBtn("All ${Fmt.n(snap.gifters.size)}", openGifters, more = true) }) {}; if (snap.gifters.isEmpty()) Muted("No gifts yet", Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 8.dp)) { itemsIndexed(snap.gifters.take(10)) { i, g -> GifterRow(i + 1, g, side = 16.dp) { openPeople(g) } } } }
+                    var said by rememberSaveable { mutableStateOf(false) }; val frame: @Composable RowScope.(Float, @Composable ColumnScope.() -> Unit) -> Unit = { w, c -> Column(Modifier.weight(w).fillMaxHeight().clip(card).border(1.dp, C.border, card), content = c) }; val inside = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp)
+                    val moderators: @Composable ColumnScope.() -> Unit = { if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), feedState(mods.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(mods.take(100), key = { it.seq }) { ModeratorRow(it, 16.dp, it.event.key == marked, highlight) } } }
+                    frame(if (three) 0.38f else 0.58f) { if (three) Section("Recent activity", inside, trailing = { TextBtn("Full log", openActivity, more = true) }) {} else Row(inside, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Segments(said, listOf(false to "Recent activity", true to "Moderators"), Modifier.weight(1f)) { said = it }; TextBtn(if (said) "See all" else "Full log", if (said) openModerators else openActivity, more = true) }
+                        if (said && !three) moderators() else if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize(), feedState(list.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(list.take(100), key = { it.seq }) { ActivityRow(it, 16.dp, it.event.key == marked, highlight) } } }
+                    if (three) frame(0.34f) { Section("Moderators", inside, trailing = { TextBtn("See all", openModerators, more = true) }) {}; moderators() }
+                    frame(if (three) 0.28f else 0.42f) { Section(if (three) "Top 10" else "Top 10 gifters", inside, trailing = { TextBtn("All ${Fmt.n(snap.gifters.size)}", openGifters, more = true) }) {}; if (snap.gifters.isEmpty()) Muted("No gifts yet", Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 8.dp)) { itemsIndexed(snap.gifters.take(10)) { i, g -> GifterRow(i + 1, g, side = 16.dp) { openPeople(g) } } } }
                 }
             }
         } else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 20.dp)) {
@@ -122,6 +131,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
                     coverage(Modifier) } } }
             if (session == null) item { none() } else {
                 if (snap.gifters.isNotEmpty()) { item { Section("Top gifters", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("See Top 10", openTop, more = true) }) {} }; itemsIndexed(snap.gifters.take(3), key = { _, g -> "g" + g.user_id }) { i, g -> GifterRow(i + 1, g) { openPeople(g) } } }
+                item { Section("Moderators", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { if (mods.isNotEmpty()) TextBtn("See all", openModerators, more = true) }) { if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(bottom = 6.dp)) } }; items(mods.take(3), key = { "m" + it.seq }) { ModeratorRow(it, marked = it.event.key == marked, highlight = highlight) }
                 item { Section("Recent activity", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("Full log", openActivity, more = true) }) {} }
                 if (list.isEmpty()) item { none() } else items(list.take(50), key = { it.seq }) { ActivityRow(it, marked = it.event.key == marked, highlight = highlight) }
             }
@@ -148,7 +158,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
                 else if (this@BoxWithConstraints.maxWidth >= 560.dp) { search(Modifier.fillMaxWidth()); Row(horizontalArrangement = g) { sort(Modifier.weight(1f)); show(Modifier.weight(1f)); who(Modifier.weight(1f)); least(Modifier.weight(1f)) }; csv() }
                 else if (LocalDensity.current.fontScale >= 1.6f) { val m = Modifier.fillMaxWidth(); search(m); sort(m); show(m); who(m); least(m); csv() }
                 else { search(Modifier.fillMaxWidth()); Row(horizontalArrangement = g) { sort(Modifier.weight(1f)); show(Modifier.weight(1f)) }; Row(horizontalArrangement = g) { who(Modifier.weight(1f)); least(Modifier.weight(1f)) }; csv() } } } }
-        val none: @Composable () -> Unit = { Empty(if (snap.gifters.isEmpty()) "No gifters yet" else "Nobody matches", if (snap.gifters.isEmpty()) "Everyone who sends a gift is listed here, not only the biggest." else "Change the search or the filters.", icon = if (snap.gifters.isEmpty()) Icons.CardGiftcard else Icons.Search) }
+        val none: @Composable () -> Unit = { Empty(if (snap.session == null) "No LIVE right now" else if (snap.gifters.isEmpty()) "No gifters yet" else "Nobody matches", if (snap.session == null) "Past LIVEs are in Sessions." else if (snap.gifters.isEmpty()) "Everyone who sends a gift is listed here, not only the biggest." else "Change the search or the filters.", icon = if (snap.gifters.isEmpty()) Icons.CardGiftcard else Icons.Search) }
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f)) {
                 // On a phone the filters scroll away with the list, otherwise little of it would be left to see.
@@ -181,32 +191,35 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
 
 /** How to bring one comment onto the streamer's screen. LiveRelay cannot write in the chat, so the moderator does. */
 @Composable fun HighlightSheet() { val app = LocalApp.current; val host = LocalHost.current; val (e, note) = app.highlighting.collectAsState().value ?: return; fun close() { app.highlighting.value = null }
-    val code by produceState<String?>(null, e.key) { value = withContext(Dispatchers.IO) { app.highlightCode(e) } }; var copied by remember(e.key) { mutableStateOf(false) }
+    val code by produceState<String?>(null, e.key) { value = withContext(Dispatchers.IO) { app.highlightCode(e) } }; var copied by remember(e.key) { mutableStateOf(false) }; val peers by app.peers.peers.collectAsState()
     Sheet("Highlight this comment", ::close, { Btn("Close", ::close) }, { Btn("Show it here", { close(); app.showComment(e) }, icon = Icons.Visibility) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Panel { Text(e.user?.nickname ?: e.user?.handle ?: "", color = C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(e.text.orEmpty(), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+        Panel { Text(e.user?.nickname ?: e.user?.handle ?: "", color = C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); val pictures = e.stickers.orEmpty().mapNotNull { it.url }; if (!e.text.isNullOrBlank() || pictures.isEmpty()) Text(e.text.orEmpty().ifBlank { "Sticker" }, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis); if (pictures.isNotEmpty()) Stickers(pictures, 44, 8, Modifier.padding(top = 5.dp)) }
+        if (!host.isPhone && peers.isEmpty()) Banner("With a paired phone one press is enough.", Tone.INFO, icon = Icons.Link, action = "Pair a phone", button = true, onAction = { close(); app.goTo.value = AppCore.PAIRING })
         note?.let { Banner(it, Tone.INFO, icon = Icons.Info) }
         Text("Write this in the chat of the LIVE:", style = MaterialTheme.typography.titleSmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Text(code ?: "…", Modifier.weight(1f), color = C.link, style = MaterialTheme.typography.headlineSmall, maxLines = 1); Btn(if (copied) "Copied" else "Copy", { code?.let { host.copy(it); copied = true } }, primary = true, enabled = code != null, icon = if (copied) Icons.Check else Icons.ContentCopy) }
-        Muted("It appears in the middle of the streamer's screen when LiveRelay is recording this LIVE there. Only moderators and the owner of the LIVE can do this. The same code can be used again; if TikTok refuses the same comment twice, add a word: “${code ?: Highlights.SHOW} lagi”.")
+        Muted("It appears on the streamer's screen. Only moderators and the owner of the LIVE can do this.")
         Line(); Text("Without a code", style = MaterialTheme.typography.titleSmall)
         Muted("Answer the person in TikTok and add ${Highlights.SHOW}: their newest comment appears. For an older one add a word from it, like “${Highlights.SHOW} mvp”. ${Highlights.HIDE} takes the comment away.")
     } } }
 
-@Composable fun ActivityScreen() {
+private const val MODERATORS = "MODERATORS"
+/** [moderators]: opened from the card that holds what they write. */
+@Composable fun ActivityScreen(moderators: Boolean = false) {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val lane by app.lane.collectAsState(); val id = snap.session?.id; val side = edge; val all = listOf(EventType.GIFT, EventType.FOLLOW, EventType.SHARE, EventType.SUBSCRIBE, EventType.SUPER_FAN, EventType.CHAT, EventType.CONTROL)
-    var type by remember { mutableStateOf<String?>(null) }; var q by remember { mutableStateOf("") }; var paused by remember { mutableStateOf(false) }; var list by remember { mutableStateOf(emptyList<LiveStore.Activity>()) }
-    LaunchedEffect(snap.takenAt, type, paused, id) { if (!paused && id != null) list = withContext(Dispatchers.IO) { lane.store.activity(id, 2000, type?.let { listOf(it) } ?: all) } else if (id == null) list = emptyList() }
+    var type by remember(moderators) { mutableStateOf(if (moderators) MODERATORS else null) }; val mods by app.moderators.collectAsState(); var q by remember { mutableStateOf("") }; var paused by remember { mutableStateOf(false) }; var list by remember { mutableStateOf(emptyList<LiveStore.Activity>()) }
+    LaunchedEffect(snap.takenAt, type, paused, id, if (type == MODERATORS) mods else null) { if (!paused && id != null) list = if (type == MODERATORS) mods else withContext(Dispatchers.IO) { lane.store.activity(id, 2000, type?.let { listOf(it) } ?: all) } else if (id == null) list = emptyList() }
     val last by app.highlighted.collectAsState(); val highlight: ((CanonicalEvent) -> Unit)? = if (snap.session?.status == LiveStore.ACTIVE) { e -> app.highlight(e) } else null; HighlightSheet()
     val shown = remember(list, q) { val n = q.trim().removePrefix("@").lowercase(); if (n.isEmpty()) list else list.filter { n in it.event.sentence().lowercase() || it.event.user?.handle?.lowercase()?.contains(n) == true } }
-    val kind: @Composable (Modifier) -> Unit = { m -> Choice("Show", type, listOf<String?>(null) + all, { t -> t?.let { mapOf("GIFT" to "Gifts", "FOLLOW" to "Follows", "SHARE" to "Shares", "SUBSCRIBE" to "Subscribers", "SUPER_FAN" to "New Super Fans", "CHAT" to "Chat", "CONTROL" to "LIVE status")[it] } ?: "Everything" }, m) { type = it } }
+    val kind: @Composable (Modifier) -> Unit = { m -> Choice("Show", type, listOf<String?>(null, MODERATORS) + all, { t -> t?.let { mapOf(MODERATORS to "Moderators", "GIFT" to "Gifts", "FOLLOW" to "Follows", "SHARE" to "Shares", "SUBSCRIBE" to "Subscribers", "SUPER_FAN" to "New Super Fans", "CHAT" to "Chat", "CONTROL" to "LIVE status")[it] } ?: "Everything" }, m) { type = it } }
     val hold: @Composable () -> Unit = { Btn(if (paused) "Continue" else "Pause", { paused = !paused }, Modifier.heightIn(min = 50.dp), icon = if (paused) Icons.PlayArrow else Icons.Pause) }
     BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth >= 560.dp
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.padding(start = side, end = side, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) { val g = Arrangement.spacedBy(9.dp)
                 if (wide) Row(horizontalArrangement = g, verticalAlignment = Alignment.CenterVertically) { kind(Modifier.width(190.dp)); SearchField(q, "Search", Modifier.weight(1f)) { q = it }; hold() } else { Row(horizontalArrangement = g) { kind(Modifier.weight(1f)); hold() }; SearchField(q, "Search", Modifier.fillMaxWidth()) { q = it } }
-                Muted("Newest first. Gift streaks appear tap by tap here. The newest 2,000 are listed; all are stored.")
+                Muted("Newest first.")
                 last?.takeIf { it.comment == null && it.roomId == snap.session?.room_id && snap.takenAt > 0 && System.currentTimeMillis() - it.at < 30_000 }?.let { Banner("“${it.said.trim().take(80)}” from ${it.by.nickname ?: it.by.handle ?: "a moderator"}: no comment like this was found, so nothing is shown.", Tone.WARN, icon = Icons.Warning) } }
-            if (shown.isEmpty()) Empty("Nothing to show", if (id == null) "Connect to a LIVE first." else "No event matches.", icon = Icons.ListAlt) else Listing(Modifier.fillMaxSize(), feedState(shown.firstOrNull()?.seq)) { items(shown, key = { it.seq }) { ActivityRow(it, marked = it.event.key == last?.comment?.key, highlight = highlight) } }
+            if (shown.isEmpty()) Empty(if (id == null) "No LIVE right now" else "Nothing to show", if (id == null) "Past LIVEs are in Sessions." else if (type == MODERATORS && q.isBlank()) NO_MODS else "No event matches.", icon = Icons.ListAlt) else Listing(Modifier.fillMaxSize(), feedState(shown.firstOrNull()?.seq)) { items(shown, key = { it.seq }) { ActivityRow(it, marked = it.event.key == last?.comment?.key, highlight = highlight) } }
         } }
 }
 
@@ -229,7 +242,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
 }
 
 @Composable fun AnalyticsScreen() {
-    val app = LocalApp.current; val s by app.snapshot.collectAsState(); if (s.session == null) return if (!s.loaded) Unit else Empty("No data yet", "Connect to a LIVE or open a past one from Sessions.", icon = Icons.ShowChart)
+    val app = LocalApp.current; val s by app.snapshot.collectAsState(); if (s.session == null) return if (!s.loaded) Unit else Empty("No LIVE right now", "Past LIVEs are in Sessions.", icon = Icons.ShowChart)
     val (step, gifts) = remember(s.giftTimes) { perMinute(s.giftTimes) }; val viewers = remember(s.viewers) { thin(s.viewers) }
     BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth >= 760.dp
         Scrolling(gap = 12.dp) {

@@ -75,6 +75,28 @@ class PeerNetworkTest {
         while (pc.diag.recent().drop(before).none { "UNAUTHORIZED_PEER" in it.message }) delay(20)
     }
 
+    @Test fun `a short code pairs without saying anything about the computer`() = net { s, t, d ->
+        val pc = Node(memoryStore("B"), true, t, d, s, ROOM); val phone = Node(memoryStore("A"), false, 0, d, s, ROOM); pc.m.start(); phone.m.start(); delay(100)
+        val o = pc.m.offer("https://relay.example.dev"); assertEquals(8, o.short.length); assertTrue(o.short != pc.m.offer().short, "every code is new"); assertFalse("PC" in o.code()); assertFalse(Crypto.b64("PC".toByteArray()) in o.code())
+        assertFailsWith<PeerError> { phone.m.accept(o.short) }.let { assertTrue("on this Wi-Fi" in it.message!!, "an older code finds nobody: ${it.message}") }
+        val code = pc.m.offer().short; val wrong = code.take(4) + if (code.endsWith("2222")) "3333" else "2222"
+        assertFailsWith<PeerError> { phone.m.accept(wrong) }.let { assertTrue("not right" in it.message!!, it.message) }; assertTrue(phone.m.peers.value.isEmpty()); assertTrue(pc.m.offerActive)
+        assertEquals("PC", phone.m.accept(" ${ShortCode.pretty(code).lowercase()} ")); assertEquals("PC", phone.m.online().name); assertEquals("Phone", pc.m.online().name); assertFalse(pc.m.offerActive)
+        assertFailsWith<PeerError> { Node(memoryStore("C"), false, 0, d, s).m.accept(code) }
+    }
+
+    @Test fun `a short code cannot be guessed`() = net { s, t, d ->
+        val pc = Node(memoryStore("B"), true, t, d, s, ROOM); pc.m.start(); delay(100); val code = pc.m.offer().short
+        repeat(ShortCode.TRIES) { assertTrue(pc.m.offerActive); assertFailsWith<PeerError> { Node(memoryStore("C$it"), false, 0, d, s).m.accept(code.take(4) + listOf("2222", "3333", "4444", "5555", "6666", "7777").filter { w -> w != code.drop(4) }[it]) } }
+        assertFailsWith<PeerError> { Node(memoryStore("A"), false, 0, d, s).m.accept(code) }; assertFalse(pc.m.offerActive, "after five wrong ones even the right code is refused"); assertTrue(pc.m.peers.value.isEmpty())
+        // Values that would make the result known in advance.
+        val x = ShortCode.Exchange(code); val p = ShortCode.P.toByteArray().takeLast(256).toByteArray()
+        for (bad in listOf(ByteArray(256), ByteArray(256).also { it[255] = 1 }, p, p.copyOf().also { it[255] = (it[255] - 1).toByte() }, ByteArray(255) { 5 })) assertFailsWith<UnauthorizedPeer> { x.key(bad, bad, bad, bad) }
+        assertTrue(ShortCode.P.isProbablePrime(40)); assertTrue(ShortCode.P.shiftRight(1).isProbablePrime(40)); val a = ByteArray(1); val y = ShortCode.Exchange(code); val z = ShortCode.Exchange(code.take(7) + if (code.last() == '2') '3' else '2')
+        assertContentEquals(x.key(y.mine, a, a, a), y.key(x.mine, a, a, a)); assertFalse(x.key(z.mine, a, a, a).contentEquals(z.key(x.mine, a, a, a)))
+        assertEquals("K7QM4XRD", ShortCode.read(" k7qm 4xrd")); for (no in listOf("", "K7QM-4XR", "K7QM-4XR0", "O7QM-4XRD", "K7QM-4XRDD", "LRP1;a;b")) assertNull(ShortCode.read(no), no); assertEquals("K7QM-4XRD", ShortCode.pretty("K7QM4XRD"))
+    }
+
     @Test fun `garbage and oversized frames do not hurt the host`() = net { s, t, d ->
         val pc = Node(memoryStore("B").also { it.open() }, true, t, d, s, ROOM); pc.m.start(); delay(100)
         for (junk in listOf("GET / HTTP/1.1\r\n\r\n".toByteArray(), ByteArray(4) { -1 }, ByteArray(200) { it.toByte() })) Socket("127.0.0.1", t).use { it.getOutputStream().write(junk); it.soTimeout = 3_000; assertTrue(runCatching { it.getInputStream().read() }.getOrDefault(-1) == -1) }

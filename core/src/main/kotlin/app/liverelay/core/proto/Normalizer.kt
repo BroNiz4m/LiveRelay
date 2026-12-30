@@ -70,7 +70,7 @@ class Normalizer(private val deviceId: String) {
             }
             "WebcastMemberMessage" -> parse().let { m -> build(raw, m, roomId, EventType.JOIN, user(m.msg(2))) }
             "WebcastChatMessage" -> parse().let { m ->
-                build(raw, m, roomId, EventType.CHAT, user(m.msg(2), m.msg(18))).copy(text = m.str(3))
+                build(raw, m, roomId, EventType.CHAT, user(m.msg(2), m.msg(18))).copy(text = m.str(3), stickers = m.all(13).mapNotNull { x -> val s = runCatching { Pb.parse(x).msg(2) }.getOrNull(); (s?.str(1) ?: s?.id(1))?.let { Sticker(it.take(40), image(s!!.msg(2))) } }.take(MAX_STICKERS).ifEmpty { null })
             }
             else -> null
         }
@@ -109,6 +109,7 @@ class Normalizer(private val deviceId: String) {
     private companion object {
         const val SUPER_FAN_JOINED = "ttlive_superfan_commentnotif_superfanjoined"
         val SUPER_FAN_BADGE = Regex("super[_-]?fan", RegexOption.IGNORE_CASE)
+        private const val MAX_STICKERS = 10
         const val SCENE_MODERATOR = 1; const val SCENE_SUBSCRIBER = 4; const val SCENE_NEW_SUBSCRIBER = 7; const val SCENE_FAN_CLUB = 10
     }
 }

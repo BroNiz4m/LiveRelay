@@ -61,6 +61,10 @@ class LiveStore(
 
     fun session(id: String): Session? = lock.withLock { q.sessionById(id).executeAsOneOrNull() }
     fun sessions(): List<Session> = lock.withLock { q.allSessions().executeAsList() }
+    /** When we last received anything from this LIVE. */
+    fun lastSeen(s: Session): Long = s.live_ended_at ?: lock.withLock { q.lastAlive(s.id).executeAsOneOrNull()?.MAX } ?: s.first_monitored
+    /** TikTok said that it has ended, or nobody has seen it for hours. */
+    fun over(s: Session) = s.status == ENDED || clock() - lastSeen(s) > 6 * HOUR
     fun setStatus(id: String, status: String, endedAt: Long? = null) = write { q.setSessionStatus(status, endedAt, id) }
 
     fun deleteSession(id: String) = write {
@@ -322,6 +326,8 @@ class LiveStore(
         else q.putPlayer(sessionId, old?.game_id ?: c.gameId, name, server, PlayerState.WAITING, (q.lastPlayerPos(sessionId).executeAsOne().MAX ?: 0) + 1, by, at, null, maxOf(commandAt, old?.command_at ?: 0), comment)
     }
 
+    /** Written by a moderator, or by somebody the streamer lets act as one. The streamer's own comments do not count. */
+    fun byModerator(e: CanonicalEvent) = e.user?.let { it.moderator || it.handle?.lowercase() in helpers() } == true
     /** May the writer of this comment use the commands? */
     fun mayCommand(e: CanonicalEvent): Boolean = lock.withLock { q.sessionById(sessionId(e.roomId)).executeAsOneOrNull() }?.let { s -> e.user?.let { mayCommand(it, s) } } == true
     /** What people wrote in this LIVE until [until], newest first. Read in parts, so that new comments never wait for a long look back. */
@@ -349,6 +355,8 @@ class LiveStore(
         val s = q.sessionById(sessionId).executeAsOneOrNull() ?: return emptyList()
         q.earlierWaiting(s.streamer_handle, s.id, s.first_monitored - 24 * HOUR, s.first_monitored).executeAsList()
     }
+    /** The same while no LIVE is running: who still waits from the last one. */
+    fun lastWaiting(): List<Player> = sessions().firstOrNull()?.takeIf { clock() - lastSeen(it) < 24 * HOUR }?.let { s -> players(s.id).filter { it.state == PlayerState.WAITING } }.orEmpty()
     fun bringPlayers(sessionId: String): Int = addPlayers(sessionId, earlierWaiting(sessionId).map { PlayerCommand.Add(it.name, it.game_id, it.server) })
 
     /** After a helper was allowed: what they had written before counts too. Comments already obeyed change nothing. */

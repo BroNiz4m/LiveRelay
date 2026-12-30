@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.liverelay.core.app.AppCore
 import app.liverelay.core.app.Look
+import app.liverelay.core.donations.DonationMedia
 
 /** Colours from docs/UI_UX_SPEC.md §1: the light "Frost" design, and a dark version of it for a dark room. */
 object C {
@@ -47,6 +48,14 @@ interface UiHost {
     suspend fun saveFile(name: String, bytes: ByteArray): String?
     /** Lets the user choose a sound file. Returns its name and a file the app can read, or null when cancelled. */
     suspend fun pickSound(): Pair<String, java.io.File>?
+    /** Opens an address in the browser of this device. Only https. */
+    fun openLink(url: String) {}
+    /** Lets the user choose a picture or an animated GIF. */
+    suspend fun pickPicture(): Pair<String, java.io.File>? = null
+    /** Draws a picture that may move. [name] stands for what [load] reads, which happens once and not on the thread that draws. */
+    @Composable fun Moving(name: String, load: () -> ByteArray?, modifier: Modifier)
+    /** Plays a video and says when it is over, with a reason when it could not be played. */
+    @Composable fun Video(media: DonationMedia, volume: Int, ended: (String?) -> Unit, modifier: Modifier) { LaunchedEffect(media) { ended("not possible on this device") } }
     val popups: PopupHost
     /** Reads a QR code with the camera; null on platforms without one or when cancelled. */
     suspend fun scanCode(): String?

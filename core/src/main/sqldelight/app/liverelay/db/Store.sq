@@ -175,7 +175,8 @@ CREATE TABLE donation (
   message TEXT NOT NULL,
   cents INTEGER NOT NULL,
   currency TEXT NOT NULL,
-  test INTEGER NOT NULL
+  test INTEGER NOT NULL,
+  media TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX donation_time ON donation(at);
 

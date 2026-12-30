@@ -69,7 +69,7 @@ data class AlertConfig(
 data class GiftLine(val id: String, val name: String, val icon: String?, val count: Long, val coins: Int?) { val value: Long? get() = coins?.let { it * count } }
 
 /** One pop-up: one person. [others] is how many more people it stands for when a rush is too big to show everyone. */
-data class AlertCard(val id: String, val kind: AlertKind, val name: String, val avatar: String?, val gifts: List<GiftLine> = emptyList(), val others: Int = 0, val simulated: Boolean = false, val amount: String? = null, val message: String = "")
+data class AlertCard(val id: String, val kind: AlertKind, val name: String, val avatar: String?, val gifts: List<GiftLine> = emptyList(), val others: Int = 0, val simulated: Boolean = false)
 
 /** One sound to play now. */
 data class SoundJob(val kind: AlertKind, val sound: String, val volume: Int, val vibrate: Boolean, val eventKey: String?, internal val at: Long = 0, internal val order: Long = 0)
@@ -88,11 +88,11 @@ class AlertEngine(
     private val onOutcome: (AlertKind, String?, AlertOutcome, String) -> Unit = { _, _, _, _ -> },
 ) {
     private class Streak(var count: Long = 0, var told: Long = 0, var ended: Boolean = false, var logged: Boolean = false, val played: MutableSet<String> = HashSet())
-    private class Entry(val id: String, var kind: AlertKind, var name: String, var avatar: String?, var eventKey: String?, var popup: Boolean, val arrived: Long, val order: Long, val hold: Long? = null, val amount: String? = null, val message: String = "", val test: Boolean = false) {
+    private class Entry(val id: String, var kind: AlertKind, var name: String, var avatar: String?, var eventKey: String?, var popup: Boolean, val arrived: Long, val order: Long) {
         val gifts = LinkedHashMap<String, GiftLine>(); val played = HashSet<String>(); val pending = ArrayList<SoundJob>()
         var shownAt = 0L; var lastAt = arrived; var seen = false; var others = 0; var logged = false
         val up get() = shownAt > 0; val value get() = gifts.values.sumOf { it.value ?: 0L }
-        fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others, test, amount, message)
+        fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others)
     }
     private val entries = LinkedHashMap<String, Entry>()
     private val queue = ArrayList<SoundJob>()
@@ -132,14 +132,6 @@ class AlertEngine(
         arrange(clock()); publish()
     }
 
-    /** Somebody gave money. The name and the message are read by viewers, so they come here cleaned. [again]: the same one once more, on request. */
-    @Synchronized fun donation(id: String, name: String, amount: String, message: String, test: Boolean) {
-        val r = config.donation; if (!config.enabled || !r.enabled) return onOutcome(AlertKind.DONATION, id, AlertOutcome.SUPPRESSED_DISABLED, "")
-        val c = Entry("d:$id:${order++}", AlertKind.DONATION, name, null, id, r.popup, clock(), order++, config.donations.seconds.coerceIn(3, 30) * 1000L, amount, message, test).also { entries[it.id] = it }
-        if (r.sound.isNotEmpty() || r.vibrate) c.pending += SoundJob(AlertKind.DONATION, r.sound, r.volume, r.vibrate, id, clock(), order++)
-        arrange(clock()); publish()
-    }
-
     /** Call about ten times a second while [active]. */
     @Synchronized fun tick() { arrange(clock()); publish() }
 
@@ -147,7 +139,7 @@ class AlertEngine(
     @Synchronized fun nextSound(): SoundJob? {
         val now = clock()
         while (true) {
-            val j = queue.minWithOrNull(compareBy<SoundJob> { if (it.kind == AlertKind.BIG_GIFT || it.kind == AlertKind.DONATION) 0 else 1 }.thenBy { it.order }) ?: return null.also { publish() }
+            val j = queue.minWithOrNull(compareBy<SoundJob> { if (it.kind == AlertKind.BIG_GIFT) 0 else 1 }.thenBy { it.order }) ?: return null.also { publish() }
             queue.remove(j)
             if (now - j.at <= MAX_SOUND_WAIT) { publish(); return j }
             onOutcome(j.kind, j.eventKey, AlertOutcome.SKIPPED_LATE, "too many at once")
@@ -213,10 +205,13 @@ class AlertEngine(
     private fun arrange(now: Long) {
         val hold = config.popup.seconds.coerceIn(1, 30) * 1000L
         // Gone some seconds after the last gift. Someone who already had a turn and has stopped does not come back.
-        entries.values.removeAll { (it.up || it.seen) && now >= maxOf(it.shownAt, it.lastAt) + (it.hold ?: hold) }
+        entries.values.removeAll { (it.up || it.seen) && now >= maxOf(it.shownAt, it.lastAt) + hold }
         entries.values.filter { !it.up && (!it.popup || !config.popup.enabled) }.forEach { show(it, now) }
         if (!config.popup.enabled) return
-        val places = slots().coerceAtLeast(1)
+        val places = slots().coerceAtLeast(0)
+        // A donation or a turned phone needs the room: the last ones give way, wait, and get the rest of their turn afterwards.
+        entries.values.filter { it.up && it.popup }.sortedWith(compareBy<Entry> { it.shownAt }.thenBy { it.order }).drop(places).forEach { it.seen = now - it.shownAt >= hold; it.shownAt = 0 }
+        if (places == 0) return
         while (true) {
             val up = entries.values.filter { it.up && it.popup }; val waiting = entries.values.filter { !it.up }
             if (waiting.isEmpty()) return
@@ -234,9 +229,9 @@ class AlertEngine(
                     yielding.shownAt = 0; yielding.seen = true; next
                 }
             }
-            // Someone waited too long: the rest of this kind share one pop-up. Big gifts and donations never do.
+            // Someone waited too long: the rest of this kind share one pop-up. Big gifts never do.
             val rest = new.filter { it !== pick && it.kind == pick.kind && it.others == 0 }
-            if (pick.kind != AlertKind.BIG_GIFT && pick.kind != AlertKind.DONATION && (rest + pick).any { now - it.arrived > MAX_CARD_WAIT }) { pick.others += rest.size; rest.forEach { entries.remove(it.id); onOutcome(it.kind, it.eventKey, AlertOutcome.MERGED, "shown with ${pick.name}") } }
+            if (pick.kind != AlertKind.BIG_GIFT && (rest + pick).any { now - it.arrived > MAX_CARD_WAIT }) { pick.others += rest.size; rest.forEach { entries.remove(it.id); onOutcome(it.kind, it.eventKey, AlertOutcome.MERGED, "shown with ${pick.name}") } }
             show(pick, now)
         }
     }

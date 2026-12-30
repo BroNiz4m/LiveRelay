@@ -75,8 +75,8 @@ class SecureLink private constructor(private val link: PeerLink, val pairId: Str
         }
 
         /** [secretFor] returns null for unknown or revoked pairings; nothing is answered in that case. */
-        suspend fun asHost(link: PeerLink, secretFor: (String) -> ByteArray?): SecureLink {
-            val hello = link.receive() ?: throw UnauthorizedPeer("closed before the handshake")
+        suspend fun asHost(link: PeerLink, first: ByteArray? = null, secretFor: (String) -> ByteArray?): SecureLink {
+            val hello = first ?: link.receive() ?: throw UnauthorizedPeer("closed before the handshake")
             if (hello.size != 1 + ID + 16 || hello[0] != VERSION) throw UnauthorizedPeer("not a LiveRelay handshake")
             val pairId = Crypto.b64(hello.copyOfRange(1, 1 + ID)); val theirs = hello.copyOfRange(1 + ID, hello.size)
             val secret = secretFor(pairId) ?: throw UnauthorizedPeer("unknown or revoked pairing")

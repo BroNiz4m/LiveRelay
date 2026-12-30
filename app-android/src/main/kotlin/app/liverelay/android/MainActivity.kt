@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -50,6 +51,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.liverelay.core.app.AppCore
 import app.liverelay.core.app.Notice
+import app.liverelay.core.donations.DonationMedia
 import app.liverelay.ui.*
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -77,6 +79,10 @@ class MainActivity : ComponentActivity() {
         override suspend fun saveFile(name: String, bytes: ByteArray): String? = ask<Uri> { save.launch(name) }?.let { u -> withContext(Dispatchers.IO) { contentResolver.openOutputStream(u, "wt")!!.use { it.write(bytes) }; nameOf(u) } }
         override suspend fun pickSound(): Pair<String, File>? = ask<Uri> { open.launch(arrayOf("audio/*", "video/*", "application/ogg")) }?.let { u -> withContext(Dispatchers.IO) {
             val f = File(cacheDir, "sound"); contentResolver.openInputStream(u)!!.use { i -> f.outputStream().use { o -> val b = ByteArray(65536); var n = 0L; while (true) { val r = i.read(b); if (r < 0) break; n += r; require(n <= 20L * 1024 * 1024) { "The file is larger than 20 MB" }; o.write(b, 0, r) } } }; nameOf(u) to f } }
+        override fun openLink(url: String) { if (url.startsWith("https://")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }.onFailure { app.core?.notice?.value = Notice("No browser was found on this phone", true) } }
+        override suspend fun pickPicture(): Pair<String, File>? = ask<Uri> { open.launch(arrayOf("image/*")) }?.let { u -> withContext(Dispatchers.IO) { val f = File(cacheDir, "picture"); f.writeBytes(read(u, 10 * 1024 * 1024)); nameOf(u) to f } }
+        @Composable override fun Moving(name: String, load: () -> ByteArray?, modifier: Modifier) = MovingImage(name, load, modifier)
+        @Composable override fun Video(media: DonationMedia, volume: Int, ended: (String?) -> Unit, modifier: Modifier) = DonationVideo(media, volume, ended, modifier)
         override suspend fun scanCode(): String? = ask { scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the code shown on the computer")) }
         override fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LiveRelay", text))
         override fun decodeImage(bytes: ByteArray) = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
@@ -103,31 +109,31 @@ class MainActivity : ComponentActivity() {
 
 enum class Page(val title: String, val icon: ImageVector) {
     Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Testing("Testing", Icons.Science), Settings("Settings", Icons.Settings),
-    Sociabuzz("Sociabuzz", Icons.Heart), Sessions("Sessions", Icons.History), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Alerts("Sounds and pop-ups", Icons.VolumeUp), Background("Background recording", Icons.Shield), Recovery("Pairing and recovery", Icons.Sync), Updates("Updates", Icons.SystemUpdate), Diagnostics("Diagnostics", Icons.MonitorHeart), Data("Connection and data", Icons.Data)
+    Sociabuzz("Sociabuzz", Icons.Heart), Sessions("Sessions", Icons.History), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Alerts("Sounds and pop-ups", Icons.VolumeUp), Background("Background recording", Icons.Shield), Recovery("Pairing", Icons.Sync), Updates("Updates", Icons.SystemUpdate), Diagnostics("Diagnostics", Icons.MonitorHeart), Data("Connection and data", Icons.Data)
 }
-private val roots = listOf(Page.Dashboard, Page.Players, Page.Gifters, Page.Settings)
+private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Gifters, Page.Settings)
 
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun PhoneUi(first: Page = Page.Dashboard) {
-    var stack by rememberSaveable { mutableStateOf(listOf(first.name)) }; val page = Page.valueOf(stack.last()); var top by rememberSaveable { mutableStateOf(false) }; var person by rememberSaveable { mutableStateOf<String?>(null) }; var menu by remember { mutableStateOf(false) }
+    var stack by rememberSaveable { mutableStateOf(listOf(first.name)) }; val page = Page.valueOf(stack.last()); var top by rememberSaveable { mutableStateOf(false) }; var person by rememberSaveable { mutableStateOf<String?>(null) }; var menu by remember { mutableStateOf(false) }; var mods by rememberSaveable { mutableStateOf(false) }
     val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val activity = LocalActivity.current as? MainActivity; val players by app.players.collectAsState(); val waiting = players.waiting.size
     fun back() { if (person != null) person = null else stack = stack.dropLast(1) }
     fun go(p: Page) { person = null; stack = if (p in roots) (if (p == Page.Dashboard) listOf(p.name) else listOf(Page.Dashboard.name, p.name)) else stack + p.name }
     BackHandler(stack.size > 1 || person != null) { back() }
     LaunchedEffect(state.phase.active) { if (state.phase.active) activity?.allowNotifications() }
-    val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES && page != Page.Updates) { go(Page.Settings); go(Page.Updates) }; if (goal != null) app.goTo.value = null }; val new by app.newVersion.collectAsState()
+    val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES && page != Page.Updates) { go(Page.Settings); go(Page.Updates) }; if (goal == AppCore.PAIRING && page != Page.Recovery) { go(Page.Settings); go(Page.Recovery) }; if (goal != null) app.goTo.value = null }; val new by app.newVersion.collectAsState(); val gift by app.unseenDonation.collectAsState()
     LifecycleResumeEffect(page) { app.popupsInTheWay.value = page == Page.Players; app.inFront.value = page != Page.Alerts; onPauseOrDispose { app.popupsInTheWay.value = false; app.inFront.value = false } }
     BoxWithConstraints(Modifier.fillMaxSize()) { val rail = maxWidth >= 600.dp; val low = maxHeight < 480.dp; val child = page !in roots || person != null
         Scaffold(containerColor = C.bg, topBar = {
             TopAppBar({ Row(verticalAlignment = Alignment.CenterVertically) { if (page == Page.Dashboard) Image(rememberVectorPainter(Icons.Mark), null, Modifier.padding(end = 9.dp).size(36.dp)); Text(if (page == Page.Dashboard) "LiveRelay" else if (person != null) "Gifter" else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = C.bg, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
                 navigationIcon = { if (child) IconButton(::back) { Icon(Icons.ArrowBack, "Back") } },
-                actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Sociabuzz, Page.Sessions, Page.Activity, Page.Analytics, Page.Recovery, Page.Testing, Page.Diagnostics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
-        }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
+                actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Sessions, Page.Activity, Page.Analytics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; mods = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
+        }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
             Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
-                if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
-                Column(Modifier.weight(1f)) { ModeBanner(); NoticeBar(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
-                    Page.Dashboard -> DashboardScreen({ top = false; go(Page.Gifters) }, { top = true; go(Page.Gifters) }, { go(Page.Activity) }) { g -> go(Page.Gifters); person = g.user_id }
-                    Page.Gifters -> GiftersScreen(top, { top = it }, person) { person = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(); Page.Analytics -> AnalyticsScreen()
+                if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
+                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
+                    Page.Dashboard -> DashboardScreen({ top = false; go(Page.Gifters) }, { top = true; go(Page.Gifters) }, { mods = false; go(Page.Activity) }, { mods = true; go(Page.Activity) }, { go(Page.Sessions) }) { g -> go(Page.Gifters); person = g.user_id }
+                    Page.Gifters -> GiftersScreen(top, { top = it }, person) { person = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(mods); Page.Analytics -> AnalyticsScreen()
                     Page.Sociabuzz -> SociabuzzScreen(); Page.Alerts -> AlertsScreen(); Page.Background -> BackgroundScreen(); Page.Recovery -> RecoveryScreen(); Page.Updates -> UpdatesScreen(); Page.Diagnostics -> DiagnosticsScreen()
                     Page.Data -> Scrolling(gap = 20.dp) { DataSettings() }
                 } } }
@@ -135,16 +141,16 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Gifters, Page.Sett
         }
     }
 }
-/** Four labels share the width of a small phone, so they grow less than other text; the icon and the page title still tell where you are. */
-@Composable private fun NavLabel(t: String) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(1.2f))) { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)) } }
-/** How many players wait can be seen from every page, and that a new version is out. */
-@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean) = if (p == Page.Settings && new) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = "New version" }, containerColor = C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.bg, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
+/** Five labels share the width of a small phone, so they grow less than other text; the icon and the page title still tell where you are. */
+@Composable private fun NavLabel(t: String) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(if (LocalConfiguration.current.screenWidthDp in 600..9_999) 1.2f else if (LocalConfiguration.current.screenWidthDp < 350) 0.95f else 1.05f))) { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)) } }
+/** How many players wait can be seen from every page, that a donation has not been looked at, and that a new version is out. */
+@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean, gift: Boolean) = if (p == Page.Settings && new || p == Page.Sociabuzz && gift) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = if (p == Page.Settings) "New version" else "New donation" }, containerColor = C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.bg, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
 private fun root(stack: List<String>) = stack.map { Page.valueOf(it) }.last { it in roots }
 
-@Composable private fun SettingsList(go: (Page) -> Unit) = Scrolling(gap = 18.dp) { val new by LocalApp.current.newVersion.collectAsState()
-    Column { listOf(Page.Alerts to "For follows, gifts, subscribers and Super Fans", Page.Sociabuzz to "Donations on your LIVE screen", Page.Background to "Keep recording while you use TikTok", Page.Recovery to "Fill gaps from a computer", Page.Data to "Signing key, stored LIVEs", Page.Testing to "Simulated LIVE, checks on this phone", Page.Updates to "Version ${LocalApp.current.platform.version}", Page.Diagnostics to "Counters, log, report").forEach { (p, about) ->
-        Row(Modifier.fillMaxWidth().clickable { go(p) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(p.icon); Column(Modifier.weight(1f)) { Text(p.title, style = MaterialTheme.typography.titleSmall); if (p == Page.Updates && new != null) Text("Version $new is ready", color = C.link, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) else Muted(about) }; Icon(Icons.ChevronRight, null, Modifier.size(20.dp), tint = C.link) }; Line() } }
-    LookSection(); AboutSection()
+@Composable private fun SettingsList(go: (Page) -> Unit) = Scrolling(gap = 18.dp) { val new by LocalApp.current.newVersion.collectAsState(); AboutSection(Modifier.padding(top = 2.dp, bottom = 4.dp))
+    @Composable fun list(l: List<Pair<Page, String>>) = Column { l.forEach { (p, about) -> Row(Modifier.fillMaxWidth().clickable { go(p) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(p.icon); Column(Modifier.weight(1f)) { Text(p.title, style = MaterialTheme.typography.titleSmall); if (p == Page.Updates && new != null) Text("Version $new is ready", color = C.link, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) else Muted(about) }; Icon(Icons.ChevronRight, null, Modifier.size(20.dp), tint = C.link) }; Line() } }
+    list(listOf(Page.Alerts to "For follows, gifts, subscribers and Super Fans", Page.Background to "Keep recording while you use TikTok", Page.Recovery to "Connect a computer", Page.Data to "Connection key, stored LIVEs", Page.Updates to "Version ${LocalApp.current.platform.version}"))
+    LookSection(); Section("Advanced") { list(listOf(Page.Testing to "Simulated LIVE, checks on this phone", Page.Diagnostics to "Counters, log, report")) }
 }
 
 /** Without this permission the pop-ups stay inside LiveRelay, where a streamer never sees them. Asked once, on the main screens. */
@@ -159,10 +165,10 @@ private fun root(stack: List<String>) = stack.map { Page.valueOf(it) }.last { it
     val battery = remember(n) { c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName) }; val notes = remember(n) { Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED }
     val brand = Build.MANUFACTURER.lowercase(); val tip = when { "xiaomi" in brand || "redmi" in brand || "poco" in brand -> "On this phone also turn on Autostart for LiveRelay and set Battery saver to No restrictions."; "oppo" in brand || "realme" in brand || "oneplus" in brand -> "On this phone also allow Auto-launch and background activity in the battery settings of LiveRelay."; "vivo" in brand || "iqoo" in brand -> "On this phone also allow High background power consumption and Autostart."; "huawei" in brand || "honor" in brand -> "On this phone open App launch, choose Manage manually for LiveRelay and allow all three options."; "samsung" in brand -> "On this phone also add LiveRelay to Never sleeping apps under Battery, Background usage limits."; else -> null }
     Scrolling(gap = 18.dp) {
-        Muted("While a LIVE is recorded, LiveRelay shows a permanent notification. Do not swipe LiveRelay away from the recent apps, and keep the phone charging during long LIVEs.")
+        Muted("Do not swipe LiveRelay away while a LIVE is recorded, and keep the phone charging.")
         Section("Battery") { if (battery) Banner("Android does not limit LiveRelay", Tone.INFO, icon = Icons.CheckCircle) else { Banner("Android may stop LiveRelay to save battery", Tone.WARN, icon = Icons.Warning); Btn("Allow background use", { runCatching { c.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${c.packageName}"))) }.onFailure { runCatching { c.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } } }, Modifier.padding(top = 10.dp), primary = true) } }
         Section("Notification") { if (notes) Banner("Allowed", Tone.INFO, icon = Icons.CheckCircle) else { Banner("Not allowed. Recording still works, but you cannot see it or stop it from the notification.", Tone.WARN, icon = Icons.Warning); Btn("Allow", { scope.launch { (c as? MainActivity)?.allowNotifications(); n++ } }, Modifier.padding(top = 10.dp)) } }
         Section("This phone") { if (tip != null) Muted(tip, Modifier.padding(bottom = 10.dp)); Btn("Open the app's system settings", { c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}"))) }) }
-        Muted("Phone makers change these rules often. LiveRelay cannot promise that recording is never interrupted; gaps are always shown.")
+        Muted("Recording can still be interrupted; gaps are always shown.")
     }
 }

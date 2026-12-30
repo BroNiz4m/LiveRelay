@@ -1,5 +1,7 @@
 package app.liverelay.desktop
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.liverelay.connector.SociabuzzFeed
@@ -44,6 +46,12 @@ class DesktopPlatform(override val dataDir: File, private val exit: () -> Unit) 
     override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, deviceId, version)
 
     override suspend fun play(job: SoundJob) { if (job.sound.isNotEmpty()) sound(withContext(Dispatchers.IO) { AudioSystem.getAudioInputStream(File(job.sound.removePrefix("file:"))) }, job.volume) }
+
+    /** Windows has to have the whole file before it can read it. */
+    override suspend fun stream(url: String, volume: Int) { val f = File.createTempFile("liverelay-voice", "." + url.substringBefore('?').substringAfterLast('.', "mp3").filter(Char::isLetterOrDigit).take(4).ifEmpty { "mp3" })
+        try { withContext(Dispatchers.IO) { fetch(url, f, 15L * 1024 * 1024) }; sound(AudioSystem.getAudioInputStream(decode(f).wav().inputStream()), volume) } finally { f.delete() } }
+    private suspend fun fetch(url: String, to: File, most: Long) { require(url.startsWith("https://")) { "not a safe address" }; val c = java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection; c.connectTimeout = 8_000; c.readTimeout = 8_000
+        try { check(c.responseCode == 200) { "the server answers ${c.responseCode}" }; c.inputStream.use { i -> to.outputStream().use { o -> val b = ByteArray(65_536); var all = 0L; while (true) { currentCoroutineContext().ensureActive(); val n = i.read(b); if (n < 0) break; all += n; check(all <= most) { "it is too long" }; o.write(b, 0, n) } } } } finally { c.disconnect() } }
 
     private suspend fun sound(input: AudioInputStream, volume: Int) = withContext(Dispatchers.IO) {
         input.use { i -> AudioSystem.getSourceDataLine(i.format).use { line ->
@@ -114,6 +122,9 @@ class DesktopHost(private val window: () -> Frame?, private val dataDir: File) :
     override suspend fun openFile(title: String) = dialog(title, FileDialog.LOAD)?.let { f -> withContext(Dispatchers.IO) { require(f.length() <= 100L * 1024 * 1024) { "The file is too large" }; f.name to f.readBytes() } }
     override suspend fun saveFile(name: String, bytes: ByteArray) = dialog("Save", FileDialog.SAVE, name)?.let { f -> withContext(Dispatchers.IO) { f.writeBytes(bytes); f.path } }
     override suspend fun pickSound() = dialog("Choose a sound: MP3, WAV, M4A or a video", FileDialog.LOAD)?.let { it.name to it }
+    override fun openLink(url: String) { if (url.startsWith("https://")) runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(url)) } }
+    override suspend fun pickPicture() = dialog("Choose a picture or a GIF", FileDialog.LOAD)?.let { it.name to it }
+    @Composable override fun Moving(name: String, load: () -> ByteArray?, modifier: Modifier) = MovingImage(name, load, modifier)
     override val popups = DesktopPopups
     override suspend fun scanCode(): String? = null
     override fun copy(text: String) = Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
