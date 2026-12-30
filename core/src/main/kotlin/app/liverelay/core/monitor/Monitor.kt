@@ -48,12 +48,15 @@ class Monitor(
 
     @Synchronized fun start(username: String, waitForLive: Boolean = false) {
         val name = cleanUsername(username) ?: run { _state.value = MonitorState(Phase.FAILED, username, detail = "That is not a valid TikTok username"); return }
-        val previous = job
+        val previous = job; wait = waitForLive
         store.addRecentUser(name)
         store.putSetting(INTENT, name)
         _state.value = MonitorState(Phase.CHECKING, name)
-        job = scope.launch { previous?.cancelAndJoin(); run(name, waitForLive) }
+        job = scope.launch { previous?.cancelAndJoin(); run(name) }
     }
+    @Volatile private var wait = false
+    /** Changes the choice made at [start]. Counts at once, also for a check that is already running. */
+    fun waitForLive(on: Boolean) { wait = on }
 
     /** Stops because the user asked. An update or a crash does not call this, so monitoring resumes afterwards. */
     suspend fun stop() {
@@ -71,7 +74,7 @@ class Monitor(
     fun networkBack() { wake.trySend(Unit) }
 
     /** Continues after a restart, crash or update if monitoring was running before. */
-    fun resumeIfWanted(): Boolean {
+    fun resumeIfWanted(waitForLive: Boolean = false): Boolean {
         val interrupted = store.closeInterruptedSpans()
         interrupted.forEach { id ->
             store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.let { store.setStatus(id, LiveStore.INTERRUPTED) }
@@ -79,11 +82,11 @@ class Monitor(
         }
         val name = store.setting(INTENT) ?: return false
         diag.info("monitor", "Resuming @$name after restart")
-        start(name)
+        start(name, waitForLive)
         return true
     }
 
-    private suspend fun run(username: String, waitForLive: Boolean) {
+    private suspend fun run(username: String) {
         var room: Room? = null
         var attempt = 0
         while (currentCoroutineContext().isActive) {
@@ -100,8 +103,8 @@ class Monitor(
                     Lookup.NoSuchUser -> { set(Phase.NO_USER, username); store.putSetting(INTENT, null); return }
                     Lookup.NotLive -> {
                         _state.value.sessionId?.let { store.setStatus(it, LiveStore.ENDED) }
-                        if (room != null) { finish(username); if (!waitForLive) return; room = null; attempt = 0 }
-                        if (!waitForLive) { set(Phase.NOT_LIVE, username); store.putSetting(INTENT, null); return }
+                        if (room != null) { finish(username); if (!wait) return; room = null; attempt = 0 }
+                        if (!wait) { store.putSetting(INTENT, null); set(Phase.NOT_LIVE, username); if (!wait) return; store.putSetting(INTENT, username) }
                         _state.value = MonitorState(Phase.WAITING, username, retryAt = clock() + config.waitPollMs)
                         delay(config.waitPollMs); continue
                     }
@@ -114,14 +117,14 @@ class Monitor(
                 _state.update { it.copy(phase = if (attempt == 0) Phase.CONNECTING else Phase.RECONNECTING, sessionId = sessionId, roomId = room.roomId, retryAt = null, paused = false) }
                 val began = clock()
                 val ended = streamOnce(room, sessionId)
-                if (ended == ControlAction.ENDED) { finish(username); if (!waitForLive) return; room = null; attempt = 0; continue }
+                if (ended == ControlAction.ENDED) { finish(username); if (!wait) return; room = null; attempt = 0; continue }
                 if (clock() - began > config.stableMs) attempt = 0
                 attempt++
                 pause(attempt, if (ended == ControlAction.SUSPENDED) "LIVE suspended by TikTok; checking again" else "Connection closed")
             } catch (e: ConnectorException) {
                 attempt++
                 diag.warn("monitor", "${e.kind.text}: ${e.message}")
-                if (_state.value.sessionId == null && !waitForLive && e.kind == ConnectorException.Kind.PROTOCOL && attempt >= 3) {
+                if (_state.value.sessionId == null && !wait && e.kind == ConnectorException.Kind.PROTOCOL && attempt >= 3) {
                     set(Phase.FAILED, username, "${e.kind.text}: ${e.message}"); return
                 }
                 pause(attempt, e.kind.text, e.retryAfterMs ?: if (e.kind == ConnectorException.Kind.RATE_LIMITED) 300_000 else null)
@@ -136,7 +139,7 @@ class Monitor(
     private fun set(phase: Phase, username: String, detail: String? = null) { _state.update { MonitorState(phase, username, it.sessionId, it.roomId, detail) } }
 
     private fun finish(username: String) {
-        store.setting(INTENT)?.let { store.putSetting(INTENT, null) }
+        if (!wait) store.setting(INTENT)?.let { store.putSetting(INTENT, null) }   // waiting for the next LIVE goes on after a restart
         diag.info("monitor", "LIVE of @$username ended")
         set(Phase.ENDED, username)
     }

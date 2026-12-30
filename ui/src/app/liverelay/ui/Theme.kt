@@ -62,8 +62,11 @@ interface PopupHost {
     val allowed: Boolean
     /** Opens the system setting for it. */
     fun askPermission()
-    /** Shown when the permission is missing: where to look if the system refuses. */
-    val permissionHint: String? get() = null
+    /** The system shows a list of apps instead of the switch itself. */
+    val opensList: Boolean get() = false
+    /** The system may refuse the switch ("App was denied access") until restricted settings are allowed in the app info. */
+    val mayRefuse: Boolean get() = false
+    fun openAppInfo() {}
     /** A screen that can be turned keeps a place for each way of holding it. */
     val turns: Boolean
     /** The least see-through a pop-up may be, in percent. */

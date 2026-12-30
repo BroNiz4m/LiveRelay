@@ -37,20 +37,23 @@ import kotlinx.coroutines.*
     var name by rememberSaveable { mutableStateOf("") }; var recent by remember { mutableStateOf(emptyList<String>()) }; var open by remember { mutableStateOf(false) }; var ask by remember { mutableStateOf(false) }
     LaunchedEffect(mode, state.phase.active) { recent = withContext(Dispatchers.IO) { app.lane.value.store.recentUsers() }; if (name.isEmpty() && mode != Mode.SIMULATION) name = state.username ?: recent.firstOrNull() ?: "" }
     if (ask) Ask("Stop recording?", "Events that happen while LiveRelay is not connected cannot be collected later, unless a paired app records them.", "Stop recording", true, { ask = false }) { app.disconnect() }
-    if (state.phase.active) return Row(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(Brush.horizontalGradient(listOf(C.heroFrom, C.surface))).padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    // The short first check keeps this line as it is. Otherwise Cancel appears where the switch or Connect was, under a finger that is about to press again.
+    val checking = state.phase == Phase.CHECKING && state.sessionId == null; var slow by remember { mutableStateOf(false) }; LaunchedEffect(checking) { slow = false; if (checking) { delay(4_000); slow = true } }
+    if (state.phase.active && (!checking || slow)) return Row(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(Brush.horizontalGradient(listOf(C.heroFrom, C.surface))).padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Text("@${state.username}", style = MaterialTheme.typography.titleMedium.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.93f), maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis); StateBadge(state); state.detail?.let { Muted(it) } }
+        val shown = remember { System.nanoTime() }
         val recording = state.sessionId != null && state.phase in setOf(Phase.CONNECTED, Phase.CONNECTING, Phase.RECONNECTING)
-        Btn(if (recording) "Stop" else "Cancel", { if (recording && mode == Mode.PRODUCTION) ask = true else app.disconnect() }, danger = true, icon = Icons.Stop)
+        Btn(if (recording) "Stop" else "Cancel", { if (recording && mode == Mode.PRODUCTION) ask = true else if (System.nanoTime() - shown > 800_000_000) app.disconnect() }, danger = true, icon = Icons.Stop)
     }
     if (mode == Mode.SIMULATION) return Panel(modifier) { Text("No simulation is running. Start one on the Testing screen.", color = C.muted, style = MaterialTheme.typography.bodyMedium) }
     val valid = Monitor.cleanUsername(name) != null; fun go() { if (valid) { open = false; app.connect(name) } }
-    val wait: @Composable () -> Unit = { Toggle("Wait until the LIVE starts", "Checks every 45 seconds and connects by itself", settings.waitForLive) { v -> app.saveSettings { it.copy(waitForLive = v) } } }
+    val wait: @Composable () -> Unit = { Toggle("Wait until the LIVE starts", "Checks every 45 seconds after Connect", settings.waitForLive) { app.waitForLive(it, name) } }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(name, { name = it }, Modifier.weight(1f), label = "TikTok username", prefix = if (!name.startsWith("@") && "/" !in name) "@" else "", wrong = name.isNotBlank() && !valid,
                 trailing = if (recent.isEmpty()) null else {{ IconButton({ open = !open }) { Icon(Icons.History, "Recent usernames", Modifier.size(20.dp), tint = if (open) C.link else C.muted) } }},
                 keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go), actions = KeyboardActions(onGo = { go() }))
-            Btn("Connect", ::go, Modifier.heightIn(min = 54.dp), primary = true, enabled = valid)
+            Btn(if (checking) "Checking…" else "Connect", ::go, Modifier.heightIn(min = 54.dp), primary = true, enabled = valid && !checking)
             if (wide) Box(Modifier.padding(start = 20.dp).width(330.dp)) { wait() }
         }
         if (open && recent.isNotEmpty()) Panel(padding = PaddingValues(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) { recent.forEachIndexed { i, r -> if (i > 0) Line(Modifier.padding(end = 12.dp))

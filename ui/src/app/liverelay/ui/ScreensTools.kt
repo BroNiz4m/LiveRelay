@@ -250,7 +250,8 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
     Section("Pop-ups") { Panel(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (p.enabled) 16.dp else 8.dp)) {
         Toggle("Show pop-ups", if (host.isPhone) "The name and the gift, above the TikTok app." else "The name and the gift, above your other windows.", p.enabled) { v -> set { it.copy(enabled = v) } }
         if (p.enabled) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Line()
-            if (!allowed) Column(Modifier.fillMaxWidth().background(C.warnBg, MaterialTheme.shapes.medium).padding(14.dp), verticalArrangement = chips) { Badge(Icons.Warning, "Not allowed above TikTok yet", C.warn); Muted("Until you allow it, pop-ups appear only inside LiveRelay."); host.popups.permissionHint?.let { Muted(it) }; Btn("Allow", { host.popups.askPermission() }, primary = true) }
+            var guide by remember { mutableStateOf(false) }; if (guide && !allowed) PopupGuide { guide = false }
+            if (!allowed) Column(Modifier.fillMaxWidth().background(C.warnBg, MaterialTheme.shapes.medium).padding(14.dp), verticalArrangement = chips) { Badge(Icons.Warning, "Not allowed above TikTok yet", C.warn); Muted("Until you allow it, pop-ups appear only inside LiveRelay."); Btn("Show me how", { guide = true }, primary = true) }
             FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewRush() }, icon = Icons.PlayArrow); if (allowed) Btn(if (placing) "Stop moving" else "Move it", { app.placing.value = !placing }, icon = Icons.OpenWith) }
             if (placing) Banner(if (host.isPhone) "Open TikTok now if you like, drag the pop-up to its place and tap Done. Turn the phone to set the other way of holding it." else "Drag the pop-up to its place and click Done.", Tone.INFO)
             if (host.popups.turns) { Row(horizontalArrangement = chips) { place("Upright", false, Modifier.weight(1f)); place("Sideways", true, Modifier.weight(1f)) }; size(Modifier.fillMaxWidth()) } else Row(horizontalArrangement = chips) { place("Place", false, Modifier.weight(1f)); size(Modifier.weight(1f)) }
@@ -274,3 +275,26 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
         Btn("Delete all recorded LIVEs", { wipe = true }, Modifier.padding(top = 10.dp), danger = true, enabled = !st.phase.active, icon = Icons.Delete) }
 }
 @Composable fun AboutSection() { val app = LocalApp.current; Panel { Text("About", style = MaterialTheme.typography.titleMedium); KeyValue("Version", app.platform.version, line = false); Muted("LiveRelay is not affiliated with TikTok. It reads the public LIVE stream without logging in, and TikTok can change or block this at any time. Coin values are gift prices, not the streamer's income.") } }
+
+/** How to let pop-ups appear above TikTok, with both system pages one press away. It stays open behind them, and the caller closes it once the permission is there. */
+@Composable fun PopupGuide(close: () -> Unit) { val popups = LocalHost.current.popups
+    Sheet("Show pop-ups above TikTok", close, { Btn("Open the setting", { popups.askPermission() }, primary = true) }, { TextBtn("Close", close) }) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Step(1, if (popups.opensList) "Tap Open the setting. In the list, choose LiveRelay." else "Tap Open the setting.")
+            Step(2, "Turn the switch on, then come back here.")
+            if (popups.mayRefuse) Column(Modifier.fillMaxWidth().background(C.warnBg, MaterialTheme.shapes.medium).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("“App was denied access”, or the switch is grey?", color = C.warn, style = MaterialTheme.typography.titleSmall)
+                Text("Android does this to apps that were not installed from a store. Nothing is broken.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
+                Step(1, "Tap Open app info.")
+                Step(2, "Tap ⋮ at the top right, then Allow restricted settings. Confirm with your PIN or fingerprint.")
+                Step(3, "Come back and tap Open the setting again.")
+                Btn("Open app info", { popups.openAppInfo() }, color = C.raised)
+                Muted("Nothing under ⋮? Try to turn the switch on once first. The choice appears after Android has refused it.")
+            }
+        }
+    }
+}
+@Composable private fun Step(n: Int, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Box(Modifier.size(24.dp).background(C.selected, CircleShape), contentAlignment = Alignment.Center) { Text("$n", color = C.link, style = MaterialTheme.typography.labelMedium) }
+    Text(text, Modifier.weight(1f).padding(top = 2.dp), color = C.text, style = MaterialTheme.typography.bodyMedium)
+}

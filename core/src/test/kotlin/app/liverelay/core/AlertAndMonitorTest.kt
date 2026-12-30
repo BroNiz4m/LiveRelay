@@ -194,6 +194,12 @@ class MonitorTest {
         run(Fake(mutableListOf())) { m, _, _ -> m.start("bad name!"); assertEquals(Phase.FAILED, m.state.value.phase) }
     }
     @Test fun `waits for a live to start`() { run(Fake(mutableListOf(), mutableListOf(Lookup.NotLive, Lookup.NotLive))) { m, _, _ -> m.start("streamer", waitForLive = true); m.until { it.phase == Phase.WAITING }; m.until { it.phase == Phase.CONNECTED } } }
+    @Test fun `the switch counts for a check that is already running`() { run(Fake(mutableListOf(), mutableListOf(Lookup.NotLive, Lookup.NotLive))) { m, _, _ -> m.start("streamer"); m.waitForLive(true); m.until { it.phase == Phase.CONNECTED } } }
+    @Test fun `waiting goes on after a restart`() {
+        val store = memoryStore(clock = System::currentTimeMillis)
+        run(Fake(mutableListOf(), generateSequence<Lookup> { Lookup.NotLive }.take(500).toMutableList()), store) { m, _, _ -> m.start("streamer", waitForLive = true); m.until { it.phase == Phase.WAITING } }   // scope cancelled = killed
+        run(Fake(mutableListOf(), mutableListOf(Lookup.NotLive, Lookup.NotLive)), store) { m, _, _ -> assertTrue(m.resumeIfWanted(true)); m.until { it.phase == Phase.WAITING }; m.until { it.phase == Phase.CONNECTED }; m.stop(); assertFalse(m.resumeIfWanted(true)) }
+    }
     @Test fun `rate limit waits as long as the service asks`() {
         val fake = Fake(mutableListOf({ _ -> throw ConnectorException(ConnectorException.Kind.RATE_LIMITED, "429", 400) }))
         run(fake) { m, _, _ -> val t = System.currentTimeMillis(); m.start("streamer"); m.until { it.phase == Phase.RECONNECTING && it.retryAt != null }; m.until { it.phase == Phase.CONNECTED }; assertTrue(System.currentTimeMillis() - t >= 400) }

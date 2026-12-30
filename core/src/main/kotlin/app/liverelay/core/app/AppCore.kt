@@ -194,7 +194,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() } }
         bg.launch(Dispatchers.IO) { peers.start() }
-        val resumed = production.monitor.resumeIfWanted()
+        val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
         update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
         if (settings.value.autoCheckUpdates) bg.launch { while (true) { if (updater.state.value.let { it is UpdateState.Idle || it is UpdateState.UpToDate || it is UpdateState.Failed }) updater.check(); delay(6 * 3_600_000L) } }
     }
@@ -223,6 +223,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     // ------------------------------------------------------------------ monitoring
 
     fun connect(username: String) { viewing.value = null; val l = lane.value; if (l.mode != Mode.SIMULATION) l.monitor.start(username, settings.value.waitForLive) }
+    /** The switch beside the username. Turned on after "is not live right now", it starts waiting at once instead of after another press of Connect. */
+    fun waitForLive(on: Boolean, username: String) {
+        saveSettings { it.copy(waitForLive = on) }; val m = lane.value.monitor; m.waitForLive(on)
+        val s = m.state.value; if (on && s.phase == Phase.NOT_LIVE && Monitor.cleanUsername(username) == s.username) connect(username)
+    }
     /** Called by the platform when a network appears. */
     fun networkBack() { production.monitor.networkBack(); peers.networkBack() }
     fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear() } }
@@ -343,7 +348,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         updating = false
         (updater.state.value as? UpdateState.Installing)?.let { updater.set(UpdateState.Failed(reason, it.m)) }
         diag.warn("update", "Not installed: $reason")
-        if (!production.monitor.state.value.phase.active) production.monitor.resumeIfWanted()
+        if (!production.monitor.state.value.phase.active) production.monitor.resumeIfWanted(settings.value.waitForLive)
         pending?.first?.leaseId?.let { peers.resumed(it) }
     }
     private fun explainLease(r: String?) = when (r) { "NOT_MONITORING_THIS_LIVE" -> "The paired app is not recording this LIVE."; "UPDATING_MYSELF" -> "The paired app is updating too."; "ALREADY_GRANTED" -> "The paired app already stands in for another device."; null -> "No paired app answered."; else -> "$r." }

@@ -51,11 +51,13 @@ class PhonePopups(private val context: Context) : PopupHost {
         runCatching { context.startActivity(own) }.recoverCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .recoverCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
-    override val permissionHint = when { Build.VERSION.SDK_INT >= 35 -> "$LIST If the switch cannot be turned on: open the app info of LiveRelay, tap ⋮, choose Allow restricted settings, and try again."; Build.VERSION.SDK_INT >= 30 -> LIST; else -> null }
+    override val opensList = Build.VERSION.SDK_INT >= 30
+    // Restricted settings came with Android 13. The pop-up permission is one of them since 15, on some phones maybe earlier.
+    override val mayRefuse = Build.VERSION.SDK_INT >= 33
+    override fun openAppInfo() { runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     override val turns = true
     override val maxOpacity get() = maxOpacity(context)
     companion object {
-        private const val LIST = "Android opens a list: tap LiveRelay in it and turn the switch on."
         /** From Android 12 on, touches pass through a pop-up only when it is at least a little see-through. */
         fun maxOpacity(c: Context) = if (Build.VERSION.SDK_INT >= 31) (c.getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch * 100).toInt().coerceIn(40, 100) else 90
     }
