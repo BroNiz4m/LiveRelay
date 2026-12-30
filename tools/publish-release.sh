@@ -9,5 +9,5 @@ rm -rf "$out"; mkdir -p "$out/.github/workflows"
 node tools/make-release.mjs --version "$version" --base "$address/releases/download/v$version" --key "$keys/update-key.pem" --out "$out/files" --apk "$apk" --msi "$main/msi/LiveRelay-$version.msi" --severity "$severity" --notes "$(cat "$notes")"
 cp "$main/exe/LiveRelay-$version.exe" "$out/files/"; cp "$notes" "$out/notes.txt"; cp .github/workflows/publish.yml "$out/.github/workflows/"
 name="$(git config user.name)"; mail="$(git config user.email)"
-cd "$out"; git init -q -b upload; git add -A; git -c user.name="$name" -c user.email="$mail" commit -q -m "Files of LiveRelay $version"
+cd "$out"; git init -q -b upload; git config core.autocrlf false; git add -A; git -c user.name="$name" -c user.email="$mail" commit -q -m "Files of LiveRelay $version"
 git push "$remote" "HEAD:refs/heads/upload/v$version"; rm -rf .git
