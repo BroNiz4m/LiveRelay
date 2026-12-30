@@ -83,17 +83,25 @@ data class AppSettings(
 data class Snapshot(
     val mode: Mode, val session: Session?, val stats: SessionStats?, val gifters: List<Gifter>, val activity: List<LiveStore.Activity>, val coverage: Coverage,
     val giftTypes: List<GiftTypeTotals>, val viewers: List<Pair<Long, Long>>, val giftTimes: List<Pair<Long, Long>>, val takenAt: Long,
+    /** This LIVE is being recorded right now. */
+    val recording: Boolean = false,
 ) {
     /** Length of the LIVE so far, or of what we watched when TikTok did not say when it began. */
     val durationMs: Long? get() = session?.let { s -> val start = s.live_started_at ?: coverage.segments.firstOrNull()?.from ?: return@let null
-        maxOf(0, (s.live_ended_at ?: if (s.status == LiveStore.ACTIVE) takenAt else coverage.segments.lastOrNull()?.to ?: takenAt) - start) }
+        maxOf(0, (s.live_ended_at ?: if (recording) takenAt else coverage.segments.lastOrNull()?.to ?: takenAt) - start) }
+    /** Until when this device recorded the LIVE on screen, if that stopped before anybody saw its end and no paired app went on. */
+    val until: Long? get() = if (recording || session == null || session.live_ended_at != null) null else coverage.segments.lastOrNull()?.takeIf { it.kind == Coverage.Kind.LOCAL }?.to
     /** False until the database has been read once: "nothing recorded" would be a false alarm before that. */
     val loaded get() = takenAt > 0
     companion object { fun empty(mode: Mode) = Snapshot(mode, null, null, emptyList(), emptyList(), Coverage(emptyList(), false), emptyList(), emptyList(), emptyList(), 0) }
 }
 
 /** A LIVE that is over and that the user has not been told about yet. */
-data class EndedLive(val session: Session, val gaps: Int, val missingMs: Long)
+data class EndedLive(val session: Session, val gaps: Int, val missingMs: Long,
+    /** Set when recording stopped before the end. */
+    val until: Long? = null)
+/** The LIVE on the pages goes on at TikTok, but this device has not recorded it since [until]. */
+data class MissedLive(val session: Session, val until: Long)
 
 data class Notice(val text: String, val error: Boolean = false, val at: Long = System.currentTimeMillis())
 
@@ -347,9 +355,21 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val endedLive: StateFlow<EndedLive?> = combine(laneFlow, viewing, production.current(), toldEnded, production.store.playersRevision) { l, v, (_, recording), told, _ ->
         if (l !== production || v != null || recording) return@combine null
         val s = production.store.sessions().firstOrNull()?.takeIf { it.id != told && it.status == LiveStore.ENDED && System.currentTimeMillis() - production.store.lastSeen(it) < 48 * LiveStore.HOUR } ?: return@combine null
-        val c = production.store.coverage(s.id, System.currentTimeMillis()); EndedLive(s, c.gaps.size, c.gaps.sumOf { it.length })
+        val c = production.store.coverage(s.id, System.currentTimeMillis()); EndedLive(s, c.gaps.size, c.gaps.sumOf { it.length }, if (s.live_ended_at == null) production.store.lastSeen(s) else null)
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), null)
     fun endedSeen(id: String) { toldEnded.value = id; bg.launch(Dispatchers.IO) { production.store.putSetting(ENDED_SEEN, id) } }
+
+    private val lookAgain = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    /** Somebody opened the app, or there is a network again: find out now whether the LIVE on the pages is over. */
+    fun look() { lookAgain.trySend(Unit) }
+    /** Follows a LIVE whose recording stopped before its end. While somebody looks, TikTok is asked at once and then every few minutes; when it is over the pages become empty. */
+    val missedLive: StateFlow<MissedLive?> = combine(laneFlow, viewing, production.monitor.state.map { it.phase.active }.distinctUntilChanged(), production.store.playersRevision) { l, v, active, _ -> if (l !== production || v != null || active) null else shown(production, null) }.distinctUntilChanged().flatMapLatest { id -> flow {
+        emit(null); while (id != null) {
+            val s = production.store.session(id)?.takeUnless(production.store::over) ?: break
+            lookAgain.tryReceive(); val on = production.monitor.stillOn(s); if (on == false) break; if (on == true) production.store.spans(id).filter { it.origin == "LOCAL" }.maxOfOrNull { it.ended_at ?: it.last_alive }?.let { emit(MissedLive(s, it)) }
+            withTimeoutOrNull(if (on == null) 60_000 else 180_000) { lookAgain.receive() }
+        }; emit(null) }
+    }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), null)
 
     /** The player list of the LIVE on screen. Read only when it changed. */
     val players: StateFlow<PlayerList> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
@@ -389,7 +409,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val state = l.monitor.state.value
         val id = shown(l, viewed) ?: return Snapshot.empty(l.mode).copy(takenAt = System.currentTimeMillis())
         val now = System.currentTimeMillis() + state.serverOffset
-        return Snapshot(l.mode, l.store.session(id), l.store.stats(id), l.store.gifters(id), l.store.activity(id, 200), l.store.coverage(id, now), l.store.giftTypes(id), l.store.viewerSeries(id), l.store.giftTimes(id), now)
+        return Snapshot(l.mode, l.store.session(id), l.store.stats(id), l.store.gifters(id), l.store.activity(id, 200), l.store.coverage(id, now), l.store.giftTypes(id), l.store.viewerSeries(id), l.store.giftTimes(id), now, state.recording && state.sessionId == id)
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -447,7 +467,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val s = m.state.value; if (on && s.phase == Phase.NOT_LIVE && Monitor.cleanUsername(username) == s.username) connect(username)
     }
     /** Called by the platform when a network appears. */
-    fun networkBack() { production.monitor.networkBack(); peers.networkBack(); sociabuzz.networkBack() }
+    fun networkBack() { look(); production.monitor.networkBack(); peers.networkBack(); sociabuzz.networkBack() }
     fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); comments.clear() } }
     /** Uses a scanned or typed code. On another network the computer is found through the relay that Sociabuzz uses too. */
     suspend fun pair(code: String): String = peers.accept(code, settings.value.relayUrl)

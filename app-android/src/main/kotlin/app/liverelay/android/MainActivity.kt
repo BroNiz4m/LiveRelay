@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); goTo(i) }
     private fun goTo(i: Intent?) { i?.getStringExtra(App.PAGE)?.let { app.core?.goTo?.value = it } }
-    override fun onStart() { super.onStart(); app.onScreen = true; app.core?.let { c -> app.scope.launch { c.installDue() } } }
+    override fun onStart() { super.onStart(); app.onScreen = true; app.core?.let { c -> c.look(); app.scope.launch { c.installDue() } } }
     override fun onStop() { app.onScreen = false; super.onStop() }
     /** Clock and battery have to be readable on the colour LiveRelay draws behind them. */
     private fun bars(dark: Boolean) { val clear = android.graphics.Color.TRANSPARENT; val s = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)); enableEdgeToEdge(s, s) }

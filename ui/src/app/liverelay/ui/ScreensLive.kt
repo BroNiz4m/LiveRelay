@@ -65,6 +65,7 @@ import kotlinx.coroutines.*
             Phase.FAILED -> Banner(state.detail ?: "The connection failed.", Tone.ERROR, icon = Icons.Error)
             else -> {}
         }
+        app.missedLive.collectAsState().value?.let { m -> Banner("The LIVE is still on, but not recorded here.", Tone.WARN, icon = Icons.Warning, action = "Continue recording", button = true, onAction = { app.connect(m.session.streamer_handle) }) }
         if (!wide) Column { wait(); Line() }
     }
 }
@@ -78,9 +79,9 @@ import kotlinx.coroutines.*
 }
 
 /** Once, when a LIVE is over and the pages are empty again: where it went, and whether all of it is there. */
-@Composable fun EndedBar(open: () -> Unit) { val app = LocalApp.current; val e = app.endedLive.collectAsState().value ?: return
+@Composable fun EndedBar(open: () -> Unit) { val app = LocalApp.current; app.missedLive.collectAsState(); val e = app.endedLive.collectAsState().value ?: return   // the first keeps asking on every page
     val missing = if (e.gaps == 0 || e.missingMs < 1_000) "" else " ${Fmt.n(e.gaps)} ${if (e.gaps == 1) "gap" else "gaps"}, ${Fmt.dur(e.missingMs)} not recorded."
-    Banner("The LIVE of @${e.session.streamer_handle} has ended. It is saved in Sessions.$missing", Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), Icons.CheckCircle, "Open", true, { app.viewing.value = e.session.id; app.endedSeen(e.session.id); open() }) { app.endedSeen(e.session.id) } }
+    Banner("The LIVE of @${e.session.streamer_handle} has ended. It is saved in Sessions.${e.until?.let { " Recording stopped at ${Fmt.clock(it)}." } ?: ""}$missing", Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), Icons.CheckCircle, "Open", true, { app.viewing.value = e.session.id; app.endedSeen(e.session.id); open() }) { app.endedSeen(e.session.id) } }
 
 @Composable fun NoticeBar() { val app = LocalApp.current; val n by app.notice.collectAsState(); n?.let { x ->
     Banner(x.text, if (x.error) Tone.ERROR else Tone.INFO, Modifier.padding(start = edge, end = edge, bottom = 8.dp), if (x.error) Icons.Warning else Icons.CheckCircle, close = { app.notice.value = null })
@@ -90,8 +91,8 @@ private fun figures(s: Snapshot, more: Boolean): List<Figure> { val x = s.stats
     return listOf(
         Figure("Gift coin value", Fmt.n(x?.giftCoins), Icons.Coin, "Not revenue" + (x?.unknownValueGifts?.takeIf { it > 0 }?.let { " · $it without a known price" } ?: "")),
         Figure("Unique gifters", Fmt.n(x?.uniqueGifters), Icons.Groups)) + (if (more) listOf(Figure("Follows", Fmt.n(x?.follows), Icons.PersonAdd), Figure("Gifts", Fmt.n(x?.giftCount), Icons.CardGiftcard)) else emptyList()) + listOf(
-        Figure("Viewers", if (s.session?.status == LiveStore.ACTIVE) Fmt.n(x?.viewers) else "—", Icons.Visibility, x?.viewersPeak?.let { "Peak ${Fmt.n(it)}" }),
-        Figure("Duration", Fmt.dur(s.durationMs), Icons.History, if (s.session != null && s.session!!.live_started_at == null) "since recording began" else null)) }
+        Figure("Viewers", if (s.recording) Fmt.n(x?.viewers) else "—", Icons.Visibility, x?.viewersPeak?.let { "Peak ${Fmt.n(it)}" }),
+        Figure("Duration", Fmt.dur(s.durationMs), Icons.History, s.until?.let { "Stopped at ${Fmt.clock(it)}" } ?: if (s.session != null && s.session!!.live_started_at == null) "since recording began" else null)) }
 private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val x = s.stats
     return (if (all) listOf("Gifts" to Fmt.n(x?.giftCount), "Follows" to Fmt.n(x?.follows)) else emptyList()) + listOf("Shares" to Fmt.n(x?.shares), "Likes" to Fmt.n(x?.likesRoomTotal), "Subscribers" to Fmt.n(x?.subscriptions), "New Super Fans" to Fmt.n(x?.superFans)) + listOfNotNull(x?.guestGifts?.takeIf { it > 0 }?.let { "Gifts to guests" to Fmt.n(it) }) }
 
@@ -236,7 +237,7 @@ private const val MODERATORS = "MODERATORS"
             Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("@${x.s.streamer_handle} · ${Fmt.date(x.s.live_started_at ?: x.s.first_monitored)}", style = MaterialTheme.typography.titleSmall)
                     Muted("${Fmt.n(x.stats.giftCoins)} coins · ${Fmt.n(x.stats.uniqueGifters)} gifters · " + when { current -> "recording now"; x.s.status == LiveStore.ENDED -> "ended"; x.s.status == LiveStore.SUSPENDED -> "suspended by TikTok"; else -> "recording stopped before the end" }) }
                 if (!current) IconButton({ remove = x.s }) { Icon(Icons.Delete, "Delete this LIVE", Modifier.size(20.dp), tint = C.muted) } }
-            CoverageBar(x.c, legend = false); Muted(if (x.c.complete) "Fully recorded" else "Recorded ${Fmt.pct(1 - x.c.none)}" + if (!x.c.startKnown) " since recording began" else "")
+            CoverageBar(x.c, legend = false); Muted(if (x.c.complete) "Fully recorded" else "Recorded ${Fmt.pct(1 - x.c.none)}" + (if (!x.c.startKnown) " since recording began" else "") + if (!x.c.endKnown && !current) " until ${Fmt.clock(x.c.segments.lastOrNull()?.to ?: x.s.first_monitored)}" else "")
         } } }
         LocalBar.current(grid, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
 }

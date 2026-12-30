@@ -215,6 +215,24 @@ class MonitorTest {
         val fake = Fake(generateSequence<suspend (LiveConnector.Sink) -> Unit> { { s -> s.opened(null) } }.take(20).toMutableList())
         run(fake, config = fast.copy(dailySignBudget = 3)) { m, _, _ -> m.start("streamer"); m.until { it.detail == "Daily connection budget used" }; delay(200); assertEquals(3, fake.streams); assertEquals(3, m.signsToday()) }
     }
+    @Test fun `a LIVE whose recording was stopped is over as soon as TikTok says so, and goes on if it is still there`() {
+        val fake = Fake(mutableListOf()); run(fake) { m, store, _ ->
+            m.start("streamer"); m.until { it.phase == Phase.CONNECTED }; val id = m.state.value.sessionId!!; assertNull(m.stillOn(store.session(id)!!), "nothing is asked while it records"); m.stop()
+            fun s() = store.session(id)!!
+            fake.lookups += ConnectorException(ConnectorException.Kind.NETWORK, "no route"); assertNull(m.stillOn(s())); assertEquals(LiveStore.ACTIVE, s().status, "no answer changes nothing")
+            fake.lookups += Lookup.NoSuchUser; assertNull(m.stillOn(s())); assertEquals(LiveStore.ACTIVE, s().status)
+            assertEquals(true, m.stillOn(s())); assertEquals(LiveStore.ACTIVE, s().status)
+            val before = store.playersRevision.value; fake.lookups += Lookup.NotLive; assertEquals(false, m.stillOn(s())); assertEquals(LiveStore.ENDED, s().status); assertNull(s().live_ended_at, "nobody saw when"); assertTrue(store.over(s())); assertTrue(store.playersRevision.value > before)
+            // The answer was wrong, or came a moment too early: the same LIVE is recorded again.
+            m.start("streamer"); m.until { it.phase == Phase.CONNECTED }; assertEquals(LiveStore.ACTIVE, s().status); assertEquals(1, store.sessions().size); m.stop()
+            fake.lookups += Lookup.Live(Room("7000000000000000999", "streamer", "999", startedAt = null)); assertEquals(false, m.stillOn(s()), "they are live again, in another LIVE"); assertEquals(LiveStore.ENDED, s().status)
+        }
+    }
+    @Test fun `Connect finds out that the LIVE before is over, and leaves other streamers alone`() {
+        val store = memoryStore(clock = System::currentTimeMillis); val old = store.openSession("7000000000000000111", "Streamer"); val other = store.openSession("7000000000000000222", "somebody"); val seen = store.openSession("7000000000000000333", "streamer"); store.setStatus(seen, LiveStore.ENDED, 5)
+        run(Fake(mutableListOf(), mutableListOf(Lookup.NotLive)), store) { m, _, _ -> m.start("streamer"); m.until { it.phase == Phase.NOT_LIVE }; assertEquals(LiveStore.ENDED, store.session(old)!!.status); assertEquals(LiveStore.ACTIVE, store.session(other)!!.status); assertEquals(5, store.session(seen)!!.live_ended_at)
+            store.openSession("7000000000000000333", "streamer"); assertEquals(LiveStore.ENDED, store.session(seen)!!.status, "an end that TikTok reported stays") }
+    }
     @Test fun `resumes after a crash and closes the open span at the last sign of life`() {
         val store = memoryStore(clock = System::currentTimeMillis)
         run(Fake(mutableListOf()), store) { m, _, _ -> m.start("streamer"); m.until { it.phase == Phase.CONNECTED } }   // scope cancelled = killed

@@ -1,7 +1,9 @@
 package app.liverelay.core.store
 
 /** Which part of a LIVE was watched, by whom. Built only from recorded monitoring spans. */
-data class Coverage(val segments: List<Segment>, val startKnown: Boolean) {
+data class Coverage(val segments: List<Segment>, val startKnown: Boolean,
+    /** False when recording stopped first: how much came after that is not known. */
+    val endKnown: Boolean = true) {
     enum class Kind { LOCAL, PEER, NONE }
     data class Segment(val from: Long, val to: Long, val kind: Kind) { val length get() = to - from }
 
@@ -12,8 +14,8 @@ data class Coverage(val segments: List<Segment>, val startKnown: Boolean) {
     val none get() = share(Kind.NONE)
     val gaps get() = segments.filter { it.kind == Kind.NONE }
 
-    /** Full only when nothing is missing AND we know when the LIVE started. */
-    val complete get() = segments.isNotEmpty() && startKnown && gaps.isEmpty()
+    /** Full only when nothing is missing AND we know when the LIVE started and that we were there until its end. */
+    val complete get() = segments.isNotEmpty() && startKnown && endKnown && gaps.isEmpty()
 
     companion object {
         /** Gaps shorter than this are reconnect jitter, not missing coverage. */

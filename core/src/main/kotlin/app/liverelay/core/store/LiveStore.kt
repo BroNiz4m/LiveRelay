@@ -55,7 +55,8 @@ class LiveStore(
         val id = sessionId(roomId)
         q.insertSession(id, roomId, streamerId, handle, title, liveStartedAt, clock(), Versions.RULES.toLong())
         q.updateSessionInfo(streamerId, title, liveStartedAt, id)
-        q.sessionById(id).executeAsOne().let { if (it.status != ENDED) q.setSessionStatus(ACTIVE, null, id) }
+        // Without a time nobody saw the end: a lookup said so, and TikTok now says otherwise.
+        q.sessionById(id).executeAsOne().let { if (it.status != ENDED || it.live_ended_at == null) q.setSessionStatus(ACTIVE, null, id) }
         id
     }.also { _playersRevision.value++ }
 
@@ -66,6 +67,11 @@ class LiveStore(
     /** TikTok said that it has ended, or nobody has seen it for hours. */
     fun over(s: Session) = s.status == ENDED || clock() - lastSeen(s) > 6 * HOUR
     fun setStatus(id: String, status: String, endedAt: Long? = null) = write { q.setSessionStatus(status, endedAt, id) }
+    /** TikTok was asked: this streamer is live in [room], or nowhere. Every other LIVE of theirs is over, though nobody saw when. */
+    fun settle(handle: String, room: String?) {
+        val over = sessions().filter { it.status != ENDED && it.room_id != room && it.streamer_handle.equals(handle, true) }; if (over.isEmpty()) return
+        write { over.forEach { q.setSessionStatus(ENDED, it.live_ended_at, it.id) } }; _playersRevision.value++
+    }
 
     fun deleteSession(id: String) = write {
         q.deleteRawFor(id); q.deleteEventsFor(id); q.deleteTxFor(id); q.deleteGiftersFor(id)
@@ -115,7 +121,7 @@ class LiveStore(
         fun ranges(l: List<Monitor_span>) = l.map { it.started_at..maxOf(it.started_at, end(it)) }
         val running = mine.any { it.ended_at == null }
         val end = s.live_ended_at ?: if (running) now else (mine + theirs).maxOfOrNull { it.ended_at ?: it.last_alive } ?: now
-        Coverage.compute(ranges(mine), ranges(theirs), s.live_started_at, end)
+        Coverage.compute(ranges(mine), ranges(theirs), s.live_started_at, end).copy(endKnown = running || s.live_ended_at != null)
     }
 
     // ---------------------------------------------------------------- ingest

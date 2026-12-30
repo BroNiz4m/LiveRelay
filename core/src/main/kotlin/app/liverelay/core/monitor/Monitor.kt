@@ -89,6 +89,15 @@ class Monitor(
         return true
     }
 
+    /** Asks once whether a LIVE that is not recorded any more is still running. If not, it is marked as over. Null: no answer. */
+    suspend fun stillOn(s: app.liverelay.db.Session): Boolean? {
+        if (_state.value.phase.active) return null
+        val room = try { when (val l = connector.lookup(s.streamer_handle)) { is Lookup.Live -> l.room.roomId; Lookup.NotLive -> null; Lookup.NoSuchUser -> return null } }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { diag.info("monitor", "Is the LIVE over? No answer: ${e.message}"); return null }
+        if (_state.value.phase.active) return null   // Connect was pressed meanwhile and finds out by itself
+        store.settle(s.streamer_handle, room); return room == s.room_id
+    }
+
     private suspend fun run(username: String) {
         var room: Room? = null
         var attempt = 0
@@ -105,14 +114,14 @@ class Monitor(
                 when (found) {
                     Lookup.NoSuchUser -> { set(Phase.NO_USER, username); store.putSetting(INTENT, null); return }
                     Lookup.NotLive -> {
-                        _state.value.sessionId?.let { store.setStatus(it, LiveStore.ENDED) }
+                        store.settle(username, null)
                         if (room != null) { finish(username); if (!wait) return; room = null; attempt = 0 }
                         if (!wait) { store.putSetting(INTENT, null); set(Phase.NOT_LIVE, username); if (!wait) return; store.putSetting(INTENT, username) }
                         _state.value = MonitorState(Phase.WAITING, username, retryAt = clock() + config.waitPollMs)
                         delay(config.waitPollMs); continue
                     }
                     is Lookup.Live -> {
-                        if (room != null && room.roomId != found.room.roomId) _state.value.sessionId?.let { store.setStatus(it, LiveStore.ENDED) }
+                        store.settle(username, found.room.roomId)
                         room = found.room
                     }
                 }
