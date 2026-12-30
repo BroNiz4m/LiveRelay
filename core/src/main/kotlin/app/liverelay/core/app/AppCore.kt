@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 
 /** What the two platforms do differently. */
@@ -96,6 +97,15 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     val production: Lane = Lane(Mode.PRODUCTION, platform.connector { settings.value.apiKey }, platform.openStore(Mode.PRODUCTION), diag)
     val settings: MutableStateFlow<AppSettings> = MutableStateFlow(production.store.setting(SETTINGS)?.let { runCatching { LiveJson.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }?.let { it.copy(alerts = it.alerts.cleaned()) } ?: AppSettings(alertsOnThisDevice = platform.name == "android"))
+    /** Players the owner of the LIVE lets go first. Kept beside the settings, so they stay when recorded LIVEs are deleted. */
+    private val _vips = MutableStateFlow(production.store.setting(VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { production.store.putSetting("$VIPS.unreadable", raw); null } } ?: emptyList())
+    val vips: StateFlow<List<Vip>> = _vips
+    private fun changeVips(f: (List<Vip>) -> List<Vip>) { _vips.update(f); bg.launch(Dispatchers.IO) { synchronized(_vips) { production.store.putSetting(VIPS, LiveJson.encodeToString(ListSerializer(Vip.serializer()), _vips.value)) } } }
+    /** Adds a VIP, or puts it in the place of the one that had the ID [before] or has the same ID now. */
+    fun saveVip(v: Vip, before: String? = null) { val gone = setOf(Vips.key(v.gameId), Vips.key(before ?: v.gameId)); changeVips { all -> val i = all.indexOfFirst { Vips.key(it.gameId) in gone }; val rest = all.filter { Vips.key(it.gameId) !in gone }; if (i < 0) listOf(v) + rest else rest.toMutableList().apply { add(i.coerceAtMost(size), v) } } }
+    fun removeVip(gameId: String) = changeVips { all -> all.filter { Vips.key(it.gameId) != Vips.key(gameId) } }
+    /** One match was played. */
+    fun useVipMatch(gameId: String) = changeVips { all -> all.map { v -> if (v.matches != null && Vips.key(v.gameId) == Vips.key(gameId)) v.copy(matches = (v.matches - 1).coerceAtLeast(0)) else v } }
     /** Sessions run in these two never touch the production database; each has its own file. */
     val observer by lazy { Lane(Mode.OBSERVER, platform.connector { settings.value.apiKey }, platform.openStore(Mode.OBSERVER), Diagnostics(null)) }
     private var sim: SimConnector? = null
@@ -151,10 +161,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** The player list of the LIVE on screen. Read only when it changed. */
     val players: StateFlow<PlayerList> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
-        combine(l.store.playersRevision, l.monitor.state.map { it.sessionId }.distinctUntilChanged()) { _, _ ->
+        combine(l.store.playersRevision, l.monitor.state.map { it.sessionId }.distinctUntilChanged(), _vips) { _, _, vips ->
             val id = shown(l, v) ?: return@combine PlayerList()
             val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
-            PlayerList(id, waiting, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList())
+            val since = l.store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.first_monitored; val at = since ?: System.currentTimeMillis()
+            val here = if (vips.isEmpty()) emptyMap() else vips.filter { it.active(at) }.associateBy { Vips.key(it.gameId) }
+            PlayerList(id, Vips.first(waiting) { Vips.key(it.game_id) in here }, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList(), here, since)
         }
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.Eagerly, PlayerList())
     private fun onPlayers(f: (LiveStore, String) -> Unit) { val l = lane.value; val id = players.value.sessionId ?: return; bg.launch(Dispatchers.IO) { f(l.store, id) } }
@@ -366,5 +378,5 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     fun databaseBytes() = File(platform.dataDir, Mode.PRODUCTION.file).length() + File(platform.dataDir, Mode.PRODUCTION.file + "-wal").length()
 
-    private companion object { const val SETTINGS = "app_settings"; const val STARTER = "starter_sounds" }
+    private companion object { const val SETTINGS = "app_settings"; const val VIPS = "vip_players"; const val STARTER = "starter_sounds" }
 }

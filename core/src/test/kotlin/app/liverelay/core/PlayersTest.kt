@@ -42,6 +42,14 @@ class PlayersTest {
         repeat(20_000) { val s = (0..r.nextInt(9)).joinToString("") { bits[r.nextInt(bits.size)] }; for (c in PlayerCommands.parse(s)) if (c is Add) { assertTrue(c.gameId.isNotBlank() && c.gameId.length <= 30, s); assertTrue(c.name.length <= 40, s) } }
     }
 
+    @Test fun `a VIP lasts for the days or the matches that were typed in`() {
+        val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur"); fun at(d: String) = java.time.LocalDateTime.parse(d).atZone(zone).toInstant().toEpochMilli()
+        val now = at("2026-12-30T22:15:00"); val end = Vips.endOf(7, now, zone)
+        assertEquals(at("2027-01-07T00:00:00"), end, "until the end of 6 January"); assertEquals(7, Vips.daysLeft(end, now, zone)); assertEquals(end, Vips.endOf(Vips.daysLeft(end, now, zone), now, zone)); assertEquals(0, Vips.daysLeft(end, at("2027-01-06T23:59:59"), zone)); assertEquals(0, Vips.daysLeft(end, at("2027-02-01T00:00:00"), zone))
+        val days = Vip("848484848", "Farah", until = end); assertTrue(days.active(end - 1)); assertFalse(days.active(end)); val m = Vip("737373737", "Akim", matches = 1); assertTrue(m.active(now)); assertFalse(m.copy(matches = 0).active(now)); assertFalse(Vip("1").active(now))
+        assertEquals("0012345678", Vips.idIn(" 0012345678 ")); assertEquals("737373737", Vips.idIn("Akim 737373737 (1234)")); assertEquals("#2PP0LVQ", Vips.idIn("#2PP0LVQ")); assertEquals("akim.gaming", Vips.idIn("akim.gaming")); for (s in listOf("", "  ", "a", "dua kata", "--- ")) assertNull(Vips.idIn(s), s)
+        assertEquals(m, Vips.find(listOf(days, m), "737373737")); assertNotNull(Vips.find(listOf(Vip("#2PP0LVQ")), "2pp0lvq")); assertEquals(listOf(2, 4, 1, 3, 5), Vips.first(listOf(1, 2, 3, 4, 5)) { it % 2 == 0 })
+    }
     @Test fun `only moderators, the owner and allowed helpers are obeyed`() {
         val s = memoryStore(); val id = s.open(); var allowed = emptyList<String>(); s.helpers = { allowed }
         s.say(id, viewer, "!main Viewer 111111111"); s.say(id, viewer.copy(nickname = "MODERATOR"), "!main Fake 222222222"); s.say(id, viewer.copy(handle = viewer.handle, nickname = "streamer"), "!main Fake 333333333"); assertEquals(emptyList(), s.players(id))

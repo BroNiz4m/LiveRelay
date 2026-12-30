@@ -49,6 +49,20 @@ class AppCoreTest {
         assertEquals(0, a.production.store.sessions().size); assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() })
         a.switchMode(Mode.PRODUCTION); assertNull(a.snapshot.first { it.mode == Mode.PRODUCTION }.session); a.monitorState.first { it.phase == Phase.IDLE }
     }
+    @Test fun `VIPs go first, are counted by hand and survive a restart`() {
+        val dir = Files.createTempDirectory("lr-app").toFile(); val p = FakePlatform(dataDir = dir); val hour = 3_600_000L
+        app(p) { a, _ -> val s = a.production.store; val id = s.openSession("7400000000000000009", "streamer"); fun add(n: String, g: String) = s.addPlayers(id, listOf(app.liverelay.core.players.PlayerCommand.Add(n, g)))
+            fun order(l: app.liverelay.core.players.PlayerList) = l.waiting.map { it.name }
+            add("Ali", "111111111"); add("Siti", "222222222"); add("Farah", "333333333"); a.players.first { it.waiting.size == 3 }; assertEquals(listOf("Ali", "Siti", "Farah"), order(a.players.value))
+            a.saveVip(app.liverelay.core.players.Vip("333333333", "Farah", matches = 2)); assertEquals(listOf("Farah", "Ali", "Siti"), order(a.players.first { it.vips.size == 1 }))
+            add("Mei", "444444444"); a.saveVip(app.liverelay.core.players.Vip("444444444", "Mei", until = System.currentTimeMillis() + hour)); assertEquals(listOf("Farah", "Mei", "Ali", "Siti"), order(a.players.first { it.vips.size == 2 && it.waiting.size == 4 }), "VIPs among themselves in the order they came")
+            a.saveVip(app.liverelay.core.players.Vip("222222222", "Siti", until = s.session(id)!!.first_monitored - 1)); delay(200); assertNull(a.players.value.vips["222222222"], "ended before this LIVE")
+            a.saveVip(app.liverelay.core.players.Vip("222222222", "Siti", until = s.session(id)!!.first_monitored + 1)); a.players.first { it.vips.size == 3 }   // the last day ended during this LIVE
+            a.useVipMatch("333333333"); assertEquals(1, a.vips.value.first { it.name == "Farah" }.matches); repeat(3) { a.useVipMatch("333333333") }; assertEquals(0, a.vips.value.first { it.name == "Farah" }.matches); assertEquals(listOf("Siti", "Mei", "Ali", "Farah"), order(a.players.first { "333333333" !in it.vips }))
+            a.saveVip(app.liverelay.core.players.Vip("555555555", "Mei baru", matches = 5), before = "444444444"); assertEquals(3, a.vips.value.size); a.removeVip("222222222"); s.deleteAllSessions(); delay(300) }
+        p.open.forEach { it.close() }
+        app(FakePlatform(dataDir = dir)) { a, _ -> assertEquals(listOf("Mei baru" to 5, "Farah" to 0), a.vips.value.map { it.name to it.matches }) }
+    }
     @Test fun `a moderator's comment fills the player list and shows a silent pop-up, for that LIVE only`() = app { a, p ->
         a.startSimulation(2.0); a.monitorState.first { it.phase == Phase.CONNECTED }; a.players.first { it.sessionId != null }; assertTrue(a.players.value.waiting.isEmpty())
         a.inject { listOf(chat(users[1], "!main Viewer 111111111"), chat(users[7], "!main Akim 737373737")) }

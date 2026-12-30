@@ -60,6 +60,9 @@ object Fmt {
     fun time(ms: Long): String = hms.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
     private val hm = DateTimeFormatter.ofPattern("HH:mm"); fun clock(ms: Long): String = hm.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
     fun date(ms: Long): String = full.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+    private val dm = DateTimeFormatter.ofPattern("d MMM"); private val dmy = DateTimeFormatter.ofPattern("d MMM yyyy")
+    /** 6 Jan, with the year only when it is another one. */
+    fun day(ms: Long): String { val d = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()); return (if (d.year == java.time.Year.now().value) dm else dmy).format(d) }
     fun ago(ms: Long): String { val s = (System.currentTimeMillis() - ms).coerceAtLeast(0) / 1000; return when { s < 60 -> "$s s ago"; s < 3600 -> "${s / 60} min ago"; s < 86400 -> "${s / 3600} h ago"; else -> date(ms) } }
     /** Rounded, but never 0% for something or 100% for not quite everything. */
     fun pct(d: Double) = when { d <= 0.0 -> "0%"; d < 0.005 -> "<1%"; d >= 1.0 -> "100%"; d > 0.99 -> ">99%"; else -> "${Math.round(d * 100)}%" }
