@@ -110,7 +110,7 @@ private const val NO_MODS = "What moderators write appears here."
         if (wide) { val s = rememberScrollState()
             // On a low screen the page scrolls, so that the lists keep a useful height.
             Column((if (short) Modifier.verticalScroll(s) else Modifier.fillMaxHeight()).fillMaxWidth().padding(start = side, end = side, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (session == null) { account(Modifier); none(); return@Column }
+                AwayCard(open = openGifters); if (session == null) { account(Modifier); none(); return@Column }
                 if (viewing != null || state.phase.active) Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(14.dp)) { account(Modifier.weight(0.42f).fillMaxHeight()); coverage(Modifier.weight(0.58f).fillMaxHeight()) } else { account(Modifier); coverage(Modifier) }
                 Figures(figures(snap, six), if (six) 6 else 4)
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { counts(snap, !six).forEach { (l, v) -> Count(l, v) } }
@@ -125,7 +125,7 @@ private const val NO_MODS = "What moderators write appears here."
             }
         } else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 20.dp)) {
             item { Column(Modifier.padding(start = side, end = side, top = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                account(Modifier); if (session != null) {
+                AwayCard(open = openGifters); account(Modifier); if (session != null) {
                     Figures(figures(snap, false), if (width >= 560.dp && font < 1.3f) 4 else if (font >= 1.3f && width < 420.dp) 1 else 2)
                     val all = counts(snap, true); val room = (width - side * 2 - 12.dp * 3) / 4
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), maxItemsInEachRow = if (width >= 560.dp) 7 else 4) { all.forEach { (l, v) -> Count(l, v, Modifier.widthIn(min = if (width >= 560.dp) 70.dp else room - 1.dp)) } }
@@ -182,6 +182,7 @@ private const val NO_MODS = "What moderators write appears here."
             Row(Modifier.padding(top = 14.dp).height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) { listOf("Coin value" to g.total_coins, "Gifts" to g.gift_count).forEach { (l, v) -> Panel(Modifier.weight(1f).fillMaxHeight(), card, padding = PaddingValues(horizontal = 15.dp, vertical = 12.dp)) { Muted(l); Text(Fmt.n(v), style = MaterialTheme.typography.headlineSmall, maxLines = 1) } } }
             Spacer(Modifier.height(8.dp)); KeyValue("First gift", Fmt.time(g.first_gift_at)); KeyValue("Latest gift", Fmt.time(g.last_gift_at)); if (g.unknown_value_tx > 0) KeyValue("Without a known price", Fmt.n(g.unknown_value_tx), C.warn)
             if (g.has_peer_data != 0L) Badge(null, "Partly recovered from a paired app", C.info, Modifier.padding(top = 12.dp))
+            g.handle?.let { h -> val guests by app.guests.collectAsState(); val on = guests.any { it.handle == h.lowercase() }; if (on) Badge(Icons.Confetti, "Special guest", C.warn, Modifier.padding(top = 14.dp)) else Btn("Make a special guest", { if (app.addGuest(h)) app.notice.value = Notice("You are told when ${g.displayName} joins") }, Modifier.padding(top = 12.dp), icon = Icons.Confetti) }
             Section("By gift", Modifier.padding(top = 10.dp)) {}
         }
         items(kinds, key = { "t" + it.first().gift_id }) { l -> Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) { Tiled(36, if (close == null) C.surface2 else C.raised) { GiftPicture(l.firstNotNullOfOrNull { it.gift_icon }, 27) }; Text((l.firstNotNullOfOrNull { it.gift_name } ?: "Gift ${l.first().gift_id}") + " × ${Fmt.n(l.sumOf { it.quantity })}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Text(l.first().unit_coins?.let { _ -> Fmt.n(l.sumOf { it.quantity * (it.unit_coins ?: 0) }) } ?: "unknown", style = MaterialTheme.typography.titleSmall) }; Line() }

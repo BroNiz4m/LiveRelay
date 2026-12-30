@@ -115,9 +115,9 @@ private fun LazyListScope.rows(l: List<Donation>, id: String, open: (Donation) -
 @Composable private fun ConnectSociabuzz() { val app = LocalApp.current; val s by app.settings.collectAsState(); val live by app.production.monitor.state.collectAsState(); var url by remember(s.relayUrl) { mutableStateOf(s.relayUrl) }; var name by remember(live.username) { mutableStateOf(live.username.orEmpty()) }; var code by remember { mutableStateOf("") }; var wrong by remember { mutableStateOf(false) }; var here by rememberSaveable { mutableStateOf(false) }
     Section("Connect Sociabuzz") { Panel(gap = 10.dp) {
         Text("Donations appear on the screen of the LIVE and are counted here.", style = MaterialTheme.typography.bodyMedium)
-        Muted("On the other device open Sociabuzz, Settings, and copy its code.")
+        Muted("With an invite link this connects by itself. Otherwise open Sociabuzz, Settings on the other device and copy its code.")
         Field(code, { code = it.trim(); wrong = false }, Modifier.fillMaxWidth(), label = "Code", hint = "LRSB1.…", wrong = wrong); if (wrong) Banner("This is not a code from LiveRelay.", Tone.WARN, icon = Icons.Warning)
-        Btn("Connect", { wrong = !app.joinSociabuzz(code) }, primary = true, enabled = code.isNotEmpty(), icon = Icons.Link) } }
+        Btn("Connect", { if (app.openInvite(code)) code = "" else wrong = !app.joinSociabuzz(code) }, primary = true, enabled = code.isNotEmpty(), icon = Icons.Link) } }
     if (!here) Btn("Set up on this device", { here = true }) else Section("Set up on this device") { Panel(gap = 10.dp) {
         Field(url, { url = it.trim() }, Modifier.fillMaxWidth(), label = "Address of your relay", hint = "https://…", wrong = url.isNotEmpty() && !url.startsWith("https://"))
         Field(name, { name = it.trim() }, Modifier.fillMaxWidth(), label = "TikTok username of the streamer", hint = "Who gets the donations", prefix = "@"); Muted("Donations are counted for the LIVEs of this person only.")

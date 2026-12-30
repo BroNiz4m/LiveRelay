@@ -13,6 +13,8 @@ import app.liverelay.core.sim.SimConnector
 import app.liverelay.core.sim.SimFactory
 import app.liverelay.core.sim.SimUser
 import app.liverelay.core.store.*
+import app.liverelay.core.team.*
+import app.liverelay.core.team.Shared
 import app.liverelay.core.update.*
 import app.liverelay.db.*
 import kotlinx.coroutines.*
@@ -20,7 +22,6 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 
 /** What the two platforms do differently. */
@@ -77,6 +78,8 @@ data class AppSettings(
     /** TikTok usernames that may use the player commands without being a moderator. */
     val playerHelpers: List<String> = emptyList(),
     val look: Look = Look.LIGHT,
+    /** On the streamer's phone: the paired computer may only look at Players, VIPs and special guests. */
+    val listsLocked: Boolean = false,
 )
 
 /** Everything a screen needs about one session, read in one go. */
@@ -103,6 +106,9 @@ data class EndedLive(val session: Session, val gaps: Int, val missingMs: Long,
 /** The LIVE on the pages goes on at TikTok, but this device has not recorded it since [until]. */
 data class MissedLive(val session: Session, val until: Long)
 
+/** Gifts that a paired app recorded while this one was away. They never pop up, so this is how the streamer hears of them. */
+data class Away(val sessionId: String, val gifts: Long, val people: List<String>)
+
 data class Notice(val text: String, val error: Boolean = false, val at: Long = System.currentTimeMillis())
 
 /** The whole application without its screens. Android and Windows run the same instance of this class. */
@@ -113,8 +119,9 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     private val bg = CoroutineScope(scope.coroutineContext + Dispatchers.Default + guard)
 
     inner class Lane(val mode: Mode, val connector: LiveConnector, val store: LiveStore, val diag: Diagnostics) {
-        init { store.helpers = { settings.value.playerHelpers } }
-        val monitor = Monitor(store, connector, bg, diag)
+        init { store.helpers = { settings.value.playerHelpers }; store.serverOffset = { monitor.state.value.serverOffset } }
+        val monitor: Monitor = Monitor(store, connector, bg, diag)
+        internal val watch = if (mode != Mode.PRODUCTION) GuestWatch() else GuestWatch(store.setting(GUESTS_TOLD)?.let { runCatching { LiveJson.decodeFromString(TOLD_AT, it) }.getOrNull() }.orEmpty()) { store.putSetting(GUESTS_TOLD, LiveJson.encodeToString(TOLD_AT, it)) }
         val alerts = AlertEngine(AlertConfig(), slots = ::places) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
         internal fun log(key: String?, kind: AlertKind, outcome: AlertOutcome, detail: String?) = store.update { it.insertDelivery(monitor.state.value.sessionId, key, kind.name, outcome.name, store.clock(), detail) }
     }
@@ -127,16 +134,24 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     val production: Lane = Lane(Mode.PRODUCTION, platform.connector { settings.value.apiKey }, platform.openStore(Mode.PRODUCTION), diag)
     val settings: MutableStateFlow<AppSettings> = MutableStateFlow(production.store.setting(SETTINGS)?.let { runCatching { LiveJson.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }?.let { it.copy(alerts = it.alerts.cleaned()) } ?: AppSettings(alertsOnThisDevice = platform.name == "android"))
-    /** Players the owner of the LIVE lets go first. Kept beside the settings, so they stay when recorded LIVEs are deleted. */
-    private val _vips = MutableStateFlow(production.store.setting(VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { production.store.putSetting("$VIPS.unreadable", raw); null } }?.let(Vips::numbered) ?: emptyList())
-    val vips: StateFlow<List<Vip>> = _vips
-    private fun changeVips(f: (List<Vip>) -> List<Vip>) { _vips.update(f); bg.launch(Dispatchers.IO) { synchronized(_vips) { production.store.putSetting(VIPS, LiveJson.encodeToString(ListSerializer(Vip.serializer()), _vips.value)) } } }
-    /** Adds a VIP, or puts it in the place of the one that is changed or is the same person. */
-    fun saveVip(vip: Vip) { val v = if (vip.id.isEmpty()) vip.copy(id = Vips.newId()) else vip; fun gone(o: Vip) = o.id == v.id || Vips.same(o, v)
-        changeVips { all -> val i = all.indexOfFirst(::gone); val rest = all.filterNot(::gone); if (i < 0) listOf(v) + rest else rest.toMutableList().apply { add(i.coerceAtMost(size), v) } } }
-    fun removeVip(id: String) = changeVips { all -> all.filter { it.id != id } }
+    /** What this app and the paired one keep together. Beside the settings, so it stays when recorded LIVEs are deleted. */
+    private val team = TeamBook(production.store, bg)
+    /** Players the owner of the LIVE lets go first. */
+    val vips: StateFlow<List<Vip>> = team.vips
+    fun saveVip(vip: Vip) = change { team.saveVip(vip) }
+    fun removeVip(id: String) = change { team.removeVip(id) }
     /** One match was played. */
-    fun useVipMatch(id: String) = changeVips { all -> all.map { v -> if (v.matches != null && v.id == id) v.copy(matches = (v.matches - 1).coerceAtLeast(0)) else v } }
+    fun useVipMatch(id: String) = change { team.useVipMatch(id) }
+    /** People whose arrival is announced to the streamer. */
+    val guests: StateFlow<List<Guest>> = team.guests
+    /** When they last came, by username. */
+    val came: StateFlow<Map<String, Came>> = team.came
+    /** Returns false when this is no TikTok username. */
+    fun addGuest(username: String): Boolean { val h = Monitor.cleanUsername(username) ?: return false; change { team.addGuest(h) }; return true }
+    fun removeGuest(handle: String) = change { team.removeGuest(handle) }
+    /** The streamer has closed the lists, so this app may only look at them. */
+    val listsClosed: StateFlow<Boolean> by lazy { peers.peers.map { l -> l.any { it.locked } }.stateIn(bg, SharingStarted.Eagerly, false) }
+    private fun change(f: () -> Unit) { if (listsClosed.value) notice.value = Notice(CLOSED, true) else f() }
     /** Sessions run in these two never touch the production database; each has its own file. */
     val observer by lazy { Lane(Mode.OBSERVER, platform.connector { settings.value.apiKey }, platform.openStore(Mode.OBSERVER), Diagnostics(null)) }
     private var sim: SimConnector? = null
@@ -155,7 +170,28 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val notice = MutableStateFlow<Notice?>(null)
     @Volatile private var updating = false
 
-    val peers = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom)
+    val peers: PeerManager = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom,
+        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, ::listsFrom), showGuest = ::guestFrom, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
+    /** The paired app has changed something. A player who was put on the list there by hand pops up here as if a moderator had written it. */
+    private fun listsFrom(name: String, records: List<Shared>) { val m = production.monitor.state.value
+        team.take(records, !platform.isHost && settings.value.listsLocked).forEach { p -> if (m.recording && p.session_id == m.sessionId && System.currentTimeMillis() + m.serverOffset - p.added_at < 60_000) production.alerts.player(p.displayName, p.game_id, m.roomId!!, null) } }
+
+    // ------------------------------------------------------------------ while this app was away
+
+    private val _away = MutableStateFlow<Away?>(null)
+    /** Shown once, until somebody closes or opens it. */
+    val away: StateFlow<Away?> = _away
+    private val missed = HashMap<String, MutableSet<String>>()
+    /** Gifts that came between two of our own recordings, or since the last one. What came before we first looked is a late start, and what we missed while connected is too little to speak of. */
+    private fun recovered(room: String, r: SyncReport) { val m = production.monitor.state.value; if (m.roomId != room || m.sessionId == null) return; val s = production.store; val id = m.sessionId
+        val mine = s.spans(id).filter { it.origin == "LOCAL" }.map { it.started_at..(it.ended_at ?: Long.MAX_VALUE) }; val first = mine.minOfOrNull { it.first } ?: return
+        val new = r.gifts.filter { (at, _) -> at > first && mine.none { at in it } }.map { it.second }; if (new.isEmpty()) return
+        synchronized(missed) { missed.keys.retainAll(setOf(id)); val streaks = missed.getOrPut(id) { HashSet() }; streaks += new
+            val all = s.allTransactions(id).filter { it.streak_key in streaks && it.provenance == "PEER" }; if (all.isEmpty()) return; val names = s.gifters(id).associate { it.user_id to it.displayName }
+            val people = all.groupBy { it.user_id }.entries.sortedByDescending { (_, l) -> l.sumOf { it.quantity * (it.unit_coins ?: 0) } }.map { names[it.key] ?: "Someone" }
+            _away.value = Away(id, all.sumOf { it.quantity }, people) } }
+    fun awaySeen() { synchronized(missed) { missed.clear() }; _away.value = null }
+
 
     // ------------------------------------------------------------------ sounds and pop-ups
 
@@ -174,7 +210,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val inFront = MutableStateFlow(false)
     /** What is to be drawn above everything else right now. */
     val popups: StateFlow<List<AlertCard>> = combine(production.alerts.cards, trial.cards, simState.flatMapLatest { it?.alerts?.cards ?: flowOf(emptyList()) }, popupsInTheWay) { real, test, sim, hide ->
-        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(places()) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
+        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id, simulated = it.kind == AlertKind.GUEST) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(places()) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
 
     // ------------------------------------------------------------------ highlighted comments
 
@@ -314,7 +350,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     private fun adopt(s: DonationSetup) { sociabuzz.save(s); if (settings.value.relayUrl.isBlank()) useRelay(s.url) }
     /** The same relay joins the paired apps when they are on different networks. The answer to the other app has to leave first: this begins a new connection. */
     fun useRelay(url: String) { if (url == settings.value.relayUrl) return; saveSettings { it.copy(relayUrl = url) }; bg.launch(Dispatchers.IO) { delay(1_500); peers.peers.value.forEach { if (it.relayUrl.orEmpty() != url) peers.setRelay(it.peerId, url) } } }
-    private fun sociabuzzFrom(name: String, s: DonationSetup) { if (!Donations.valid(s)) throw PeerError("NO_SETUP"); val mine = sociabuzz.state.value.setup; if (mine.ready && mine.key != s.key) throw PeerError("ALREADY"); adopt(s); notice.value = Notice("Connected to Sociabuzz through $name") }
+    private fun sociabuzzFrom(name: String, s: DonationSetup) { if (!Donations.valid(s)) throw PeerError("NO_SETUP"); val mine = sociabuzz.state.value.setup; if (mine.ready && mine.key != s.key) throw PeerError("ALREADY"); if (mine.ready) return; adopt(s); notice.value = Notice("Connected to Sociabuzz through $name") }
+    /** Every paired app gets the connection by itself, once. Whoever disconnects it there afterwards is not connected again against their will. */
+    private suspend fun passSociabuzz() = combine(peers.peers.map { l -> l.filter { it.team }.map { it.peerId to it.name } }.distinctUntilChanged(), sociabuzz.state.map { it.setup }.distinctUntilChanged()) { there, s -> there to s }.collectLatest { (there, s) -> if (s.ready) for ((id, name) in there) {
+        val known = "$GIVEN$id"; if (production.store.setting(known) == s.key) continue; val why = peers.share(s, id).firstOrNull()?.second ?: "OK"
+        if (why == "OK" || why == "ALREADY") { production.store.putSetting(known, s.key); diag.info("sociabuzz", if (why == "OK") "$name has the connection too" else "$name uses another connection") } } }
     /** Gives the connection to every paired app that is online. */
     fun shareSociabuzz() = bg.launch { val r = peers.share(sociabuzz.state.value.setup); val ok = r.filter { it.second == null }.map { it.first }
         notice.value = if (ok.isNotEmpty()) Notice("${ok.joinToString(" and ")} is connected to Sociabuzz too") else r.firstOrNull().let { x -> Notice(when { x == null -> "No paired app is connected right now."; x.second == "ALREADY" -> "${x.first} already uses another Sociabuzz connection. Disconnect it there first."; x.second == "UNSUPPORTED" -> "${x.first} needs the newest LiveRelay first."; else -> "${x.first} did not answer." }, true) } }
@@ -373,7 +413,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** The player list of the LIVE on screen. Read only when it changed. */
     val players: StateFlow<PlayerList> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
-        combine(l.store.playersRevision, l.current(), _vips) { _, _, vips ->
+        combine(l.store.playersRevision, l.current(), team.vips) { _, _, vips ->
             val id = shown(l, v) ?: return@combine PlayerList(earlier = l.store.lastWaiting())
             val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
             val since = l.store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.first_monitored; val at = since ?: System.currentTimeMillis()
@@ -392,9 +432,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         }
     } }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), emptyList())
     private fun onPlayers(f: (LiveStore, String) -> Unit) { val l = lane.value; val id = players.value.sessionId ?: return; bg.launch(Dispatchers.IO) { f(l.store, id) } }
-    fun setPlayer(gameId: String, state: String) = onPlayers { s, id -> s.setPlayer(id, gameId, state) }
-    fun addPlayers(new: List<PlayerCommand.Add>) = onPlayers { s, id -> s.addPlayers(id, new) }
-    fun bringPlayers() = onPlayers { s, id -> s.bringPlayers(id) }
+    /** Only the lists of real LIVEs are shared. */
+    private fun changePlayers(f: (LiveStore, String) -> Unit) = if (lane.value === production) change { onPlayers(f) } else onPlayers(f)
+    fun setPlayer(gameId: String, state: String) = changePlayers { s, id -> s.setPlayer(id, gameId, state) }
+    fun addPlayers(new: List<PlayerCommand.Add>) = changePlayers { s, id -> s.addPlayers(id, new) }
+    fun bringPlayers() = changePlayers { s, id -> s.bringPlayers(id) }
     /** Lets somebody without TikTok's moderator mark use the commands, also for what they wrote earlier in this LIVE. */
     fun allowHelper(username: String): Boolean {
         val name = Monitor.cleanUsername(username) ?: return false
@@ -427,8 +469,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch { while (true) { comments.card.first { it != null }; delay(200); comments.tick() } }
         bg.launch { _installLater.collectLatest { on -> while (on) { awaitEnd(); bg.launch { installDue() }.join(); production.monitor.state.first { it.recording } } } }
         bg.launch(Dispatchers.IO) { addStarterSounds() }
-        bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
-        bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() } }
+        bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { peers.beatNow(); if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
+        bg.launch { merge(team.revision, production.store.playersRevision, settings.map { it.listsLocked }.distinctUntilChanged()).collect { peers.tell() } }
+        bg.launch(Dispatchers.IO) { passSociabuzz() }
+        bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() }; production.store.forgetLostPlayers() }
         bg.launch(Dispatchers.IO) { peers.start() }
         bg.launch { sociabuzz.fresh.collect { d -> runCatching { donated(d) }.onFailure { diag.warn("sociabuzz", "Pop-up: ${it.javaClass.simpleName}") } } }; sociabuzz.start()
         val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
@@ -471,6 +515,13 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); comments.clear() } }
     /** Uses a scanned or typed code. On another network the computer is found through the relay that Sociabuzz uses too. */
     suspend fun pair(code: String): String = peers.accept(code, settings.value.relayUrl)
+    /** An invitation that was opened as a link or pasted. The phone asks before anything happens. */
+    val invited = MutableStateFlow<Invite?>(null)
+    fun useInvite() { val i = invited.value ?: return; invited.value = null; peers.accept(i); goTo.value = PAIRING }
+    /** Returns false when [text] holds no invitation at all. One that is broken or too old is explained. */
+    fun openInvite(text: String): Boolean { if (!Invite.looksLike(text)) return false; val i = Invite.parse(text)
+        if (i == null) notice.value = Notice("The link is not complete. Copy all of it once more.", true) else if (i.expired(System.currentTimeMillis())) notice.value = Notice("This invitation has expired. Ask for a new link.", true)
+        else if (platform.isHost) notice.value = Notice("This link is for the streamer's phone.", true) else invited.value = i; return true }
     fun saveSettings(f: (AppSettings) -> AppSettings) { settings.update(f)
         // Always the newest state: a slider saves many times in a row, and the writes may overtake each other.
         bg.launch(Dispatchers.IO) { synchronized(settings) { production.store.putSetting(SETTINGS, LiveJson.encodeToString(AppSettings.serializer(), settings.value)) } } }
@@ -487,8 +538,23 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         // One after the other, but beside the alerts: looking for an old comment in a fast chat takes a moment.
         val commands = kotlinx.coroutines.channels.Channel<Pair<CanonicalEvent, HighlightCommand>>(64, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
         launch(Dispatchers.IO) { for ((e, c) in commands) runCatching { highlight(l, e, c) }.onFailure { diag.warn("alerts", "Highlight: ${it.javaClass.simpleName} ${it.message}") } }
-        l.monitor.live.collect { e -> l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
+        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
+
+    /** Real LIVEs only are remembered: a guest in a simulation has not come. */
+    private fun guest(l: Lane, e: CanonicalEvent) { val on = guests.value; if (on.isEmpty()) return; val seen = came.value
+        val s = l.watch.see(e, on.mapTo(HashSet()) { it.handle }, buildMap { for ((h, c) in seen) c.userId?.let { put(it, h) } }) ?: return; val u = e.user!!; val name = u.nickname?.takeIf { it.isNotBlank() } ?: "@${s.handle}"
+        if (l === production) team.came(s.handle, Came(e.serverTime, u.nickname?.take(80), u.avatar?.takeIf(::picture), u.id.take(40)))
+        if (s.tell) l.alerts.guest(name, u.avatar, u.id, e.roomId, e.key, s.joined) }
+    /** The newest guest, as an example of how it looks. Nothing is stored. */
+    private fun guestExample(): Pair<String, String?> = guests.value.firstOrNull()?.let { g -> came.value[g.handle]?.let { c -> c.name?.let { it to c.avatar } } ?: ("@${g.handle}" to null) } ?: ("Dato Amir" to null)
+    /** Test: on the paired phone when it is there, because that is the screen of the LIVE. */
+    fun testGuest() = bg.launch { val (name, avatar) = guestExample()
+        val r = if (platform.isHost) peers.showGuest(GuestAsk(name, avatar)) else emptyList(); val there = r.filter { it.second == null }.map { it.first }
+        if (there.isNotEmpty()) notice.value = Notice("On the screen of ${there.joinToString(" and ")}") else { r.firstOrNull()?.let { (who, why) -> notice.value = Notice(when (why) { "NO_PERMISSION" -> "$who is not allowed to show pop-ups above TikTok. LiveRelay asks for it there under Sounds and pop-ups."; "UNSUPPORTED" -> "$who needs the newest LiveRelay first."; "OFF" -> "Pop-ups for special guests are switched off on $who."; "BUSY" -> "$who is still showing a test."; else -> "$who did not answer." }, true); return@launch }; previewAlert(AlertKind.GUEST) } }
+    private fun guestFrom(name: String, g: GuestAsk) { val s = settings.value; if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.popup.enabled || !s.alerts.guest.enabled) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION"); if (_testing.value) throw PeerError("BUSY")
+        diag.info("alerts", "$name tests the pop-up for special guests"); showGuest(g.name.take(80), g.avatar?.takeIf(::picture)) }
+    private fun showGuest(name: String, avatar: String?) = test(::trialBusy) { trial.configure(settings.value.alerts.let { it.copy(guest = it.guest.copy(enabled = true)) }); trial.guest(name, avatar, "example${samples++}", "0", null, true) }
 
     /** Moves the pop-ups and plays the sounds of one engine. Sleeps while nothing happens. */
     private fun CoroutineScope.perform(e: AlertEngine, l: Lane?) {
@@ -537,12 +603,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** Shows and plays one alert exactly as a real one, also when it is switched off, without storing anything. [instead]: ends a test that is still running. */
     fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null, instead: Boolean = false) = bg.launch {
-        if (instead) endTest(); if (kind == AlertKind.DONATION) { previewDonation(); return@launch }
+        if (instead) endTest(); if (kind == AlertKind.DONATION) { previewDonation(); return@launch }; if (kind == AlertKind.GUEST) { guestExample().let { (n, a) -> showGuest(n, a) }; return@launch }
         test(::trialBusy) {
             if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@test }
             val u = sample.users[samples % 12].copy(id = 6_700_000_000_000_000_000L + samples++); val a = settings.value.alerts
             val c = a.copy(minGiftCoins = 0, giftRules = if (giftName == null) emptyList() else listOf(GiftRule(giftName, rule))).let { if (giftName == null) it.with(kind, rule.copy(enabled = true)) else it }
-            trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER, AlertKind.DONATION -> chat(u, "") } })
+            trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER, AlertKind.DONATION, AlertKind.GUEST -> chat(u, "") } })
         }
     }
     /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */
@@ -646,5 +712,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     fun databaseBytes() = File(platform.dataDir, Mode.PRODUCTION.file).length() + File(platform.dataDir, Mode.PRODUCTION.file + "-wal").length()
 
-    companion object { const val UPDATES = "updates"; const val PAIRING = "pairing"; private const val DONATIONS_SEEN = "donations_seen"; private const val ENDED_SEEN = "ended_seen"; private const val LONGEST_VOICE = 60_000L; private const val LONGEST_VIDEO = 90_000L; private const val SETTINGS = "app_settings"; private const val VIPS = "vip_players"; private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
+    companion object { const val UPDATES = "updates"; const val PAIRING = "pairing"; private const val DONATIONS_SEEN = "donations_seen"; private const val ENDED_SEEN = "ended_seen"; private const val LONGEST_VOICE = 60_000L; private const val LONGEST_VIDEO = 90_000L; private const val SETTINGS = "app_settings"; private const val GUESTS_TOLD = "guests_told"; private const val GIVEN = "sociabuzz_given:"; const val CLOSED = "The streamer has closed the lists. They can only be changed on the phone."
+        private val TOLD_AT = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<Long>())
+        private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
 }

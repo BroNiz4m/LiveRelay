@@ -3,7 +3,9 @@ package app.liverelay.core.recovery
 import app.liverelay.core.model.*
 import app.liverelay.core.store.LiveStore
 
-data class SyncReport(val received: Int, val merged: Int, val duplicates: Int, val quarantined: Int, val insideOverlap: Int, val divergentMinutes: Int, val gapsLeft: Int, val events: List<CanonicalEvent> = emptyList())
+data class SyncReport(val received: Int, val merged: Int, val duplicates: Int, val quarantined: Int, val insideOverlap: Int, val divergentMinutes: Int, val gapsLeft: Int, val events: List<CanonicalEvent> = emptyList(),
+    /** Every gift that was new: when it was given, and its streak. */
+    val gifts: List<Pair<Long, String>> = emptyList())
 
 /**
  * Event-complete recovery (docs/RECOVERY_PROTOCOL.md §7). Every recoverable event the other app received itself is
@@ -99,14 +101,14 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
             q.insertRun(id, peerId, transport, began, store.clock(), total.received.toLong(), total.merged.toLong(), total.duplicates.toLong(), total.rejected.toLong(),
                 total.overlap.toLong(), divergent.toLong(), if (divergent > 0) "DIVERGENT" else if (gaps > 0) "GAPS_REMAIN" else "COMPLETE")
         }
-        return SyncReport(total.received, total.merged, total.duplicates, total.rejected, total.overlap, divergent, gaps, total.events)
+        return SyncReport(total.received, total.merged, total.duplicates, total.rejected, total.overlap, divergent, gaps, total.events, total.gifts)
     }
 
     private fun seen(id: String, peerId: String) = store.read { q -> q.seenKeys(id, peerId).executeAsList().map { it.event_key to it.server_time } }
 
-    private class MergeSum(val received: Int = 0, val merged: Int = 0, val duplicates: Int = 0, val rejected: Int = 0, val overlap: Int = 0, val events: List<CanonicalEvent> = emptyList()) {
+    private class MergeSum(val received: Int = 0, val merged: Int = 0, val duplicates: Int = 0, val rejected: Int = 0, val overlap: Int = 0, val events: List<CanonicalEvent> = emptyList(), val gifts: List<Pair<Long, String>> = emptyList()) {
         operator fun plus(r: app.liverelay.core.store.MergeResult) = MergeSum(received + r.inserted.size + r.duplicates + r.rejected, merged + r.inserted.size, duplicates + r.duplicates,
-            rejected + r.rejected, overlap + r.insideOverlap, if (events.size > 200) events else events + r.inserted)
+            rejected + r.rejected, overlap + r.insideOverlap, if (events.size > 200) events else events + r.inserted, r.inserted.mapNotNull { e -> e.streakKey?.takeIf { e.type == EventType.GIFT }?.let { e.serverTime to it } }.let { if (it.isEmpty()) gifts else gifts + it })
     }
 
     companion object {

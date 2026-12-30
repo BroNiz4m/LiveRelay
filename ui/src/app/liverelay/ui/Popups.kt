@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +46,10 @@ object PopupGeometry {
     /** About as high as a comment of two lines. */
     private const val COMMENT = 120f
     fun card(wide: Boolean, size: PopupSize) = (if (wide) 44f else 62f) * size.scale
+    /** The bar for a special guest is slimmer than the others. */
+    fun guest(wide: Boolean) = if (wide) 40f else 52f
+    /** How far the confetti flies from it. A window with a guest is so much taller, also when nothing else is up. */
+    fun confetti(wide: Boolean) = if (wide) 74f else 140f
     /** In the lower half the pop-ups grow upwards, so that they never leave the screen. */
     fun fromBottom(p: PopupPlace) = p.y > 0.5f
     /** Distance of the first pop-up from the left, and from the top or, with [fromBottom], from the bottom. */
@@ -68,8 +73,13 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
 }
 
 /** All pop-ups that are up. [wide]: a phone held sideways, where every pop-up is one line. */
-@Composable fun PopupStack(cards: List<AlertCard>, size: PopupSize, wide: Boolean, fromBottom: Boolean, modifier: Modifier = Modifier) = Scaled(size) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { PopupCard(c, wide) } } } }
+@Composable fun PopupStack(cards: List<AlertCard>, size: PopupSize, wide: Boolean, fromBottom: Boolean, modifier: Modifier = Modifier, /** The window ends where the pop-ups end, so it has to leave room for the confetti. */ room: Boolean = false, still: Float? = null) = Scaled(size) {
+    val guest = cards.firstOrNull { it.kind == AlertKind.GUEST }; val fly = PopupGeometry.guest(wide) + PopupGeometry.confetti(wide)
+    Box(if (room && guest != null) modifier.heightIn(min = fly.dp) else modifier, contentAlignment = if (fromBottom) Alignment.BottomStart else Alignment.TopStart) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { if (c.kind == AlertKind.GUEST) GuestBar(c, wide, fromBottom) else PopupCard(c, wide) } } }
+        if (guest != null) key(guest.id) { Confetti(wide, fromBottom, Modifier.over(fly, fromBottom), still) } } }
+/** As wide as the pop-ups and [height] high, without making the stack any larger. */
+private fun Modifier.over(height: Float, fromBottom: Boolean) = fillMaxWidth().layout { m, c -> val h = height.dp.roundToPx(); val p = m.measure(c.copy(minHeight = h, maxHeight = h)); layout(p.width, 0) { p.place(0, if (fromBottom) -h else 0) } }
 
 /** Large system text makes the pop-up a little bigger, not so big that it hides the LIVE. */
 @Composable internal fun Scaled(size: PopupSize, content: @Composable () -> Unit) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density * size.scale, d.fontScale.coerceIn(0.85f, 1.15f)), content = content) }

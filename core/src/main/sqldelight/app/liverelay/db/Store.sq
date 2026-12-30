@@ -182,6 +182,7 @@ CREATE INDEX donation_time ON donation(at);
 
 -- People chosen by a moderator to play, in the order they were chosen. One row per game ID; a removed one stays as
 -- REMOVED. command_at is TikTok's time of the last comment about this ID: an older comment that arrives late changes nothing.
+-- stamp is when the row last changed; between paired apps the later change counts. pos comes from the time as well, so both agree.
 CREATE TABLE player (
   session_id TEXT NOT NULL,
   game_id TEXT NOT NULL COLLATE NOCASE,
@@ -194,7 +195,18 @@ CREATE TABLE player (
   done_at INTEGER,
   command_at INTEGER NOT NULL,
   comment_key TEXT,
+  stamp INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (session_id, game_id)
+);
+
+-- What paired apps keep in common besides the players: VIPs, special guests, and when a guest last came. The later stamp
+-- counts. Something deleted stays as a row without a body, so that an app that was away learns of it.
+CREATE TABLE shared (
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  body TEXT,
+  stamp INTEGER NOT NULL,
+  PRIMARY KEY (kind, id)
 );
 
 CREATE TABLE setting (
@@ -351,7 +363,9 @@ DELETE FROM gifter WHERE session_id = ?;
 
 -- ---------- players ----------
 players:
-SELECT * FROM player WHERE session_id = ? AND state != 'REMOVED' ORDER BY pos;
+SELECT * FROM player WHERE session_id = ? AND state != 'REMOVED' ORDER BY pos, added_at, game_id;
+playersSince:
+SELECT * FROM player WHERE stamp > ? ORDER BY pos;
 playerById:
 SELECT * FROM player WHERE session_id = ? AND game_id = ?;
 playersFromComment:
@@ -359,9 +373,9 @@ SELECT * FROM player WHERE session_id = ? AND comment_key = ? AND state = 'WAITI
 lastPlayerPos:
 SELECT MAX(pos) FROM player WHERE session_id = ?;
 putPlayer:
-INSERT OR REPLACE INTO player(session_id, game_id, name, server, state, pos, added_by, added_at, done_at, command_at, comment_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT OR REPLACE INTO player(session_id, game_id, name, server, state, pos, added_by, added_at, done_at, command_at, comment_key, stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 setPlayerState:
-UPDATE player SET state = ?, done_at = ? WHERE session_id = ? AND game_id = ?;
+UPDATE player SET state = ?, done_at = ?, stamp = ? WHERE session_id = ? AND game_id = ?;
 -- Who was still waiting when an earlier LIVE of the same account stopped.
 earlierWaiting:
 SELECT * FROM player WHERE state = 'WAITING' AND session_id = (
@@ -372,6 +386,15 @@ commandComments:
 SELECT body FROM event WHERE session_id = ? AND type = 'CHAT' AND (body LIKE '%!%' OR body LIKE '%！%') ORDER BY server_time, seq;
 deletePlayersFor:
 DELETE FROM player WHERE session_id = ?;
+-- Players of a LIVE that only the paired app recorded.
+deleteLostPlayers:
+DELETE FROM player WHERE stamp < ? AND session_id NOT IN (SELECT id FROM session);
+
+-- ---------- shared between paired apps ----------
+allShared:
+SELECT * FROM shared;
+putShared:
+INSERT OR REPLACE INTO shared(kind, id, body, stamp) VALUES (?, ?, ?, ?);
 
 -- ---------- alerts ----------
 insertDelivery:

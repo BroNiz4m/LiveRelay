@@ -314,11 +314,12 @@ class LiveStore(
         fun ignored(why: IgnoredCommand.Why?) = _ignoredCommands.update { l -> l.filter { it.user.id != u.id }.let { rest -> if (why == null || again) rest else (listOf(IgnoredCommand(s.id, u, e.text.orEmpty().take(200), e.serverTime, why)) + rest).take(50) } }
         if (!mayCommand(u, s)) return ignored(IgnoredCommand.Why.NOT_ALLOWED)
         var problem: IgnoredCommand.Why? = null
-        for (c in commands) when (c) {
-            is PlayerCommand.Add -> { val old = q.playerById(s.id, c.gameId).executeAsOneOrNull(); if (old == null || e.serverTime > old.command_at) choose(s.id, c, old, u.nickname?.takeIf { it.isNotBlank() } ?: u.handle, e.serverTime, e.serverTime, e.key) }
+        for ((i, c) in commands.withIndex()) when (c) {
+            // The place follows from TikTok's time, so that a paired app that read the same comment comes to the same order.
+            is PlayerCommand.Add -> { val old = q.playerById(s.id, c.gameId).executeAsOneOrNull(); if (old == null || e.serverTime > old.command_at) choose(s.id, c, old, u.nickname?.takeIf { it.isNotBlank() } ?: u.handle, e.serverTime, e.serverTime, e.key, e.serverTime * PLACES + i) }
             is PlayerCommand.Remove -> {
                 val p = c.gameId?.let { q.playerById(s.id, it).executeAsOneOrNull() }?.takeIf { it.state != PlayerState.REMOVED } ?: q.players(s.id).executeAsList().filter { it.state == PlayerState.WAITING && it.name.equals(c.name, ignoreCase = true) }.singleOrNull()
-                if (p == null) problem = IgnoredCommand.Why.NOT_ON_LIST else if (e.serverTime > p.command_at) q.putPlayer(s.id, p.game_id, p.name, p.server, PlayerState.REMOVED, p.pos, p.added_by, p.added_at, null, e.serverTime, null)
+                if (p == null) problem = IgnoredCommand.Why.NOT_ON_LIST else if (e.serverTime > p.command_at) q.putPlayer(s.id, p.game_id, p.name, p.server, PlayerState.REMOVED, p.pos, p.added_by, p.added_at, null, e.serverTime, null, maxOf(e.serverTime, p.stamp + 1))
             }
             PlayerCommand.Unclear -> problem = IgnoredCommand.Why.NO_ID
         }
@@ -326,11 +327,14 @@ class LiveStore(
     }
 
     /** Somebody who waits already keeps the place and only gets a better name; somebody who played goes to the end again. */
-    private fun choose(sessionId: String, c: PlayerCommand.Add, old: Player?, by: String?, at: Long, commandAt: Long, comment: String?) {
-        val name = c.name.ifEmpty { old?.name.orEmpty() }; val server = c.server ?: old?.server
-        if (old?.state == PlayerState.WAITING) q.putPlayer(sessionId, old.game_id, name, server, old.state, old.pos, old.added_by, old.added_at, null, maxOf(commandAt, old.command_at), old.comment_key)
-        else q.putPlayer(sessionId, old?.game_id ?: c.gameId, name, server, PlayerState.WAITING, (q.lastPlayerPos(sessionId).executeAsOne().MAX ?: 0) + 1, by, at, null, maxOf(commandAt, old?.command_at ?: 0), comment)
+    private fun choose(sessionId: String, c: PlayerCommand.Add, old: Player?, by: String?, at: Long, commandAt: Long, comment: String?, pos: Long) {
+        val name = c.name.ifEmpty { old?.name.orEmpty() }; val server = c.server ?: old?.server; val stamp = maxOf(at, (old?.stamp ?: 0) + 1)
+        if (old?.state == PlayerState.WAITING) q.putPlayer(sessionId, old.game_id, name, server, old.state, old.pos, old.added_by, old.added_at, null, maxOf(commandAt, old.command_at), old.comment_key, stamp)
+        else q.putPlayer(sessionId, old?.game_id ?: c.gameId, name, server, PlayerState.WAITING, pos, by, at, null, maxOf(commandAt, old?.command_at ?: 0), comment, stamp)
     }
+    /** TikTok's clock minus ours. What is done by hand is placed among comments, which carry TikTok's time. */
+    @Volatile var serverOffset: () -> Long = { 0 }
+    private fun serverNow() = clock() + serverOffset()
 
     /** Written by a moderator, or by somebody the streamer lets act as one. The streamer's own comments do not count. */
     fun byModerator(e: CanonicalEvent) = e.user?.let { it.moderator || it.handle?.lowercase() in helpers() } == true
@@ -351,10 +355,32 @@ class LiveStore(
     /** Who was put on the list by this comment and still waits. */
     fun playersFrom(e: CanonicalEvent): List<Player> = lock.withLock { q.playersFromComment(sessionId(e.roomId), e.key).executeAsList() }
     /** Adds players by hand. Returns how many are new on the list. */
-    fun addPlayers(sessionId: String, new: List<PlayerCommand.Add>): Int = write {
-        new.count { c -> val old = q.playerById(sessionId, c.gameId).executeAsOneOrNull(); choose(sessionId, c, old, null, clock(), 0, null); old?.state != PlayerState.WAITING }
+    fun addPlayers(sessionId: String, new: List<PlayerCommand.Add>): Int = write { val now = serverNow()
+        new.count { c -> val old = q.playerById(sessionId, c.gameId).executeAsOneOrNull(); choose(sessionId, c, old, null, now, 0, null, maxOf(now * PLACES, (q.lastPlayerPos(sessionId).executeAsOne().MAX ?: 0) + 1)); old?.state != PlayerState.WAITING }
     }.also { _playersRevision.value++ }
-    fun setPlayer(sessionId: String, gameId: String, state: String) { write { q.setPlayerState(state, if (state == PlayerState.DONE) clock() else null, sessionId, gameId) }; _playersRevision.value++ }
+    fun setPlayer(sessionId: String, gameId: String, state: String) { write { val now = serverNow(); val old = q.playerById(sessionId, gameId).executeAsOneOrNull(); if (old != null && old.state != state) q.setPlayerState(state, if (state == PlayerState.DONE) now else null, maxOf(now, old.stamp + 1), sessionId, gameId) }; _playersRevision.value++ }
+
+    /** Everybody whose row changed in the last two days, for the paired apps. Older lists do not matter to anyone. */
+    fun recentPlayers(): List<Player> = lock.withLock { q.playersSince(clock() - 48 * HOUR).executeAsList() }
+    /**
+     * Rows of a paired app. The later change counts; two at the same moment are decided the same way on both sides. The time
+     * of the last command only ever rises, so a comment that one of the two reads later adds nobody a second time.
+     * Without [byHand] only what came from the chat counts, and anything else is answered with our own row, made newer.
+     * Returns who is new among those who wait, and was put there by hand.
+     */
+    fun mergePlayers(theirs: List<Player>, byHand: Boolean = true): List<Player> { if (theirs.isEmpty()) return emptyList()
+        val new = ArrayList<Player>()
+        write { for (p in theirs) { val old = q.playerById(p.session_id, p.game_id).executeAsOneOrNull()
+            fun put(x: Player) = q.putPlayer(x.session_id, x.game_id, x.name, x.server, x.state, x.pos, x.added_by, x.added_at, x.done_at, maxOf(p.command_at, old?.command_at ?: 0), x.comment_key, x.stamp)
+            when {
+                old != null && (p.stamp < old.stamp || p.stamp == old.stamp && order(p) <= order(old)) -> if (p.command_at > old.command_at) put(old)
+                !byHand && p.stamp != p.command_at -> if (old != null) put(old.copy(stamp = p.stamp + 1))
+                else -> { put(if (old == null) p else p.copy(game_id = old.game_id)); if (p.state == PlayerState.WAITING && old?.state != PlayerState.WAITING && p.comment_key == null) new += p }
+            } } }
+        _playersRevision.value++; return new
+    }
+    private fun order(p: Player) = listOf(p.state, p.pos.toString().padStart(20, '0'), p.name, p.server.orEmpty(), p.added_by.orEmpty(), "${p.added_at}", "${p.done_at}", p.comment_key.orEmpty()).joinToString("|")
+    fun forgetLostPlayers() = write { q.deleteLostPlayers(clock() - 48 * HOUR) }
 
     /** People still waiting from a LIVE of the same account that stopped not long ago: TikTok gives a restarted LIVE a new number. */
     fun earlierWaiting(sessionId: String): List<Player> = lock.withLock {
@@ -430,5 +456,7 @@ class LiveStore(
         const val ACTIVE = "ACTIVE"; const val SUSPENDED = "SUSPENDED"; const val ENDED = "ENDED"; const val INTERRUPTED = "INTERRUPTED"
         const val UNKNOWN_USER = "?"
         const val HOUR = 3_600_000L
+        /** Several people in one comment, or added in one go, keep their order. */
+        private const val PLACES = 1_000L
     }
 }

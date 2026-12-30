@@ -9,6 +9,8 @@ import java.util.concurrent.atomic.AtomicLong
 @Serializable data class Hello(
     val deviceId: String, val name: String, val platform: String, val appVersion: String,
     val protocol: List<Int>, val schemaRead: List<Int>, val dbEpoch: String,
+    /** 1: shares players, VIPs and special guests (version 1.10 and later). */
+    val team: Int = 0,
 )
 @Serializable data class Beat(
     val phase: String, val roomId: String? = null, val connected: Boolean = false, val lastServerTime: Long? = null,
@@ -18,7 +20,10 @@ import java.util.concurrent.atomic.AtomicLong
     val report: Map<String, String>? = null,
     /** The donation that is on the screen of this device right now. */
     val donation: String? = null,
-)
+) {
+    /** A LIVE is being recorded, or was until a moment ago. */
+    val recording get() = phase in setOf("CONNECTING", "CONNECTED", "RECONNECTING")
+}
 @Serializable data class Span(val from: Long, val to: Long, val open: Boolean = false)
 @Serializable data class Digest(val bucket: Long, val count: Int, val xor: String)
 @Serializable data class Summary(
@@ -35,11 +40,14 @@ import java.util.concurrent.atomic.AtomicLong
 @Serializable data class DonationAsk(val key: String, val name: String, val cents: Long, val currency: String, val message: String = "", val test: Boolean = false,
     val media: List<app.liverelay.core.donations.DonationMedia> = emptyList(), val video: Boolean = false, val stop: Boolean = false)
 
+/** Shows the pop-up for special guests once, as a test. */
+@Serializable data class GuestAsk(val name: String, val avatar: String? = null)
+
 /** Every message between the two apps. Unknown fields and unknown [t] values are ignored, so versions can differ. */
 @Serializable data class Msg(
     val t: String, val id: Long = 0, val re: Long = 0, val hello: Hello? = null, val beat: Beat? = null, val room: String? = null, val mode: String? = null,
     val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
-    val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null,
+    val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null, val team: app.liverelay.core.team.TeamMsg? = null, val guest: GuestAsk? = null,
 )
 
 class PeerError(message: String) : Exception(message)
@@ -60,7 +68,7 @@ class PeerSession(private val link: SecureLink, private val handle: suspend (Msg
         waiting[id] = answer
         try {
             send(m.copy(id = id))
-            val r = withTimeoutOrNull(timeoutMs) { answer.await() } ?: throw PeerError("The other app did not answer")
+            val r = withTimeoutOrNull(timeoutMs) { answer.await() } ?: throw PeerError(NO_ANSWER)
             r.error?.let { throw PeerError(it) }
             return r
         } finally { waiting.remove(id) }
@@ -87,4 +95,5 @@ class PeerSession(private val link: SecureLink, private val handle: suspend (Msg
     }
 
     fun close() = link.close()
+    companion object { const val NO_ANSWER = "The other app did not answer" }
 }

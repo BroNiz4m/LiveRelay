@@ -50,7 +50,7 @@ class Updater(private val manifestUrl: String, private val publicKey: String, pr
     fun set(s: UpdateState) { _state.value = s }
 
     suspend fun check(): Manifest? {
-        if (_state.value == UpdateState.NotConfigured) return null
+        if (manifestUrl.isBlank() || publicKey.isBlank()) return null
         _state.value = UpdateState.Checking
         return guard(null) {
             val body = get(manifestUrl, 256 * 1024); val sig = get("$manifestUrl.sig", 1024)

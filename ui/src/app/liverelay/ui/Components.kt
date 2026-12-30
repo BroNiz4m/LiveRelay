@@ -142,7 +142,7 @@ class Fact(val name: String, val value: String, val color: Color? = null)
         Row(Modifier.heightIn(min = if (label != null) 54.dp else if (LocalHost.current.isPhone) 48.dp else 42.dp).clip(shape).background(C.raised).border(if (focused || wrong) 1.5.dp else 1.dp, if (wrong) C.error else if (focused) C.accent else C.field, shape).padding(start = 14.dp, end = if (trailing == null) 14.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) { Icon(leading, null, Modifier.size(18.dp), tint = C.muted); Spacer(Modifier.width(10.dp)) }
             Column(Modifier.weight(1f).padding(vertical = 7.dp)) { if (named) Text(label!!, color = C.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                Box { if (value.isEmpty()) Text(if (label != null && !focused) label else hint, color = C.muted, style = style.copy(color = C.muted, fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis); Row { if (prefix.isNotEmpty() && (value.isNotEmpty() || focused)) Text(prefix, style = style); inner() } } }
+                Row { if (prefix.isNotEmpty() && (value.isNotEmpty() || focused)) Text(prefix, style = style); Box { if (value.isEmpty()) Text(if (label != null && !focused) label else hint, color = C.muted, style = style.copy(color = C.muted, fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis); inner() } } }
             trailing?.invoke() } }
 }
 @Composable fun SearchField(value: String, hint: String, modifier: Modifier = Modifier, change: (String) -> Unit) = Field(value, change, modifier, hint = hint, leading = Icons.Search, trailing = if (value.isEmpty()) null else {{ IconButton({ change("") }) { Icon(Icons.Close, "Clear search", Modifier.size(16.dp), tint = C.muted) } }})
@@ -280,8 +280,8 @@ private object Pictures {
 @OptIn(ExperimentalLayoutApi::class) @Composable fun PersonTags(b: Badges, modifier: Modifier = Modifier) { if (b != Badges()) FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
     if (b.superFan) Tag("Super Fan", C.warn, C.warnBg, Icons.StarFull); if (b.moderator) Tag("Mod", C.info, C.surface2); if (b.subscriber) Tag("Subscriber", C.link, C.tonal); b.fanLevel?.let { Tag("Fan $it", C.muted, C.off) } } }
 
-@Composable fun Avatar(name: String, url: String?, size: Int = 40) {
-    val img = picture(url); val clean = name.trimStart('@'); val (back, ink) = C.person(clean)
+@Composable fun Avatar(name: String, url: String?, size: Int = 40, colors: Pair<Color, Color>? = null) {
+    val img = picture(url); val clean = name.trimStart('@'); val (back, ink) = colors ?: C.person(clean)
     Box(Modifier.size(size.dp).clip(CircleShape).background(back), contentAlignment = Alignment.Center) {
         if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium)
         else Text(clean.takeIf { it.isNotEmpty() }?.let { it.substring(0, Character.charCount(it.codePointAt(0))) }?.uppercase() ?: "?", color = ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = (size * 0.4f).sp / LocalDensity.current.fontScale))

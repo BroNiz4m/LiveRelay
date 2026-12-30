@@ -89,8 +89,8 @@ private val chips = Arrangement.spacedBy(8.dp)
     if (export) ExportDialog(sessions, peers) { export = false }
     locked?.let { f -> var pw by remember { mutableStateOf("") }; Sheet("Password of this file", { locked = null }, { Btn("Import", { locked = null; import(f, pw) }, primary = true, enabled = pw.isNotEmpty()) }) { Field(pw, { pw = it }, Modifier.fillMaxWidth(), label = "Password", secret = true) } }
     Page {
-        Text("Two paired apps fill in what the other missed.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
-        Two({ Section("Paired apps") { Btn(if (host.isPhone) "Pair with a computer" else "Pair a phone", { pairing = true }, primary = true, icon = Icons.Link); Spacer(Modifier.height(10.dp))
+        Text("Two paired apps fill in what the other missed and keep the same lists.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
+        Two({ Section("Paired apps") { if (host.isPhone) Waiting { pairing = true } else Inviting { pairing = true }; Spacer(Modifier.height(10.dp))
             if (peers.isEmpty()) Panel { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, color = C.raised); Muted("No app is paired. LiveRelay also works on its own.", Modifier.weight(1f)) } }
             else Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, tint = if (p.online) C.link else C.muted, color = C.raised); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall); Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }
@@ -100,7 +100,8 @@ private val chips = Arrangement.spacedBy(8.dp)
                 val room = st.roomId ?: p.health?.beat?.roomId ?: sessions.firstOrNull()?.room_id
                 if (p.online && room != null) Btn("Recover now", { scope.launch { busy = true; val r = runCatching { app.recover(room, p.peerId) }; busy = false; say(r) } }, enabled = !busy, icon = Icons.Sync)
             } }
-            Line(Modifier.padding(top = 14.dp)); Toggle("Share diagnostics with paired apps", "Shows this app's connection state and counters in the other app's Diagnostics. No names, addresses or keys.", settings.shareDiagnostics) { on -> app.saveSettings { it.copy(shareDiagnostics = on) } } }
+            Line(Modifier.padding(top = 14.dp)); if (host.isPhone) { Toggle("Let my moderator change lists", "Players, VIPs and special guests. Switched off, the paired computer can only look at them.", !settings.listsLocked) { on -> app.saveSettings { it.copy(listsLocked = !on) } }; Line() }
+            Toggle("Share diagnostics with paired apps", "Shows this app's connection state and counters in the other app's Diagnostics. No names, addresses or keys.", settings.shareDiagnostics) { on -> app.saveSettings { it.copy(shareDiagnostics = on) } } }
             if (!host.isPhone) app.peers.listenProblem?.let { Banner("Phones cannot connect to this computer: $it", Tone.ERROR, Modifier.padding(top = 10.dp), Icons.Error) }
         }
         if (runs.isNotEmpty()) Section("Recovery history") { runs.filter { it.merged > 0 || it.transport == "FILE" || it.divergent > 0 }.take(15).forEach { r -> KeyValue("${Fmt.date(r.started_at)} · ${mapOf("LAN" to "local network", "Relay" to "relay", "FILE" to "file")[r.transport] ?: r.transport}", "${Fmt.n(r.merged)} recovered" + (if (r.quarantined > 0) ", ${r.quarantined} rejected" else "") + (if (r.result == "GAPS_REMAIN") ", gaps remain" else if (r.divergent > 0) ", may differ" else "")) } }
@@ -108,31 +109,47 @@ private val chips = Arrangement.spacedBy(8.dp)
             Muted("Save a LIVE to an encrypted file, send it to the other device any way you like, and import it there.")
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = chips, verticalArrangement = chips) { Btn("Export a LIVE", { export = true }, enabled = sessions.isNotEmpty() && !busy, icon = Icons.FileUpload); Btn("Import a file", { scope.launch { host.openFile("Choose a recovery file")?.let { (_, b) -> if (Bundle.needsPassword(b)) locked = b else import(b, null) } } }, enabled = !busy, icon = Icons.FileDownload) }
         }
-        Section("Different networks (optional)") {
-            Muted("Only for phone and computer on different networks."); var url by remember(settings.relayUrl) { mutableStateOf(settings.relayUrl) }
+        // The phone gets the address with the invitation.
+        if (!host.isPhone) Section("Address of your relay") {
+            Muted("Phone and computer meet there when they are on different networks. The invite link carries it, so nobody else has to know it."); var url by remember(settings.relayUrl) { mutableStateOf(settings.relayUrl) }
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(url, { url = it }, Modifier.weight(1f), hint = "https://…", wrong = url.isNotBlank() && !url.startsWith("https://")); Btn("Save", { app.saveSettings { it.copy(relayUrl = url.trim()) }; peers.forEach { app.peers.setRelay(it.peerId, url.trim()) } }, enabled = url != settings.relayUrl && (url.isBlank() || url.startsWith("https://"))) }
         }
         })
     }
 }
 
+/** On the computer: one link for the streamer, which carries everything. The short code for two people who sit beside each other stands below it. */
+@OptIn(ExperimentalLayoutApi::class) @Composable private fun Inviting(short: () -> Unit) { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val i by app.peers.invite.collectAsState(); var copied by remember(i?.pairId) { mutableStateOf(false) }; var ask by remember { mutableStateOf(false) }; val ready = Invite.usable(s.relayUrl.trim().trimEnd('/'))
+    fun copy(x: Invite) { host.copy(x.link()); copied = true }
+    if (ask) Ask("Cancel the invitation?", "The link that you sent stops working.", "Cancel invite", true, { ask = false }) { app.peers.cancelInvite() }
+    val open = i; if (open == null) { Btn("Share invite link", { copy(app.peers.createInvite(s.relayUrl)) }, primary = true, enabled = ready, icon = Icons.Link); Muted(if (ready) "Send it to the streamer. It works once, for 24 hours, also while this computer is off." else "Enter the address of your relay on this page first.", Modifier.padding(top = 7.dp)) }
+    else Panel(gap = 10.dp) { Text(if (copied) "The link is copied" else "An invite link is open", style = MaterialTheme.typography.titleSmall); Text("Paste it into a message to the streamer. Do not post it in a group: whoever opens it first is paired.", style = MaterialTheme.typography.bodyMedium)
+        Muted("Valid until ${Fmt.date(open.expiresAt)}, for one phone. You may close LiveRelay: pairing finishes when it is open again."); FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Copy the link", { copy(open) }, primary = true, icon = if (copied) Icons.Check else Icons.ContentCopy); Btn("Cancel invite", { ask = true }, danger = true) } }
+    TextBtn("Pair with a short code instead", short, Modifier.padding(top = 4.dp)) }
+
+/** On the phone: where the link goes, and what happens to it. */
+@Composable private fun Waiting(enter: () -> Unit) { val app = LocalApp.current; val i by app.peers.waiting.collectAsState(); val refused by app.peers.refused.collectAsState(); val w = i
+    if (refused != null) Banner(refused!!, Tone.WARN, Modifier.padding(bottom = 10.dp), Icons.Warning, close = { app.peers.refusalSeen() })
+    if (w == null) Btn("Pair with a computer", enter, primary = true, icon = Icons.Link)
+    else Panel(gap = 8.dp) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp); Text("Waiting for the other device", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall) }; Muted("Pairing finishes by itself as soon as LiveRelay is open there. Valid until ${Fmt.date(w.expiresAt)}."); Btn("Cancel", { app.peers.forgetInvite() }) } }
+
 @Composable private fun PairDialog(close: () -> Unit) {
     val app = LocalApp.current; val host = LocalHost.current; val scope = rememberCoroutineScope(); val peers by app.peers.peers.collectAsState(); val before = remember { peers.map { it.peerId } }; var error by remember { mutableStateOf<String?>(null) }; var busy by remember { mutableStateOf(false) }; var code by remember { mutableStateOf("") }; var copied by remember { mutableStateOf(false) }
     val offer = remember { if (host.isPhone) null else app.peers.offer(app.settings.value.relayUrl) }; val now by rememberTick(offer != null)
-    LaunchedEffect(peers) { peers.firstOrNull { it.peerId !in before }?.let { app.notice.value = Notice("Paired with ${it.name}"); close() } }
-    fun use(c: String) { if (busy) return; busy = true; error = null; scope.launch { runCatching { app.pair(c) }.onFailure { error = it.message }; busy = false } }
-    fun leave() { if (offer != null) app.peers.cancelOffer(); close() }; val settings by app.settings.collectAsState(); val sameWifi = if (settings.relayUrl.isBlank()) " Use the same Wi-Fi." else ""
+    LaunchedEffect(peers) { peers.firstOrNull { it.peerId !in before }?.let { app.notice.value = Notice("The two devices are paired"); close() } }
+    fun use(c: String) { if (busy) return; if (app.openInvite(c)) { close(); return }; busy = true; error = null; scope.launch { runCatching { app.pair(c) }.onFailure { error = it.message }; busy = false } }
+    fun leave() { if (offer != null) app.peers.cancelOffer(); close() }; val settings by app.settings.collectAsState(); val far = settings.relayUrl.isNotBlank()
     Sheet(if (host.isPhone) "Pair with a computer" else "Pair a phone", ::leave, { TextBtn("Cancel", ::leave) }, null) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (offer != null) { val left = (offer.expiresAt - now) / 1000; val pretty = ShortCode.pretty(offer.short)
-                if (left > 0 && app.peers.offerActive) { Muted("On the phone open Settings, Pairing, Pair with a computer, and type this code.$sameWifi")
+                if (left > 0 && app.peers.offerActive) { Muted("On the phone open Settings, Pairing, Pair with a computer, and type this code." + if (far) " Phones that were never connected with this computer need the invite link." else " Without a relay both have to be in the same network.")
                     Row(Modifier.fillMaxWidth().background(C.surface2, MaterialTheme.shapes.medium).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { SelectionContainer(Modifier.weight(1f)) { Text(pretty, color = C.link, style = MaterialTheme.typography.displaySmall.copy(letterSpacing = 1.5.sp), maxLines = 1, softWrap = false) }; Btn(if (copied) "Copied" else "Copy", { host.copy(pretty); copied = true }, icon = if (copied) Icons.Check else Icons.ContentCopy, color = C.raised) }
                     Muted("Works once, for ${left / 60}:${"%02d".format(left % 60)}. If Windows asks about the firewall, allow private networks."); Text("Or scan it", style = MaterialTheme.typography.titleSmall)
                     val m = remember { host.qr(offer.code()) }; Canvas(Modifier.size(210.dp).align(Alignment.CenterHorizontally).background(Color.White, MaterialTheme.shapes.large).padding(14.dp).semantics { contentDescription = "Pairing code" }) { val u = size.width / m.size; m.forEachIndexed { y, r -> r.forEachIndexed { x, on -> if (on) drawRect(Color.Black, Offset(x * u, y * u), Size(u + 0.5f, u + 0.5f)) } } }
                 } else Banner("This code has expired. Close this window and start again.", Tone.WARN, icon = Icons.Warning)
             } else {
-                Muted("On the computer open Pairing, Pair a phone.$sameWifi")
-                Field(code, { code = it }, Modifier.fillMaxWidth(), label = "Code", hint = "K7QM-4XRD", keyboard = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go), actions = KeyboardActions(onGo = { if (code.isNotBlank()) use(code) }))
+                Muted("Paste the link your moderator sent you, or type the code that the computer shows.")
+                Field(code, { code = it }, Modifier.fillMaxWidth(), label = "Link or code", hint = "https://… or K7QM-4XRD", keyboard = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go), actions = KeyboardActions(onGo = { if (code.isNotBlank()) use(code) }))
                 Btn("Pair", { use(code) }, Modifier.fillMaxWidth(), primary = true, enabled = !busy && code.isNotBlank()); if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Btn("Scan the code instead", { scope.launch { host.scanCode()?.let { use(it) } } }, Modifier.fillMaxWidth(), enabled = !busy, icon = Icons.QrCode)
             }
@@ -222,6 +239,7 @@ private val chips = Arrangement.spacedBy(8.dp)
                     Column(Modifier.weight(1f).clickable(onClickLabel = "Change ${k.label}") { edit = k }.padding(vertical = 9.dp)) { Text(k.label, style = MaterialTheme.typography.titleSmall)
                         if (r.sound.isNotEmpty()) Muted("Sound: ${SoundLibrary.name(r.sound)}") else Row(Modifier.clickable(!busy) { add(k) }.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Add, null, Modifier.size(15.dp), tint = C.link); Text(if (k.needsSound) "Add a sound to switch it on" else "Add a sound", Modifier.padding(start = 5.dp), color = C.link, style = MaterialTheme.typography.labelLarge) } }
                     ends(k, r.sound.isNotEmpty() || !k.needsSound) { v -> if (v && k.needsSound && r.sound.isEmpty()) add(k) else app.saveAlerts { it.with(k, r.copy(enabled = v)) } } }; Line() }
+                Row(Modifier.fillMaxWidth().heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) { val k = AlertKind.GUEST; Column(Modifier.weight(1f).clickable(onClickLabel = "Change ${k.label}") { edit = k }.padding(vertical = 9.dp)) { Text(k.label, style = MaterialTheme.typography.titleSmall); Muted(if (a.guest.sound.isEmpty()) "Pop-up with confetti, no sound" else "Sound: ${SoundLibrary.name(a.guest.sound)}") }; ends(k, true) { v -> app.saveAlerts { it.with(k, it.guest.copy(enabled = v)) } } }; Line()
                 Row(Modifier.fillMaxWidth().heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) { val k = AlertKind.PLAYER; Column(Modifier.weight(1f).padding(vertical = 9.dp)) { Text(k.label, style = MaterialTheme.typography.titleSmall); Muted("Pop-up without a sound when a moderator chooses a player") }; ends(k, true) { v -> app.saveAlerts { it.with(k, it.player.copy(enabled = v)) } } }; Line()
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
         }, { PopupSettings(); CommentSettings() }, {

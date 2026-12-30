@@ -19,6 +19,7 @@ import app.liverelay.core.app.AppCore
 import app.liverelay.core.monitor.Monitor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 class App : Application() {
@@ -49,6 +50,7 @@ class App : Application() {
         runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) = c.networkBack() }) }
         scope.launch(Dispatchers.Main) { try { PopupOverlay(this@App, c).start(scope) } catch (e: Exception) { c.diag.warn("popup", "Pop-ups are not available: ${e.message}") } }
         scope.launch(Dispatchers.IO) { c.start() }
+        scope.launch { c.peers.waiting.map { it != null }.distinctUntilChanged().collect(::meetNowAndThen) }
     }
     fun wanted() = core?.production?.store?.setting(Monitor.INTENT) != null
 
@@ -67,14 +69,24 @@ class App : Application() {
     fun versionSeen() { runCatching { getSystemService(NotificationManager::class.java).cancel(NEW) } }
     /** Twice a day, whether or not the app is open. Android chooses the moment, and there has to be a connection. */
     private fun lookNowAndThen() { runCatching { val j = getSystemService(JobScheduler::class.java); if (j.getPendingJob(NEW) == null) j.schedule(JobInfo.Builder(NEW, ComponentName(this, UpdateJob::class.java)).setPeriodic(12 * 3_600_000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build()) } }
+    /** While an invitation waits for a computer that is switched off: looks every quarter of an hour, also with LiveRelay closed. */
+    private fun meetNowAndThen(on: Boolean) { runCatching { val j = getSystemService(JobScheduler::class.java); if (!on) j.cancel(MEET) else if (j.getPendingJob(MEET) == null) j.schedule(JobInfo.Builder(MEET, ComponentName(this, InviteJob::class.java)).setPeriodic(15 * 60_000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build()) } }
     fun attention(title: String, text: String) { runCatching { getSystemService(NotificationManager::class.java).notify(2, NotificationCompat.Builder(this, ATTENTION).setSmallIcon(R.drawable.ic_stat).setContentTitle(title).setContentText(text).setContentIntent(open(this)).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build()) } }
 
     companion object {
-        const val RECORDING = "recording"; const val ATTENTION = "attention"; const val UPDATES = "updates"; const val PAGE = "page"; private const val NEW = 4
+        const val RECORDING = "recording"; const val ATTENTION = "attention"; const val UPDATES = "updates"; const val PAGE = "page"; private const val NEW = 4; const val MEET = 5
         fun open(c: Context, page: String? = null): PendingIntent = PendingIntent.getActivity(c, if (page == null) 0 else 1, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(PAGE, page), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }
 val Context.app get() = applicationContext as App
+
+/** Keeps an invitation alive while LiveRelay is closed: a minute at the relay, where the computer waits if it is there. */
+class InviteJob : JobService() {
+    private var work: Job? = null
+    override fun onStartJob(p: JobParameters): Boolean { val c = app.core ?: return false
+        work = app.scope.launch { try { withContext(Dispatchers.IO) { c.peers.start() }; withTimeoutOrNull(60_000) { c.peers.waiting.first { it == null }; delay(5_000) /* the lists come along */ }; if (c.peers.waiting.value == null) app.getSystemService(JobScheduler::class.java).cancel(App.MEET) } finally { jobFinished(p, false) } }; return true }
+    override fun onStopJob(p: JobParameters): Boolean { work?.cancel(); return true }
+}
 
 /** Looks for a new version while LiveRelay is closed. Nothing is downloaded or installed. */
 class UpdateJob : JobService() {

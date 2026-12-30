@@ -78,7 +78,7 @@ class PeerNetworkTest {
     @Test fun `a short code pairs without saying anything about the computer`() = net { s, t, d ->
         val pc = Node(memoryStore("B"), true, t, d, s, ROOM); val phone = Node(memoryStore("A"), false, 0, d, s, ROOM); pc.m.start(); phone.m.start(); delay(100)
         val o = pc.m.offer("https://relay.example.dev"); assertEquals(8, o.short.length); assertTrue(o.short != pc.m.offer().short, "every code is new"); assertFalse("PC" in o.code()); assertFalse(Crypto.b64("PC".toByteArray()) in o.code())
-        assertFailsWith<PeerError> { phone.m.accept(o.short) }.let { assertTrue("on this Wi-Fi" in it.message!!, "an older code finds nobody: ${it.message}") }
+        assertFailsWith<PeerError> { phone.m.accept(o.short) }.let { assertTrue("ask for an invite link" in it.message!!, "an older code finds nobody: ${it.message}") }
         val code = pc.m.offer().short; val wrong = code.take(4) + if (code.endsWith("2222")) "3333" else "2222"
         assertFailsWith<PeerError> { phone.m.accept(wrong) }.let { assertTrue("not right" in it.message!!, it.message) }; assertTrue(phone.m.peers.value.isEmpty()); assertTrue(pc.m.offerActive)
         assertEquals("PC", phone.m.accept(" ${ShortCode.pretty(code).lowercase()} ")); assertEquals("PC", phone.m.online().name); assertEquals("Phone", pc.m.online().name); assertFalse(pc.m.offerActive)

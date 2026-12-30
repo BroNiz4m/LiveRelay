@@ -44,7 +44,7 @@ import kotlinx.coroutines.delay
             Row(Modifier.fillMaxWidth().padding(start = side, end = side, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("${Fmt.n(list.waiting.size)} waiting", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Btn("Add", { adding = true }, primary = true, enabled = list.sessionId != null, icon = Icons.Add); IconBtn(Icons.Settings, "Commands and who can use them") { setup = true } }
-            Column(Modifier.padding(horizontal = side)) { val gap = Modifier.padding(bottom = 10.dp)
+            Column(Modifier.padding(horizontal = side)) { val gap = Modifier.padding(bottom = 10.dp); ListsClosed(gap)
                 if (problem != null) Banner(problem(problem), Tone.WARN, gap, Icons.Warning, "Close", true, { lane.store.forgetIgnored(problem.user.id) })
                 if (list.earlier.isNotEmpty()) Banner(if (list.earlier.size == 1) "${list.earlier[0].displayName} was still waiting when the last LIVE stopped." else "${list.earlier.size} players were still waiting when the last LIVE stopped.", Tone.INFO, gap, Icons.History, "Bring here", true, { app.bringPlayers() })
                 if (refused.isNotEmpty() && list.waiting.isEmpty() && list.done.isEmpty()) Banner((if (refused.size == 1) "${who(refused[0].user)} wrote a command, but has no moderator mark." else "${refused.size} people without a moderator mark wrote a command."), Tone.INFO, gap, Icons.Info, "Choose", true, { setup = true }) }
@@ -53,7 +53,8 @@ import kotlinx.coroutines.delay
                     if (list.waiting.isEmpty()) item { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { Empty(if (list.sessionId == null) "No LIVE right now" else "Nobody is waiting", "When a moderator or the owner of the LIVE writes this in the chat, the player appears here:", icon = Icons.SportsEsports)
                         Text("${PlayerCommands.ADD} Akim 737373737", Modifier.background(C.tonal, MaterialTheme.shapes.small).padding(horizontal = 16.dp, vertical = 11.dp), color = C.link, style = MaterialTheme.typography.titleSmall); Spacer(Modifier.height(24.dp)) } }
                     itemsIndexed(list.waiting, key = { _, p -> "w" + p.game_id }) { i, p -> PlayerRow("${i + 1}", p, list.vip(p), inner, i == 0, { open = p }) { Btn("Done", { app.setPlayer(p.game_id, PlayerState.DONE) }, primary = i == 0) } }
-                    if (!wide) played(list, side, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) } } }
+                    if (!wide) played(list, side, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) }
+                    if (list.waiting.isNotEmpty() || list.done.isNotEmpty()) item { SharedState(Modifier.padding(start = if (wide) 20.dp else side, end = side, top = 14.dp)) } } }
                 if (!wide) waiting(Modifier.fillMaxSize()) else { val card = MaterialTheme.shapes.large
                     waiting(Modifier.weight(3f).fillMaxHeight().clip(card).border(1.dp, C.border, card)); Listing(Modifier.weight(2f).fillMaxHeight().clip(card).background(C.surface), padding = PaddingValues(bottom = 12.dp)) { played(list, 20.dp, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) } } }
             }
@@ -148,13 +149,14 @@ private fun vipEndsSoon(v: Vip) = v.matches?.let { it <= 1 } ?: (Vips.daysLeft(v
     val shown = if (find.isBlank()) all else all.filter { it.name.contains(find.trim(), true) || it.note.contains(find.trim(), true) || Vips.nameKey(find).let { k -> k.isNotEmpty() && k in Vips.nameKey(it.name) } }; val (active, ended) = shown.partition { it.active(at) }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = side, end = side, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) { Text(all.count { it.active(at) }.let { "${Fmt.n(it)} ${if (it == 1) "VIP" else "VIPs"}" }, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1); Btn("Add a VIP", { adding = true }, primary = true, icon = Icons.Add) }
+        ListsClosed(Modifier.padding(start = side, end = side, bottom = 10.dp))
         if (all.size > 8) SearchField(find, "Name or note", Modifier.fillMaxWidth().padding(start = side, end = side, bottom = 8.dp)) { find = it }
         Listing(Modifier.fillMaxWidth().weight(1f)) {
             if (all.isEmpty()) item { Empty("No VIPs yet", "Players who go first, for some days or a number of matches.", icon = Icons.Star) }
             else if (shown.isEmpty()) item { Empty("Nobody found", "No VIP has this name or note.", icon = Icons.Search) }
             items(active.size, key = { "v" + active[it].id }) { i -> VipRow(active[i], true, side - 8.dp, { edit = active[i] }) { app.useVipMatch(active[i].id) } }
             if (ended.isNotEmpty()) { item { Section("Ended · ${Fmt.n(ended.size)}", Modifier.padding(start = side, end = side, top = 14.dp)) {} }; items(ended.size, key = { "e" + ended[it].id }) { i -> VipRow(ended[i], false, side - 8.dp, { edit = ended[i] }) {} } }
-            if (all.isNotEmpty()) item { Muted("Kept on this ${if (LocalHost.current.isPhone) "phone" else "computer"} only.", Modifier.padding(horizontal = side, vertical = 14.dp)) }
+            if (all.isNotEmpty()) item { SharedState(Modifier.padding(horizontal = side, vertical = 14.dp)) }
         }
     }
 }

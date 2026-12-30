@@ -100,7 +100,9 @@ class MainActivity : ComponentActivity() {
         setContent { LrTheme(core, host) { val dark = C.dark; LaunchedEffect(dark) { bars(dark); window.setBackgroundDrawable(ColorDrawable(C.bg.toArgb())) }; Box { PhoneUi(); InAppPopups() } } }
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); goTo(i) }
-    private fun goTo(i: Intent?) { i?.getStringExtra(App.PAGE)?.let { app.core?.goTo?.value = it } }
+    private fun goTo(i: Intent?) { i?.getStringExtra(App.PAGE)?.let { app.core?.goTo?.value = it }
+        // From the page behind an invite link. It can come from anywhere, so all it does is ask.
+        if (i?.action == Intent.ACTION_VIEW && i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) i.data?.takeIf { it.scheme == "liverelay" && it.host == "invite" }?.let { app.core?.openInvite(it.toString()) } }
     override fun onStart() { super.onStart(); app.onScreen = true; app.core?.let { c -> c.look(); app.scope.launch { c.installDue() } } }
     override fun onStop() { app.onScreen = false; super.onStop() }
     /** Clock and battery have to be readable on the colour LiveRelay draws behind them. */
@@ -109,7 +111,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Page(val title: String, val icon: ImageVector) {
     Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Testing("Testing", Icons.Science), Settings("Settings", Icons.Settings),
-    Sociabuzz("Sociabuzz", Icons.Heart), Sessions("Sessions", Icons.History), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Alerts("Sounds and pop-ups", Icons.VolumeUp), Background("Background recording", Icons.Shield), Recovery("Pairing", Icons.Sync), Updates("Updates", Icons.SystemUpdate), Diagnostics("Diagnostics", Icons.MonitorHeart), Data("Connection and data", Icons.Data)
+    Sociabuzz("Sociabuzz", Icons.Heart), Sessions("Sessions", Icons.History), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Guests("Special guests", Icons.Confetti), Alerts("Sounds and pop-ups", Icons.VolumeUp), Background("Background recording", Icons.Shield), Recovery("Pairing", Icons.Sync), Updates("Updates", Icons.SystemUpdate), Diagnostics("Diagnostics", Icons.MonitorHeart), Data("Connection and data", Icons.Data)
 }
 private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Gifters, Page.Settings)
 
@@ -127,14 +129,14 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Gi
             TopAppBar({ Row(verticalAlignment = Alignment.CenterVertically) { if (page == Page.Dashboard) Image(rememberVectorPainter(Icons.Mark), null, Modifier.padding(end = 9.dp).size(36.dp)); Text(if (page == Page.Dashboard) "LiveRelay" else if (person != null) "Gifter" else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = C.bg, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
                 navigationIcon = { if (child) IconButton(::back) { Icon(Icons.ArrowBack, "Back") } },
-                actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Sessions, Page.Activity, Page.Analytics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; mods = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
+                actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Guests, Page.Sessions, Page.Activity, Page.Analytics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; mods = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
         }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
             Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
                 if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
-                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
+                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
                     Page.Dashboard -> DashboardScreen({ top = false; go(Page.Gifters) }, { top = true; go(Page.Gifters) }, { mods = false; go(Page.Activity) }, { mods = true; go(Page.Activity) }, { go(Page.Sessions) }) { g -> go(Page.Gifters); person = g.user_id }
                     Page.Gifters -> GiftersScreen(top, { top = it }, person) { person = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(mods); Page.Analytics -> AnalyticsScreen()
-                    Page.Sociabuzz -> SociabuzzScreen(); Page.Alerts -> AlertsScreen(); Page.Background -> BackgroundScreen(); Page.Recovery -> RecoveryScreen(); Page.Updates -> UpdatesScreen(); Page.Diagnostics -> DiagnosticsScreen()
+                    Page.Guests -> GuestsScreen(); Page.Sociabuzz -> SociabuzzScreen(); Page.Alerts -> AlertsScreen(); Page.Background -> BackgroundScreen(); Page.Recovery -> RecoveryScreen(); Page.Updates -> UpdatesScreen(); Page.Diagnostics -> DiagnosticsScreen()
                     Page.Data -> Scrolling(gap = 20.dp) { DataSettings() }
                 } } }
             }

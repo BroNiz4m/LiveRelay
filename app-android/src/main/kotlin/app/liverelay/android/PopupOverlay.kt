@@ -165,7 +165,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
 
     /** Not called Content: inside a ComposeView that name means the view's own content, which would then draw itself without end. */
     @Composable private fun Drawn() { val l = look.value; val cards by core.popups.collectAsState()
-        if (l.placing) PlacingCard(l.popup.size, l.wide, { core.placing.value = false }, Modifier.fillMaxWidth()) else PopupStack(cards, l.popup.size, l.wide, PopupGeometry.fromBottom(l.popup.place(l.wide)), Modifier.fillMaxWidth()) }
+        if (l.placing) PlacingCard(l.popup.size, l.wide, { core.placing.value = false }, Modifier.fillMaxWidth()) else PopupStack(cards, l.popup.size, l.wide, PopupGeometry.fromBottom(l.popup.place(l.wide)), Modifier.fillMaxWidth(), true) }
 
     private fun remove() { leaving = null; view?.let { v -> runCatching { windows.removeViewImmediate(v) } }; owner?.stop(); view = null; params = null; owner = null }
 

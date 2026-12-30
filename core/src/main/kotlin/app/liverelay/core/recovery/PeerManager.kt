@@ -1,11 +1,15 @@
 package app.liverelay.core.recovery
 
 import app.liverelay.core.diag.Diagnostics
+import app.liverelay.core.model.LiveJson
 import app.liverelay.core.model.Versions
 import app.liverelay.core.store.LiveStore
+import app.liverelay.core.team.Shared
+import app.liverelay.core.team.TeamMsg
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.Serializable
 import java.net.*
 import java.util.concurrent.ConcurrentHashMap
 
@@ -14,7 +18,16 @@ fun interface RelayDialer { suspend fun connect(relayUrl: String, mailbox: Strin
 data class PeerStatus(
     val peerId: String, val name: String, val online: Boolean = false, val transport: String? = null, val hello: Hello? = null, val health: PeerHealth? = null,
     val problem: String? = null, val syncing: Boolean = false, val lastSyncAt: Long? = null, val lastReport: SyncReport? = null, val relayUrl: String? = null,
+    /** The other app keeps the lists together with this one. False while it is away, and for versions before 1.10. */
+    val team: Boolean = false,
+    /** It has heard of every change made here. */
+    val told: Boolean = false,
+    /** The streamer lets nobody else change the lists. Remembered while the phone is away. */
+    val locked: Boolean = false,
 )
+
+/** What a connection needs to know about the lists that paired apps keep together. */
+class TeamSide(val records: () -> List<Shared>, val locked: () -> Boolean, /** From the app with this name. */ val take: (String, List<Shared>) -> Unit)
 
 /** The code shown as a QR. It works once and for five minutes; the lasting secret is created during pairing. */
 data class PairingOffer(val pairId: String, val secret: ByteArray, val port: Int, val hosts: List<String>, val relay: String?, val expiresAt: Long,
@@ -48,6 +61,14 @@ class PeerManager(
     private val showDonation: (String, DonationAsk) -> Unit = { _, _ -> throw PeerError("OFF") },
     /** The paired app shares its connection to Sociabuzz. */
     private val takeSociabuzz: (String, app.liverelay.core.donations.DonationSetup) -> Unit = { _, _ -> throw PeerError("OFF") },
+    private val team: TeamSide? = null,
+    private val showGuest: (String, GuestAsk) -> Unit = { _, _ -> throw PeerError("OFF") },
+    /** What was missed in this room has just arrived. */
+    private val recovered: (String, SyncReport) -> Unit = { _, _ -> },
+    /** The invitation this phone waited with has been used: paired with the computer of this name. */
+    private val joined: (Invite, String) -> Unit = { _, _ -> },
+    /** How often to say that we are here while neither app records. The relay sleeps in between, which costs nothing. */
+    private val idleBeatMs: Long = 60_000,
 ) {
     private val engine = SyncEngine(store)
     private val _peers = MutableStateFlow<List<PeerStatus>>(emptyList())
@@ -61,7 +82,10 @@ class PeerManager(
     @Volatile var listenProblem: String? = null; private set
     val port: Int? get() = server?.localPort
 
-    private class Active(val session: PeerSession, val wake: Channel<Unit> = Channel(Channel.CONFLATED), val lock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) { @Volatile var hello: Hello? = null }
+    private class Active(val session: PeerSession, val wake: Channel<Unit> = Channel(Channel.CONFLATED), val lock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) { @Volatile var hello: Hello? = null
+        val pulse = Channel<Unit>(Channel.CONFLATED); val tell = Channel<Unit>(Channel.CONFLATED)
+        /** The newest version of each thing that the other app has, as far as we know. */
+        val heard = ConcurrentHashMap<String, Long>(); @Volatile var heardLocked: Boolean? = null }
 
     @Synchronized fun start() {
         if (job != null) return
@@ -69,6 +93,8 @@ class PeerManager(
         reload()
         if (host) startHost(CoroutineScope(scope.coroutineContext + j))
         store.read { it.activePeers().executeAsList() }.forEach { p -> if (p.role == CLIENT || p.relay_url != null) dial(p.peer_id) }
+        if (host) store.setting(OPEN)?.let { runCatching { LiveJson.decodeFromString(OpenInvite.serializer(), it) }.getOrNull() }?.let { if (clock() < it.expiresAt) open(it) else store.putSetting(OPEN, null) }
+        else store.setting(WAITING)?.let(Invite::parse)?.let(::wait)
     }
 
     @Synchronized fun stop() {
@@ -77,11 +103,13 @@ class PeerManager(
         live.values.forEach { it.session.close() }
     }
 
-    private fun reload() { val old = _peers.value.associateBy { it.peerId }; _peers.value = store.read { it.activePeers().executeAsList() }.map { (old[it.peer_id] ?: PeerStatus(it.peer_id, it.name)).copy(name = it.name, relayUrl = it.relay_url) } }
+    private fun reload() { val old = _peers.value.associateBy { it.peerId }; _peers.value = store.read { it.activePeers().executeAsList() }.map { (old[it.peer_id] ?: PeerStatus(it.peer_id, it.name, locked = store.setting(LOCKED + it.peer_id) != null)).copy(name = it.name, relayUrl = it.relay_url) } }
     private fun update(id: String, f: (PeerStatus) -> PeerStatus) = _peers.update { l -> l.map { if (it.peerId == id) f(it) else it } }
 
     /** Wakes the sync loop, for example right after monitoring reconnected. */
     fun nudge() = live.values.forEach { it.wake.trySend(Unit) }
+    /** Something on the lists that are kept together has changed. */
+    fun tell() = live.values.forEach { it.tell.trySend(Unit) }
 
     private val networkBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Tries paired apps again at once instead of after the usual pause. */
@@ -117,7 +145,7 @@ class PeerManager(
             }
         } catch (e: Exception) { last = e; currentCoroutineContext().ensureActive() }
         throw PeerError(when (last) { is UnauthorizedPeer -> "The code has expired. Create a new one."; null -> "The code contains no usable address"
-            else -> "The computer could not be reached. Check that both are on the same Wi-Fi and that Windows Firewall allows LiveRelay." })
+            else -> "The computer could not be reached. If it is on another network, ask for an invite link instead." })
     }
 
     private suspend fun pairAsClient(secure: SecureLink, h: String?, port: Int?, relayUrl: String?): String = coroutineScope {
@@ -126,7 +154,7 @@ class PeerManager(
         val r = try { s.request(Msg("PAIR", hello = hello()), 10_000) } finally { s.close() }
         run.join()
         val name = r.hello?.name?.take(60) ?: "Computer"
-        store.update { it.putPeer(secure.pairId, CLIENT, name, r.secret ?: throw PeerError("The other app sent no key"), h, port?.toLong(), relayUrl, clock()) }
+        store.update { it.putPeer(secure.pairId, CLIENT, name, r.secret ?: throw PeerError("The other app sent no key"), h, port?.toLong(), relayUrl, clock()) }; replaces(secure.pairId, r.hello)
         diag.info("recovery", "Paired with $name")
         reload(); if (job != null) dial(secure.pairId)
         name
@@ -147,16 +175,72 @@ class PeerManager(
         repeat(2) { if (at == null) discover("LRQ2".toByteArray() + ShortCode.place(code).toByteArray()) { h, port -> at = h to port }?.let { l -> pair(l, at?.first, at?.second)?.let { return it } } }
         if (!wrong && relayUrl != null && relay != null) try { withTimeout(20_000) { relay.connect(relayUrl, ShortCode.mailbox(code)) }.let { l -> pair(l, null, null)?.let { return it } } } catch (e: Exception) { currentCoroutineContext().ensureActive(); diag.info("recovery", "Short code: ${e.message}") }
         throw PeerError(when { wrong -> "This code is not right. Compare it with the one on the computer, or make a new one there."
-            relayUrl == null -> "No computer with this code was found on this Wi-Fi. On different networks, connect Sociabuzz on both first."
-            else -> "No computer with this code was found. Keep the code open on the computer and try again." })
+            relayUrl == null -> "No computer with this code was found. If it is on another network, ask for an invite link instead."
+            else -> "No computer with this code was found. Keep the code open on the computer and try again, or ask for an invite link." })
     }
 
     fun unpair(peerId: String) {
         store.update { it.revokePeer(clock(), peerId) }
-        dialers.remove(peerId)?.cancel(); live.remove(peerId)?.session?.close(); reload()
+        dialers.remove(peerId)?.cancel(); live.remove(peerId)?.session?.close(); reload(); if (open?.pairId == peerId) cancelInvite()
+        store.putSetting(LOCKED + peerId, null); store.putSetting(DEVICE + peerId, null)
         diag.info("recovery", "Pairing removed")
     }
+    /** Paired once more with a device we know: the old pairing would only be a second entry for the same device. */
+    private fun replaces(peerId: String, h: Hello?) { val device = h?.deviceId ?: return; store.read { it.activePeers().executeAsList() }.filter { it.peer_id != peerId && store.setting(DEVICE + it.peer_id) == device }.forEach { unpair(it.peer_id) }; store.putSetting(DEVICE + peerId, device) }
     fun setRelay(peerId: String, url: String?) { store.update { it.setPeerRelay(url?.takeIf { u -> u.isNotBlank() }, peerId) }; reload(); if (job != null) dial(peerId) }
+
+    // ------------------------------------------------------------------ invitations
+
+    /** [by] and [key]: the phone that has used it and the secret it was given. If the answer got lost on the way, the same phone may ask again. */
+    @Serializable private data class OpenInvite(val pairId: String, val secret: String, val relay: String, val expiresAt: Long, val by: String? = null, val key: String? = null) {
+        fun invite() = Invite(pairId, Crypto.unb64(secret), relay, expiresAt) }
+    @Volatile private var open: OpenInvite? = null
+    private var inviting: Job? = null
+    private val _invite = MutableStateFlow<Invite?>(null)
+    /** Computer: the invitation that nobody has used yet. */
+    val invite: StateFlow<Invite?> = _invite
+
+    /** Computer: makes an invitation and waits for the phone at the relay, also after a restart, until it is used or its time is over. */
+    @Synchronized fun createInvite(relayUrl: String): Invite {
+        val url = relayUrl.trim().trimEnd('/'); require(Invite.usable(url)) { "The address of the relay is not right" }
+        val o = OpenInvite(Crypto.b64(Crypto.random(16)), Crypto.b64(Crypto.random(32)), url, clock() + Invite.VALID_MS); keep(o); open(o); return o.invite()
+    }
+    @Synchronized fun cancelInvite() { inviting?.cancel(); inviting = null; keep(null) }
+    private fun keep(o: OpenInvite?) { open = o; _invite.value = o?.takeIf { it.by == null }?.invite(); store.putSetting(OPEN, o?.let { LiveJson.encodeToString(OpenInvite.serializer(), it) }) }
+    @Synchronized private fun open(o: OpenInvite) {
+        open = o; _invite.value = o.takeIf { it.by == null }?.invite(); inviting?.cancel(); val parent = job ?: return; val dialer = relay ?: return
+        val same = PairingOffer(o.pairId, Crypto.unb64(o.secret), 0, emptyList(), o.relay, o.expiresAt)
+        inviting = CoroutineScope(scope.coroutineContext + parent).launch(Dispatchers.IO) { var n = 0
+            while (open?.pairId == o.pairId && clock() < o.expiresAt) {
+                try { withTimeoutOrNull(o.expiresAt - clock()) { serveHost(dialer.connect(o.relay, mailbox(same.secret)), same) }; n = 0 } catch (e: CancellationException) { throw e } catch (e: Exception) { diag.info("recovery", "Invitation: ${e.message}") }
+                if (withTimeoutOrNull(retryMs[n.coerceAtMost(retryMs.lastIndex)]) { networkBack.first() } != null) n = 0 else n++
+            }
+            if (open?.pairId == o.pairId) keep(null)
+        }
+    }
+
+    private val _waiting = MutableStateFlow<Invite?>(null)
+    /** Phone: the invitation that was accepted while the computer was away. */
+    val waiting: StateFlow<Invite?> = _waiting
+    private val _refused = MutableStateFlow<String?>(null)
+    /** Phone: why the last invitation led nowhere. */
+    val refused: StateFlow<String?> = _refused
+    fun refusalSeen() { _refused.value = null }
+    /** Phone: keeps the invitation and pairs as soon as the computer is there. */
+    fun accept(i: Invite) { if (relay == null) return; _refused.value = null; store.putSetting(WAITING, i.code()); wait(i) }
+    @Synchronized fun forgetInvite() { inviting?.cancel(); inviting = null; _waiting.value = null; store.putSetting(WAITING, null) }
+    @Synchronized private fun wait(i: Invite) {
+        _waiting.value = i; inviting?.cancel(); val parent = job ?: return; val dialer = relay ?: return
+        inviting = CoroutineScope(scope.coroutineContext + parent).launch(Dispatchers.IO) { var n = 0; var why = "The invitation has expired. Ask for a new link."
+            fun over(name: String?) { synchronized(this@PeerManager) { if (_waiting.value !== i) return; _waiting.value = null; store.putSetting(WAITING, null) }; if (name != null) joined(i, name) else { _refused.value = why; diag.info("recovery", "Invitation: $why") } }
+            while (!i.expired(clock())) {
+                try { val link = dialer.connect(i.relay, mailbox(i.secret)); try { over(withTimeout(20_000) { pairAsClient(SecureLink.asClient(link, i.pairId, i.secret), null, null, i.relay) }); return@launch } finally { link.close() } }
+                catch (e: CancellationException) { if (!isActive) throw e } catch (e: Exception) { diag.info("recovery", "Invitation: ${e.message}"); if (e is PeerError && e.message == "USED") { why = "The invitation was already used on another phone. Ask for a new link."; break } }
+                if (withTimeoutOrNull(retryMs[n.coerceAtMost(retryMs.lastIndex)]) { networkBack.first() } != null) { n = 0; delay(400) } else n++
+            }
+            over(null)
+        }
+    }
 
     // ------------------------------------------------------------------ connections
 
@@ -183,21 +267,21 @@ class PeerManager(
         }
     }
 
-    private suspend fun serveHost(link: PeerLink) {
-        val o = offer
+    private suspend fun serveHost(link: PeerLink, o: PairingOffer? = offer) {
         val secure = try {
-            withTimeout(if (link is TcpLink) 10_000 else OFFER_MS) {
+            // At the relay both are there when this begins. A phone that has just vanished must not block the next one for long.
+            withTimeoutOrNull(if (link is TcpLink) 10_000 else 30_000) {
                 val first = link.receive() ?: throw UnauthorizedPeer("closed before the handshake")
-                if (first.size == 1 + ShortCode.SIZE && first[0] == SHORT) return@withTimeout shortAsHost(link, first.copyOfRange(1, first.size), o)
+                if (first.size == 1 + ShortCode.SIZE && first[0] == SHORT) return@withTimeoutOrNull shortAsHost(link, first.copyOfRange(1, first.size), o)
                 SecureLink.asHost(link, first) { id -> if (o != null && id == o.pairId && clock() < o.expiresAt) o.secret else store.read { it.peerById(id).executeAsOneOrNull() }?.let { Crypto.unb64(it.secret) } }
-            }
+            } ?: throw java.io.IOException("no greeting")
         } catch (e: Exception) { link.close(); throw e }
         if (o != null && secure.pairId == o.pairId) pairAsHost(secure, o) else serve(secure)
     }
 
     /** Every answer is one chance to guess the second half of the code, so there are only a few. */
     private suspend fun shortAsHost(link: PeerLink, theirs: ByteArray, o: PairingOffer?): SecureLink {
-        if (o == null || clock() >= o.expiresAt || offer !== o) throw UnauthorizedPeer("no code is shown here")
+        if (o == null || o.short.isEmpty() || clock() >= o.expiresAt || offer !== o) throw UnauthorizedPeer("no code is shown here")
         if (++tries > ShortCode.TRIES) { offer = null; diag.warn("recovery", "The pairing code was entered wrongly too often and is no longer valid"); throw UnauthorizedPeer("too many tries") }
         val x = ShortCode.Exchange(o.short); val id = Crypto.unb64(o.pairId); link.send(x.mine + id); val key = x.key(theirs, theirs, x.mine, id)
         return SecureLink.asHost(link) { if (it == o.pairId) key else null }
@@ -206,10 +290,12 @@ class PeerManager(
     private suspend fun pairAsHost(secure: SecureLink, o: PairingOffer) {
         lateinit var s: PeerSession
         s = PeerSession(secure) { m ->
-            if (m.t != "PAIR" || offer !== o) throw PeerError("NOT_PAIRED")
-            offer = null
-            val secret = Crypto.b64(Crypto.random(32)); val name = m.hello?.name?.take(60) ?: "Android"
-            store.update { it.putPeer(o.pairId, HOST, name, secret, null, null, o.relay, clock()) }
+            val i = open?.takeIf { it.pairId == o.pairId && clock() < it.expiresAt }; val device = m.hello?.deviceId.orEmpty()
+            if (m.t != "PAIR" || i == null && offer !== o) throw PeerError("NOT_PAIRED")
+            if (i?.by != null && i.by != device) throw PeerError("USED")
+            val secret = i?.key ?: Crypto.b64(Crypto.random(32)); val name = m.hello?.name?.take(60) ?: "Android"
+            if (i == null) offer = null else keep(i.copy(by = device, key = secret))
+            store.update { it.putPeer(o.pairId, HOST, name, secret, null, null, o.relay, clock()) }; replaces(o.pairId, m.hello)
             diag.info("recovery", "Paired with $name"); reload(); if (o.relay != null && job != null) dial(o.pairId)
             Msg("PAIR", hello = hello(), secret = secret)
         }
@@ -265,11 +351,15 @@ class PeerManager(
         val session = PeerSession(link) { m ->
             when (m.t) {
                 "HELLO" -> { m.hello?.let { peerHello.complete(it) }; Msg("HELLO", hello = hello()) }
-                "BEAT" -> { m.beat?.let { b -> val first = _peers.value.find { it.peerId == id }?.health == null; update(id) { it.copy(health = PeerHealth(b, clock())) }; if (first) live[id]?.wake?.trySend(Unit) }; null }
+                "BEAT" -> { m.beat?.let { b -> val old = _peers.value.find { it.peerId == id }?.health?.beat; update(id) { it.copy(health = PeerHealth(b, clock())) }
+                    // Both begin to report often as soon as one of them records, and fetch from each other what the other has.
+                    if (old == null || old.recording != b.recording || old.roomId != b.roomId) live[id]?.let { it.wake.trySend(Unit); if (old != null) it.pulse.trySend(Unit) } }; null }
                 "LEASE" -> { val b = beat(); Msg("LEASE", lease = m.lease?.let { leases.answer(it, if (b.connected && !b.updating) b.roomId else null) }) }
                 else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
                     val from = _peers.value.find { it.peerId == id }?.name ?: "a paired app"
                     when (m.t) { "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
+                        "GUEST" -> { showGuest(from, m.guest ?: throw PeerError("NO_NAME")); Msg("GUEST") }
+                        "TEAM" -> { val x = m.team ?: throw PeerError("NO_RECORDS"); val t = team ?: throw PeerError("UNSUPPORTED"); taken(id, from, x, t); Msg("TEAM", team = TeamMsg(locked = t.locked())) }
                         "SOCIABUZZ" -> { takeSociabuzz(from, m.sociabuzz ?: throw PeerError("NO_SETUP")); Msg("SOCIABUZZ") }; else -> engine.answer(m) } }
             }
         }
@@ -283,18 +373,44 @@ class PeerManager(
                 update(id) { it.copy(online = false, hello = h, problem = "Versions are not compatible. Update ${if ((h.protocol.lastOrNull() ?: 0) < protocol.first) "the other app" else "this app"}.") }
                 diag.warn("recovery", "Incompatible recovery protocol ${h.protocol}"); delay(10_000); return@coroutineScope
             }
-            store.update { it.setPeerName(h.name.take(60), id) }
-            update(id) { it.copy(online = true, name = h.name.take(60), transport = session.transport, hello = h, problem = null, health = null) }
+            store.update { it.setPeerName(h.name.take(60), id) }; if (store.setting(DEVICE + id) != h.deviceId) store.putSetting(DEVICE + id, h.deviceId)
+            // The secret from the pairing works, so the phone has it and the invitation has done its work.
+            if (open?.pairId == id) cancelInvite()
+            update(id) { it.copy(online = true, name = h.name.take(60), transport = session.transport, hello = h, problem = null, health = null, team = team != null && h.team >= 1, told = false) }
             diag.info("recovery", "Connected to ${h.name} ${h.appVersion} over ${session.transport}")
-            val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat())); delay(beatMs) } }
-            val syncs = launch { while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }; withTimeoutOrNull(syncMs) { active.wake.receive() } } }
-            run.join(); beats.cancel(); syncs.cancel()
+            fun recording() = beat().recording || _peers.value.find { it.peerId == id }?.health?.beat?.recording == true
+            // On the same network a silent connection counts as lost after 30 seconds, and a beat costs nothing there.
+            val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat())); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
+            // A LIVE that is over is fetched once; after that nothing new comes.
+            val syncs = launch { while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }; withTimeoutOrNull(if (recording()) syncMs else Long.MAX_VALUE) { active.wake.receive() } } }
+            val lists = launch { if (team != null && h.team >= 1) keepTold(id, active, team) }
+            run.join(); beats.cancel(); syncs.cancel(); lists.cancel()
         } finally {
             session.close()
-            if (live.remove(id, active)) update(id) { it.copy(online = false, transport = null, health = null, syncing = false) }
+            if (live.remove(id, active)) update(id) { it.copy(online = false, transport = null, health = null, syncing = false, team = false, told = false) }
             run.cancel()
         }
     }
+
+    /** Tells the other app everything it has not heard yet, now and after every change. Whatever it does not confirm is told again. */
+    private suspend fun keepTold(id: String, a: Active, t: TeamSide) {
+        while (true) {
+            val locked = t.locked(); val new = t.records().filter { a.heard[it.key] != it.stamp }
+            if (new.isNotEmpty() || a.heardLocked != locked) try {
+                update(id) { it.copy(told = false) }
+                for (part in new.chunked(200).ifEmpty { listOf(emptyList()) }) { val r = a.session.request(Msg("TEAM", team = TeamMsg(part, locked)), 20_000); part.forEach { a.heard[it.key] = it.stamp }; a.heardLocked = locked; r.team?.let { closed(id, a, it.locked) } }
+            } catch (e: PeerError) { diag.info("recovery", "Lists: ${e.message}")
+                // No answer: the connection is dead although nobody has noticed. Anything else is about the lists alone and must not disturb the rest.
+                if (e.message == PeerSession.NO_ANSWER) { a.session.close(); return }; withTimeoutOrNull(60_000) { a.tell.receive() }; continue }
+            update(id) { it.copy(told = true) }
+            a.tell.receive(); delay(150)   // several changes in a row are told together
+        }
+    }
+    private fun taken(id: String, from: String, m: TeamMsg, t: TeamSide) { val a = live[id] ?: return
+        m.records.take(1_000).forEach { a.heard[it.key] = it.stamp }; closed(id, a, m.locked); t.take(from, m.records.take(1_000)); a.tell.trySend(Unit) }
+    /** The streamer closed or opened the lists. What was refused while they were closed is offered once more. */
+    private fun closed(id: String, a: Active, locked: Boolean) { val was = _peers.value.find { it.peerId == id }?.locked ?: return; if (was == locked) return
+        store.putSetting(LOCKED + id, if (locked) "1" else null); update(id) { it.copy(locked = locked) }; if (!locked) { a.heard.clear(); a.tell.trySend(Unit) } }
 
     /** Pulls [room] from one peer (or every connected one) now and reports what happened. */
     suspend fun syncNow(room: String, peerId: String? = null): SyncReport {
@@ -311,6 +427,7 @@ class PeerManager(
             if (r.merged > 0) diag.info("recovery", "Recovered ${r.merged} events (${r.duplicates} already here, ${r.insideOverlap} missed while connected)")
             if (r.divergentMinutes > 0) diag.warn("recovery", "${r.divergentMinutes} minutes still differ from the other app")
             update(id) { it.copy(lastSyncAt = clock(), lastReport = r, problem = null) }
+            if (r.gifts.isNotEmpty()) recovered(room, r)
             r
         } catch (e: PeerError) { if (e.message !in setOf("NO_SESSION")) diag.warn("recovery", "Sync: ${e.message}"); throw PeerError(EXPLAIN[e.message] ?: e.message!!) } finally { update(id) { it.copy(syncing = false) }; unlock() }
     }
@@ -318,13 +435,14 @@ class PeerManager(
     /** Asks every connected app to show a comment now. With each name comes null when it did, or the reason why not. */
     suspend fun show(c: CommentAsk) = ask(Msg("COMMENT", comment = c))
     suspend fun show(d: DonationAsk) = ask(Msg("DONATION", donation = d))
-    suspend fun share(s: app.liverelay.core.donations.DonationSetup) = ask(Msg("SOCIABUZZ", sociabuzz = s))
-    private suspend fun ask(m: Msg): List<Pair<String, String?>> = coroutineScope {
-        live.filter { it.value.hello != null }.map { (id, a) -> async { (_peers.value.find { it.peerId == id }?.name ?: "the paired app") to try { a.session.request(m, 3_000); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "LOST" } } }.awaitAll()
+    suspend fun showGuest(g: GuestAsk) = ask(Msg("GUEST", guest = g))
+    suspend fun share(s: app.liverelay.core.donations.DonationSetup, peerId: String? = null) = ask(Msg("SOCIABUZZ", sociabuzz = s), peerId)
+    private suspend fun ask(m: Msg, peerId: String? = null): List<Pair<String, String?>> = coroutineScope {
+        live.filter { it.value.hello != null && (peerId == null || it.key == peerId) }.map { (id, a) -> async { (_peers.value.find { it.peerId == id }?.name ?: "the paired app") to try { a.session.request(m, 3_000); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "LOST" } } }.awaitAll()
     }
 
     /** Something in our state that the other app shows has just changed; the next beat would come too late. */
-    fun beatNow() = live.values.filter { it.hello != null }.forEach { a -> scope.launch(Dispatchers.IO) { runCatching { a.session.send(Msg("BEAT", beat = beat())) } } }
+    fun beatNow() = live.values.forEach { it.pulse.trySend(Unit) }
 
     // ------------------------------------------------------------------ update lease
 
@@ -344,12 +462,13 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch)
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0)
 
     companion object {
         const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SHORT: Byte = 2
         /** Role stored for the other app's pairing: did we dial it, or does it dial us? */
         const val CLIENT = "CLIENT"; const val HOST = "HOST"
+        private const val OPEN = "open_invite"; private const val WAITING = "waiting_invite"; private const val LOCKED = "lists_locked:"; private const val DEVICE = "device_of:"
         private val EXPLAIN = mapOf("NO_SESSION" to "The other app has not recorded this LIVE", "MODE_MISMATCH" to "The other app is in a different mode")
 
         /** Unguessable address on the relay; the relay itself cannot read anything. */

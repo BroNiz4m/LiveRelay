@@ -1,0 +1,10 @@
+-- 5 to 6: paired apps share players, VIPs and special guests. Only adds a column and a table.
+ALTER TABLE player ADD COLUMN stamp INTEGER NOT NULL DEFAULT 0;
+UPDATE player SET stamp = MAX(added_at, command_at, COALESCE(done_at, 0));
+CREATE TABLE shared (
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  body TEXT,
+  stamp INTEGER NOT NULL,
+  PRIMARY KEY (kind, id)
+);

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
  * Meets the paired app at a small relay (see relay-worker/) when the two are on different networks. The relay only
  * passes encrypted frames between the two sockets of one mailbox and stores nothing.
  */
-class WebSocketRelay(http: OkHttpClient = OkHttpClient(), private val waitMs: Long = 60_000) : RelayDialer {
+class WebSocketRelay(http: OkHttpClient = OkHttpClient(), /** Waiting costs nothing: the relay sleeps meanwhile, and the ping notices a lost connection. */ private val waitMs: Long = 600_000) : RelayDialer {
     private val http = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).pingInterval(25, TimeUnit.SECONDS).build()
 
     override suspend fun connect(relayUrl: String, mailbox: String): PeerLink {
@@ -33,7 +33,8 @@ class WebSocketRelay(http: OkHttpClient = OkHttpClient(), private val waitMs: Lo
             override val name = "Relay"
             override suspend fun send(frame: ByteArray) { if (!socket.send(frame.toByteString())) throw java.io.IOException("relay connection lost") }
             override suspend fun receive(): ByteArray? = frames.receiveCatching().getOrNull()
-            override fun close() { socket.close(1000, null) }
+            // What was sent still leaves. Nobody has to wait until the relay has answered, which may take a minute.
+            override fun close() { socket.close(1000, null); frames.close() }
         }
     }
 }

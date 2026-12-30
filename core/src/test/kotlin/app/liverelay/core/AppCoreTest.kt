@@ -106,7 +106,7 @@ class AppCoreTest {
             pc.snapshot.first { (it.activity.count { a -> a.event.type == EventType.CHAT }) == 2 }; val said = pc.production.store.comments(pc.monitorState.value.roomId!!, 10); val e = said.first { it.text!!.startsWith("bang") }; val missed = said.first { it.text!!.startsWith("phone") }; val card = phone.comments.card
             // Nobody is paired yet: the code for the chat.
             pc.highlight(e); val code = pc.highlighting.first { it != null }!!; assertEquals(e.key, code.comment.key); assertNull(code.note); assertNull(card.value); pc.highlighting.value = null
-            assertEquals("MY-PC", phone.peers.accept(pc.peers.offer().copy(hosts = listOf("127.0.0.1")).code())); pc.peers.peers.first { l -> l.any { it.online } }
+            assertEquals("MY-PC", phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code())); pc.peers.peers.first { l -> l.any { it.online } }
             val began = System.nanoTime(); pc.highlight(e); assertEquals("bang nak main boleh", card.first { it != null }!!.text); println("DIRECT highlight on the phone after ${(System.nanoTime() - began) / 1_000_000} ms"); assertTrue(pc.notice.first { it?.text?.contains("Redmi") == true } != null); assertNull(pc.highlighting.value); assertNull(pc.comments.card.value, "not on the computer"); assertEquals(e.key, pc.highlighted.value!!.comment!!.key); assertEquals(e.key, phone.highlighted.value!!.comment!!.key)
             repeat(3) { phone.comments.close(); assertNull(card.value); pc.highlight(e); assertEquals(e.key, card.first { it != null }!!.id) }
             phone.comments.close(); pc.highlight(missed); val c = card.first { it != null }!!; assertEquals("phone tak dapat komen ni", c.text); assertEquals(f.users[21].nickname, c.name); assertEquals(1, phone.production.store.comments(phone.monitorState.value.roomId!!, 10).size, "shown, but not stored as if this phone had received it"); phone.comments.clear()
@@ -179,7 +179,7 @@ class AppCoreTest {
     }
     /** Stands in for the receiver at Cloudflare; the real one is tested in the connector module. */
     class FakeSociabuzz : app.liverelay.core.donations.DonationSource { @Volatile var take: ((String) -> Unit)? = null; @Volatile var refuse: Exception? = null; val opened = CopyOnWriteArrayList<String>(); @Volatile var end = kotlinx.coroutines.CompletableDeferred<Unit>(); var token: String? = null; var forgotten = false; var seq = 0
-        override suspend fun listen(address: String, key: String, take: (String) -> Unit) { refuse?.let { throw it }; opened += address; end = kotlinx.coroutines.CompletableDeferred(); take("""{"t":"hello","now":5,"box":"b1","token":${token != null},"last":null}"""); this.take = take; try { end.await() } finally { this.take = null } }
+        override suspend fun listen(address: String, key: String, take: (String) -> Unit) { refuse?.let { throw it }; opened += address; end = kotlinx.coroutines.CompletableDeferred(); this.take = take; take("""{"t":"hello","now":5,"box":"b1","token":${token != null},"last":null}"""); try { end.await() } finally { this.take = null } }
         override suspend fun setToken(address: String, key: String, token: String) { this.token = token }; override suspend fun forget(address: String, key: String) { forgotten = true }
         fun send(name: String, amount: String, message: String = "", ago: Long = 0, test: Boolean = false, currency: String = "MYR", key: String = "k${seq + 1}") { val now = System.currentTimeMillis(); seq++; take!!("""{"t":"donations","now":$now,"extra":1,"list":[{"seq":$seq,"key":"$key","at":${now - ago},"name":"$name","message":"$message","amount":"$amount","currency":"$currency","test":$test,"id":"x"}]}""") }
     }
@@ -212,7 +212,7 @@ class AppCoreTest {
     }
     @Test fun `the computer passes its Sociabuzz connection and a donation on to the paired phone`() = runBlocking<Unit> { withTimeout(40_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
         val pp = FakePlatform(deviceName = "Redmi"); val pc0 = FakePlatform(name = "windows", isHost = true, deviceName = "MY-PC"); val phone = AppCore(pp, s).also { it.start() }; val pc = AppCore(pc0, s).also { it.start() }
-        pc.connectSociabuzz("https://relay.example.dev", "streamer"); pc.shareSociabuzz().join(); assertTrue(pc.notice.value!!.error, "nobody is connected"); phone.peers.accept(pc.peers.offer().copy(hosts = listOf("127.0.0.1")).code()); pc.peers.peers.first { l -> l.any { it.online } }; delay(200)
+        pc.connectSociabuzz("https://relay.example.dev", "streamer"); pc.shareSociabuzz().join(); assertTrue(pc.notice.value!!.error, "nobody is connected"); phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code()); pc.peers.peers.first { l -> l.any { it.online } }; delay(200)
         pc.shareSociabuzz().join(); assertEquals("Redmi is connected to Sociabuzz too", pc.notice.value!!.text); assertEquals(pc.sociabuzz.state.value.setup, phone.sociabuzz.state.value.setup); phone.sociabuzz.state.first { it.online }; assertEquals("https://relay.example.dev", phone.settings.value.relayUrl); pc.shareSociabuzz().join(); assertFalse(pc.notice.value!!.error, "twice does no harm")
         pc0.box.send("Ali", "10", "hai"); pp.box.send("Ali", "10", "hai"); assertEquals("Ali RM10 hai", text(next(phone))); assertTrue(donated(pc).isEmpty(), "alerts are off on a computer")
         val d = pc.donations.first { it.outside.isNotEmpty() }.outside.single(); pc.peers.peers.first { l -> l.any { it.online } }; delay(2_500); pc.peers.peers.first { l -> l.any { it.online } }; delay(300)
@@ -227,6 +227,8 @@ class AppCoreTest {
         // Switched off on the phone: then it appears here, where it was asked for.
         phone.saveAlerts { it.copy(donation = it.donation.copy(enabled = false)) }; pc.showDonation(d).join(); assertEquals("Ali RM10 hai", text(next(pc)))
     } finally { s.cancel() } } }
+    /** The computer can be reached a moment after its start. */
+    private suspend fun listening(pc: AppCore) = pc.peers.also { while (it.port == null) delay(10) }
     private fun ready(a: AppCore, p: FakePlatform) { val f = File(p.dataDir, "u.apk").apply { writeText("app") }; a.settleMs = 300; a.updater.set(UpdateState.Ready(Manifest("9.0.0", android = Asset("https://x/u.apk", java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }, 3)), f)) }
     private fun FakePlatform.end() = (live as SimConnector).make { listOf(control(app.liverelay.core.model.ControlAction.ENDED)) }
     @Test fun `an update waits for the end of the LIVE`() {

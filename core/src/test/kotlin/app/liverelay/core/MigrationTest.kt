@@ -34,10 +34,14 @@ class MigrationTest {
             val id = open(); feed(id, listOf(f.gift(f.users[2], SimFactory.ROSE, 1, true, time = T0 + 9))); assertTrue(gifters(id).single().badgeSet.superFan); assertNotNull(giftTypes(id).single().gift_icon); feed(id, listOf(f.chat(f.users[7], "!main Akim 737373737", T0 + 10))); assertEquals("Akim", players(id).single().name); close()
         }
         fileStore(fresh.path).close()
-        assertEquals(columns(fresh), columns(old)); assertTrue(File(old.path + ".v1.bak").length() > 0); assertEquals(5, LiveDb.Schema.version)
+        assertEquals(columns(fresh), columns(old)); assertTrue(File(old.path + ".v1.bak").length() > 0); assertEquals(6, LiveDb.Schema.version)
     }
     @Test fun `donations of version 1_8 stay and get room for voice and video`() { val old = File(Files.createTempDirectory("lr-mig").toFile(), "old.db"); fileStore(old.path).close()
-        DriverManager.getConnection("jdbc:sqlite:${old.path}").use { c -> for (x in listOf("ALTER TABLE donation DROP COLUMN media", "INSERT INTO donation VALUES ('k1', 5, 'Ali', 'hai', 1000, 'MYR', 0)", "PRAGMA user_version = 4")) c.createStatement().execute(x) }
+        DriverManager.getConnection("jdbc:sqlite:${old.path}").use { c -> for (x in listOf("ALTER TABLE donation DROP COLUMN media", "ALTER TABLE player DROP COLUMN stamp", "DROP TABLE shared", "INSERT INTO donation VALUES ('k1', 5, 'Ali', 'hai', 1000, 'MYR', 0)", "PRAGMA user_version = 4")) c.createStatement().execute(x) }
         fileStore(old.path).run { val d = donations().single(); assertEquals("Ali 1000 hai", "${d.name} ${d.cents} ${d.message}"); assertEquals("", d.media); assertTrue(addDonation(d.copy(key = "k2", media = "[]"))); close() }
+    }
+    @Test fun `the player list of version 1_9 stays and can be shared`() { val old = File(Files.createTempDirectory("lr-mig").toFile(), "old.db"); val f = SimFactory(6); fileStore(old.path).run { feed(open(), listOf(f.chat(f.users[7], "!main Akim 737373737", T0 + 10), f.chat(f.users[7], "!main Siti 848484848", T0 + 20))); close() }
+        DriverManager.getConnection("jdbc:sqlite:${old.path}").use { c -> for (x in listOf("ALTER TABLE player DROP COLUMN stamp", "DROP TABLE shared", "UPDATE player SET state = 'DONE', done_at = ${T0 + 500} WHERE name = 'Akim'", "PRAGMA user_version = 5")) c.createStatement().execute(x) }
+        fileStore(old.path).run { val id = sessions().single().id; assertEquals(listOf("Akim" to T0 + 500, "Siti" to T0 + 20), players(id).map { it.name to it.stamp }); setPlayer(id, "737373737", app.liverelay.core.players.PlayerState.WAITING); assertEquals(2, players(id).count { it.state == "WAITING" }); assertTrue(File(old.path + ".v5.bak").length() > 0); close() }
     }
 }

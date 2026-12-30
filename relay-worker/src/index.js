@@ -1,10 +1,12 @@
-// LiveRelay relay, two things on one free account:
+// LiveRelay relay, three things on one free account:
 // 1. It joins the two sockets of one mailbox and passes frames between them. It stores nothing, logs nothing, and
 //    cannot read the frames (AES-256-GCM, keys never leave the two apps).
 // 2. It receives the donations Sociabuzz reports for the streamer and hands them to the streamer's apps (donations.js).
+// 3. It shows the page behind an invite link, without ever learning the code in it (invite.js).
 // For your own paired devices only: the TikTok connector's licence does not allow offering a relay to others.
 import { DurableObject } from 'cloudflare:workers';
 import { sha } from './donations.js';
+import { invite } from './invite.js';
 export { Donations } from './donations.js';
 
 const MAX_FRAME = 1024 * 1024;
@@ -25,13 +27,17 @@ export class Mailbox extends DurableObject {
     if (data.byteLength > MAX_FRAME) return ws.close(1009, 'too large');
     for (const w of this.others(ws)) w.send(data);
   }
-  webSocketClose(ws) { for (const w of this.others(ws)) w.close(1000, 'peer left'); }
+  webSocketClose(ws) {
+    for (const w of this.others(ws)) w.close(1000, 'peer left');
+    try { ws.close(1000, 'bye'); } catch { /* it is closed already */ }
+  }
   webSocketError(ws) { this.webSocketClose(ws); }
 }
 
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
+    if (path === '/i') return invite(request);
     const donations = path.match(/^\/v1\/sociabuzz\/([0-9a-f]{64})$/)?.[1];
     if (donations) {
       if (Number(request.headers.get('content-length')) > 65_536) return new Response('Too large', { status: 413 });
