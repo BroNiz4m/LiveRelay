@@ -29,11 +29,14 @@ import java.util.concurrent.atomic.AtomicLong
 /** A comment that the other app is to show on its screen now. [key] is TikTok's number of it; the rest is for an app that did not receive it. */
 @Serializable data class CommentAsk(val roomId: String, val key: String, val name: String? = null, val avatar: String? = null, val text: String = "")
 
+/** A donation that the other app is to show on its screen once more. */
+@Serializable data class DonationAsk(val key: String, val name: String, val cents: Long, val currency: String, val message: String = "", val test: Boolean = false)
+
 /** Every message between the two apps. Unknown fields and unknown [t] values are ignored, so versions can differ. */
 @Serializable data class Msg(
     val t: String, val id: Long = 0, val re: Long = 0, val hello: Hello? = null, val beat: Beat? = null, val room: String? = null, val mode: String? = null,
     val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
-    val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null,
+    val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null,
 )
 
 class PeerError(message: String) : Exception(message)

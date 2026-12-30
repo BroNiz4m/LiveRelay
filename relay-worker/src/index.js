@@ -1,7 +1,11 @@
-// LiveRelay relay: joins the two sockets of one mailbox and passes frames between them.
-// It stores nothing, logs nothing, and cannot read the frames (AES-256-GCM, keys never leave the two apps).
+// LiveRelay relay, two things on one free account:
+// 1. It joins the two sockets of one mailbox and passes frames between them. It stores nothing, logs nothing, and
+//    cannot read the frames (AES-256-GCM, keys never leave the two apps).
+// 2. It receives the donations Sociabuzz reports for the streamer and hands them to the streamer's apps (donations.js).
 // For your own paired devices only: the TikTok connector's licence does not allow offering a relay to others.
 import { DurableObject } from 'cloudflare:workers';
+import { sha } from './donations.js';
+export { Donations } from './donations.js';
 
 const MAX_FRAME = 1024 * 1024;
 
@@ -26,8 +30,19 @@ export class Mailbox extends DurableObject {
 }
 
 export default {
-  fetch(request, env) {
-    const box = new URL(request.url).pathname.match(/^\/v1\/([0-9a-f]{64})$/)?.[1];
+  async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    const donations = path.match(/^\/v1\/sociabuzz\/([0-9a-f]{64})$/)?.[1];
+    if (donations) {
+      if (Number(request.headers.get('content-length')) > 65_536) return new Response('Too large', { status: 413 });
+      // The key is the only thing whose SHA-256 is the address: whoever has it owns this address.
+      const key = request.headers.get('authorization')?.match(/^LiveRelay ([0-9a-f]{64})$/)?.[1];
+      const mine = !!key && await sha(key) === donations;
+      if (!mine && (key || request.method === 'PUT' || request.method === 'DELETE' || request.headers.get('Upgrade'))) return new Response('Not yours', { status: 403 });
+      const r = new Request(request); r.headers.delete('x-liverelay-owner'); if (mine) r.headers.set('x-liverelay-owner', 'yes');
+      return env.DONATIONS.get(env.DONATIONS.idFromName(donations)).fetch(r);
+    }
+    const box = path.match(/^\/v1\/([0-9a-f]{64})$/)?.[1];
     if (!box) return new Response('Not found', { status: 404 });
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('WebSocket expected', { status: 426 });
     return env.MAILBOX.get(env.MAILBOX.idFromName(box)).fetch(request);

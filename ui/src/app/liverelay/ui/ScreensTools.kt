@@ -104,7 +104,7 @@ private val chips = Arrangement.spacedBy(8.dp)
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = chips, verticalArrangement = chips) { Btn("Export a LIVE", { export = true }, enabled = sessions.isNotEmpty() && !busy, icon = Icons.FileUpload); Btn("Import a file", { scope.launch { host.openFile("Choose a recovery file")?.let { (_, b) -> if (Bundle.needsPassword(b)) locked = b else import(b, null) } } }, enabled = !busy, icon = Icons.FileDownload) }
         }
         Section("Different networks (optional)") {
-            Muted("If phone and computer are not on the same Wi-Fi, they can meet at your own free relay. It cannot read your data. Leave empty to use only the local network."); var url by remember(settings.relayUrl) { mutableStateOf(settings.relayUrl) }
+            Muted("If phone and computer are not on the same Wi-Fi, they can meet at your own free relay. It cannot read what they send each other. The page Sociabuzz uses the same relay. Leave empty to use only the local network."); var url by remember(settings.relayUrl) { mutableStateOf(settings.relayUrl) }
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(url, { url = it }, Modifier.weight(1f), hint = "https://…workers.dev", wrong = url.isNotBlank() && !url.startsWith("https://")); Btn("Save", { app.saveSettings { it.copy(relayUrl = url.trim()) }; peers.forEach { app.peers.setRelay(it.peerId, url.trim()) } }, enabled = url != settings.relayUrl && (url.isBlank() || url.startsWith("https://"))) }
         }
         })
@@ -227,7 +227,7 @@ private val chips = Arrangement.spacedBy(8.dp)
     }
 }
 
-@Composable private fun AlertDialogBox(title: String, r: AlertRule, sounds: List<String>, busy: Boolean, close: () -> Unit, test: () -> Unit, choose: (String) -> Unit, add: () -> Unit, set: (AlertRule) -> Unit, delete: (() -> Unit)? = null, more: @Composable () -> Unit) {
+@Composable internal fun AlertDialogBox(title: String, r: AlertRule, sounds: List<String>, busy: Boolean, close: () -> Unit, test: () -> Unit, choose: (String) -> Unit, add: () -> Unit, set: (AlertRule) -> Unit, delete: (() -> Unit)? = null, more: @Composable () -> Unit) {
     val app = LocalApp.current; val host = LocalHost.current; val notice by app.notice.collectAsState(); val opened = remember { System.currentTimeMillis() }; var drop by remember { mutableStateOf<String?>(null) }
     drop?.let { d -> Ask("Delete the sound “${SoundLibrary.name(d)}”?", "It is removed from LiveRelay and from every alert that uses it. Your original file is not touched.", "Delete", true, { drop = null }) { app.deleteSound(d) } }
     Sheet(title, close, { Btn("Done", close, primary = true) }, { Row(horizontalArrangement = chips) { if (delete != null) Btn("Delete", delete, danger = true); Btn("Test", test, icon = Icons.PlayArrow) } }) {

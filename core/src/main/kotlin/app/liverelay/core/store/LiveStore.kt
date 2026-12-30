@@ -68,6 +68,22 @@ class LiveStore(
         q.deleteSpansFor(id); q.deleteSyncFor(id); q.deleteSeenFor(id); q.deletePlayersFor(id); q.deleteSessionRow(id)
     }.also { _playersRevision.value++ }
 
+    // ---------------------------------------------------------------- donations
+
+    private val _donationsRevision = MutableStateFlow(0L)
+    val donationsRevision: StateFlow<Long> = _donationsRevision
+    /** False when it is here already. */
+    fun addDonation(d: Donation): Boolean = write { q.insertDonation(d); q.donationChanges().executeAsOne() > 0 }.also { if (it) _donationsRevision.value++ }
+    fun donations(limit: Int = 20_000): List<Donation> = lock.withLock { q.donations(limit.toLong()).executeAsList() }
+    /** A test that was no test, or the other way round. */
+    fun setDonationTest(key: String, test: Boolean) { write { q.setDonationTest(if (test) 1 else 0, key) }; _donationsRevision.value++ }
+    fun deleteDonations() { write { q.deleteDonations() }; _donationsRevision.value++ }
+    /**
+     * From when to when donations belong to this LIVE. A LIVE that TikTok did not report as ended counts until ten
+     * minutes after we last saw it, or until now while it is [recording].
+     */
+    fun donationTime(s: Session, recording: Boolean): LongRange = (minOf(s.live_started_at ?: s.first_monitored, s.first_monitored))..(if (recording) Long.MAX_VALUE else s.live_ended_at ?: ((lock.withLock { q.lastAlive(s.id).executeAsOneOrNull()?.MAX } ?: s.first_monitored) + 600_000))
+
     fun deleteAllSessions() = sessions().forEach { deleteSession(it.id) }
 
     // ---------------------------------------------------------------- monitoring spans

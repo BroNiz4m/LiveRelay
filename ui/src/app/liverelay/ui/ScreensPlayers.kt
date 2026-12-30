@@ -118,8 +118,7 @@ private fun problem(c: IgnoredCommand) = "“${c.text.trim().take(60)}” from $
         if (known != null) Muted("VIP: " + vipStatus(known, known === vip)); Btn(if (known != null) "Change the VIP" else "Make VIP", { form = true }, icon = Icons.Star) } } }
 
 @Composable private fun AddPlayers(list: PlayerList, close: () -> Unit) { val app = LocalApp.current; var text by remember { mutableStateOf("") }; val new = remember(text) { PlayerCommands.parse(text).filterIsInstance<PlayerCommand.Add>().ifEmpty { PlayerCommands.read(text) } }; val focus = remember { FocusRequester() }
-    // The window is drawn a moment after this runs, and asking for the cursor before that is an error.
-    LaunchedEffect(Unit) { repeat(20) { withFrameNanos {}; if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect } }
+    CursorAt(focus)
     fun add() { if (new.isNotEmpty()) { app.addPlayers(new); close() } }
     Sheet("Add a player", close, { Btn(if (new.size > 1) "Add ${new.size}" else "Add", ::add, primary = true, enabled = new.isNotEmpty()) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Field(text, { text = it.take(2_000) }, Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter) && !e.isShiftPressed) { add(); true } else false }, label = "Name and ID", hint = "Akim 737373737 (1234)", lines = 5)

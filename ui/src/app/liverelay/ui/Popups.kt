@@ -69,7 +69,7 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
 
 /** All pop-ups that are up. [wide]: a phone held sideways, where every pop-up is one line. */
 @Composable fun PopupStack(cards: List<AlertCard>, size: PopupSize, wide: Boolean, fromBottom: Boolean, modifier: Modifier = Modifier) = Scaled(size) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { PopupCard(c, wide) } } } }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { if (c.kind == AlertKind.DONATION) DonationPopup(c, wide) else PopupCard(c, wide) } } } }
 
 /** Large system text makes the pop-up a little bigger, not so big that it hides the LIVE. */
 @Composable private fun Scaled(size: PopupSize, content: @Composable () -> Unit) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density * size.scale, d.fontScale.coerceIn(0.85f, 1.15f)), content = content) }
@@ -98,6 +98,14 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
             Text(number, Modifier.graphicsLayer { scaleX = jump.value; scaleY = jump.value }, color = if (big) C.warn else C.link, maxLines = 1, softWrap = false, style = if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge) }
     } }
 }
+
+/** A donation: who, how much, and what they wrote. As high as its message. */
+@Composable private fun DonationPopup(c: AlertCard, wide: Boolean) { val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(180)) }; val shape = RoundedCornerShape(if (wide) 14.dp else 18.dp)
+    Column(Modifier.graphicsLayer { alpha = seen.value; val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }.fillMaxWidth().clip(shape).background(if (C.dark) C.warnBg else Color(0xFFFFFBF0)).border(2.dp, C.gold, shape).padding(horizontal = if (wide) 10.dp else 12.dp, vertical = if (wide) 7.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(if (wide) 2.dp else 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) { Icon(Icons.Heart, null, Modifier.size(if (wide) 20.dp else 24.dp), tint = C.warn)
+            Text(c.name, Modifier.weight(1f), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            if (c.simulated) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall); Text(c.amount.orEmpty(), color = C.warn, maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleMedium) }
+        if (c.message.isNotEmpty()) Text(c.message, color = C.text, maxLines = if (wide) 2 else 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) } }
 
 /** The comment a moderator highlighted. Unlike the other pop-ups it can be touched: pushed to either side, or closed with its cross. */
 @Composable fun CommentPopup(c: CommentCard, size: PopupSize, wide: Boolean, close: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { key(c.id) {

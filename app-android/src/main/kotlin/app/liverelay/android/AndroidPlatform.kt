@@ -20,6 +20,7 @@ import android.provider.Settings
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import app.liverelay.connector.SociabuzzFeed
 import app.liverelay.connector.TikTokConnector
 import app.liverelay.connector.WebSocketRelay
 import app.liverelay.core.alerts.AlertKind
@@ -42,6 +43,7 @@ class AndroidPlatform(private val context: Context) : Platform {
     override val dataDir: File = context.getDatabasePath("x").parentFile!!.apply { mkdirs() }
     override val connector: (() -> String?) -> LiveConnector = { key -> TikTokConnector(endpoints(context), key) }
     override val relay = WebSocketRelay()
+    override val donations = SociabuzzFeed()
     override val isHost = false
     override val updateUrl = BuildConfig.UPDATE_URL
     override val updateKey = BuildConfig.UPDATE_KEY

@@ -231,6 +231,9 @@ class Figure(val label: String, val value: String, val icon: ImageVector, val hi
             if (f.hint != null) Muted(f.hint) } }
         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) } } } }
 
+/** Puts the cursor into the first field of a window. The window is drawn a moment after this runs, and asking for the cursor before that is an error. */
+@Composable fun CursorAt(focus: androidx.compose.ui.focus.FocusRequester) = LaunchedEffect(Unit) { repeat(20) { withFrameNanos {}; if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect } }
+
 /** A small number under its name. */
 @Composable fun Count(label: String, value: String, modifier: Modifier = Modifier) = Column(modifier.semantics(mergeDescendants = true) {}) { Muted(label); Text(value, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) }
 

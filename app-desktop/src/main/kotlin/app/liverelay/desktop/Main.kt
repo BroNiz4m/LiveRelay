@@ -50,7 +50,7 @@ import javax.swing.JOptionPane
 import kotlin.system.exitProcess
 
 enum class Tab(val label: String, val icon: ImageVector) {
-    Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Top("Top 10", Icons.Leaderboard), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Sessions("Sessions", Icons.History),
+    Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Top("Top 10", Icons.Leaderboard), Sociabuzz("Sociabuzz", Icons.Heart), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Sessions("Sessions", Icons.History),
     Recovery("Recovery", Icons.Sync), Settings("Settings", Icons.Settings), Updates("Updates", Icons.SystemUpdate), Testing("Testing", Icons.Science), Diagnostics("Diagnostics", Icons.MonitorHeart)
 }
 /** The first of the second group: below it are the pages that are needed only now and then. */
@@ -116,7 +116,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
                 Box(Modifier.weight(1f)) { when (tab) {
                     Tab.Dashboard -> DashboardScreen({ tab = Tab.Gifters }, { tab = Tab.Top }, { tab = Tab.Activity }) { person = it.user_id; tab = Tab.Gifters }
                     Tab.Gifters -> GiftersScreen(false, null, person) { person = it }; Tab.Players -> PlayersScreen(); Tab.Top -> GiftersScreen(true, null, person) { person = it }
-                    Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
+                    Tab.Sociabuzz -> SociabuzzScreen(); Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
                 } } }
         }
     }
@@ -144,7 +144,7 @@ private enum class Part(val label: String) { ALERTS("Sounds and pop-ups"), DATA(
         when (part) { Part.ALERTS -> AlertsScreen(); Part.DATA -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { DataSettings() } }; Part.LOOK -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { LookSection(); AboutSection() } } } } }
 
 /** Ctrl+K: jump to a screen, a gifter, or connect to a username. */
-@Composable private fun Palette(close: () -> Unit, go: (Tab, String?) -> Unit) { val app = LocalApp.current; val snap by app.snapshot.collectAsState(); var q by remember { mutableStateOf("") }; val focus = remember { FocusRequester() }; LaunchedEffect(Unit) { focus.requestFocus() }
+@Composable private fun Palette(close: () -> Unit, go: (Tab, String?) -> Unit) { val app = LocalApp.current; val snap by app.snapshot.collectAsState(); var q by remember { mutableStateOf("") }; val focus = remember { FocusRequester() }; CursorAt(focus)
     val n = q.trim().removePrefix("@").lowercase()
     val hits = buildList<Pair<String, () -> Unit>> {
         Tab.entries.filter { n in it.label.lowercase() }.forEach { t -> add("Open ${t.label}" to { go(t, null) }) }

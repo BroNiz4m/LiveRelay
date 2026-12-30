@@ -41,6 +41,10 @@ class PeerManager(
     private val protocol: IntRange = Versions.RECOVERY_PROTOCOL_MIN..Versions.RECOVERY_PROTOCOL,
     /** Shows a comment here for the paired app with this name, or throws a [PeerError] that says why not. */
     private val showComment: (String, CommentAsk) -> Unit = { _, _ -> throw PeerError("OFF") },
+    /** The same for a donation. */
+    private val showDonation: (String, DonationAsk) -> Unit = { _, _ -> throw PeerError("OFF") },
+    /** The paired app shares its connection to Sociabuzz. */
+    private val takeSociabuzz: (String, app.liverelay.core.donations.DonationSetup) -> Unit = { _, _ -> throw PeerError("OFF") },
 ) {
     private val engine = SyncEngine(store)
     private val _peers = MutableStateFlow<List<PeerStatus>>(emptyList())
@@ -228,7 +232,9 @@ class PeerManager(
                 "BEAT" -> { m.beat?.let { b -> val first = _peers.value.find { it.peerId == id }?.health == null; update(id) { it.copy(health = PeerHealth(b, clock())) }; if (first) live[id]?.wake?.trySend(Unit) }; null }
                 "LEASE" -> { val b = beat(); Msg("LEASE", lease = m.lease?.let { leases.answer(it, if (b.connected && !b.updating) b.roomId else null) }) }
                 else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
-                    if (m.t == "COMMENT") { showComment(_peers.value.find { it.peerId == id }?.name ?: "a paired app", m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") } else engine.answer(m) }
+                    val from = _peers.value.find { it.peerId == id }?.name ?: "a paired app"
+                    when (m.t) { "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
+                        "SOCIABUZZ" -> { takeSociabuzz(from, m.sociabuzz ?: throw PeerError("NO_SETUP")); Msg("SOCIABUZZ") }; else -> engine.answer(m) } }
             }
         }
         val active = Active(session)
@@ -274,8 +280,11 @@ class PeerManager(
     }
 
     /** Asks every connected app to show a comment now. With each name comes null when it did, or the reason why not. */
-    suspend fun show(c: CommentAsk): List<Pair<String, String?>> = coroutineScope {
-        live.filter { it.value.hello != null }.map { (id, a) -> async { (_peers.value.find { it.peerId == id }?.name ?: "the paired app") to try { a.session.request(Msg("COMMENT", comment = c), 3_000); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "LOST" } } }.awaitAll()
+    suspend fun show(c: CommentAsk) = ask(Msg("COMMENT", comment = c))
+    suspend fun show(d: DonationAsk) = ask(Msg("DONATION", donation = d))
+    suspend fun share(s: app.liverelay.core.donations.DonationSetup) = ask(Msg("SOCIABUZZ", sociabuzz = s))
+    private suspend fun ask(m: Msg): List<Pair<String, String?>> = coroutineScope {
+        live.filter { it.value.hello != null }.map { (id, a) -> async { (_peers.value.find { it.peerId == id }?.name ?: "the paired app") to try { a.session.request(m, 3_000); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "LOST" } } }.awaitAll()
     }
 
     // ------------------------------------------------------------------ update lease

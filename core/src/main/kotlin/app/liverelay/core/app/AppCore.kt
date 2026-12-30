@@ -2,6 +2,7 @@ package app.liverelay.core.app
 
 import app.liverelay.core.alerts.*
 import app.liverelay.core.diag.Diagnostics
+import app.liverelay.core.donations.*
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
 import app.liverelay.core.highlight.*
@@ -31,6 +32,7 @@ interface Platform {
     fun openStore(mode: Mode, fileName: String = mode.file): LiveStore
     val connector: (apiKey: () -> String?) -> LiveConnector
     val relay: RelayDialer?
+    val donations: DonationSource? get() = null
     val isHost: Boolean
     /** True when the system still asks the user after [install] and then ends this app itself: recording goes on until that moment. */
     val installerAsksFirst: Boolean get() = false
@@ -134,7 +136,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val notice = MutableStateFlow<Notice?>(null)
     @Volatile private var updating = false
 
-    val peers = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom)
+    val peers = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom)
 
     // ------------------------------------------------------------------ sounds and pop-ups
 
@@ -208,6 +210,42 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** What to write in the chat for exactly this comment. */
     fun highlightCode(e: CanonicalEvent): String { val s = lane.value.store; val near = s.comments(e.roomId, Highlights.LOOK_BACK)
         return "${Highlights.SHOW} ${Highlights.shortCode(e, if (near.size < Highlights.LOOK_BACK || near.any { it.key == e.key }) near else near + s.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, skip = near.size.toLong()))}" }
+
+    // ------------------------------------------------------------------ donations through Sociabuzz
+
+    val sociabuzz = DonationBox(production.store, platform.donations, diag, bg)
+    /** Always from the real recordings: a simulation has no donations. */
+    val donations: StateFlow<DonationPage> = combine(combine(laneFlow, viewing) { l, v -> v.takeIf { l === production } }, production.store.donationsRevision, production.monitor.state.map { it.sessionId to it.recording }.distinctUntilChanged(), sociabuzz.state.map { it.setup.streamer }.distinctUntilChanged()) { viewed, _, (current, recording), streamer ->
+        val s = production.store; val all = s.donations(); val id = shown(production, viewed); fun mine(x: Session) = streamer.isEmpty() || x.streamer_handle.equals(streamer, true)
+        val times = s.sessions().filter(::mine).associate { it.id to s.donationTime(it, recording && it.id == current) }; val here = id?.let { times[it] }; val live = if (here == null) emptyList() else all.filter { it.at in here }
+        DonationPage(id, live, all.filter { d -> times.values.none { d.at in it } }, Donations.top(live), Donations.top(all), true)
+    }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), DonationPage())
+
+    private fun popup(e: AlertEngine, key: String, name: String, cents: Long, currency: String, message: String, test: Boolean) { val look = settings.value.alerts.donations
+        e.donation(key, Donations.clean(name, look).ifEmpty { "Someone" }, Donations.money(cents, currency), if (look.message) Donations.clean(message, look).take(160) else "", test) }
+    /** A new donation. Below the smallest amount it is only listed; other currencies cannot be compared with it. */
+    private fun donated(d: Donation) { if (d.currency == Donations.RM && d.cents < settings.value.alerts.donations.minCents && d.test == 0L) production.log(d.key, AlertKind.DONATION, AlertOutcome.SUPPRESSED_DISABLED, "below the smallest amount")
+        else popup(production.alerts, d.key, d.name, d.cents, d.currency, d.message, d.test != 0L) }
+    /** Shows it although donations may be switched off: somebody has just asked for it. */
+    private fun donationAgain(d: DonationAsk) { trial.configure(settings.value.alerts.let { it.copy(enabled = true, donation = it.donation.copy(enabled = true, popup = true)) }); popup(trial, d.key, d.name, d.cents, d.currency, d.message, d.test) }
+    /** "Show again": on the paired app as well when it is connected, because that is the screen of the LIVE. */
+    fun showDonation(d: Donation) = bg.launch { val a = DonationAsk(d.key, d.name, d.cents, d.currency, d.message, d.test != 0L); val there = peers.show(a).filter { it.second == null }.map { it.first }
+        if (there.isEmpty()) donationAgain(a) else notice.value = Notice("On the screen of ${there.joinToString(" and ")}: ${d.name}, ${Donations.money(d.cents, d.currency)}") }
+    private fun donationFrom(name: String, d: DonationAsk) { val s = settings.value; if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.popup.enabled || !s.alerts.donation.enabled) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION")
+        if (d.cents <= 0) throw PeerError("NO_AMOUNT"); diag.info("sociabuzz", "$name shows a donation again"); donationAgain(d.copy(key = d.key.take(80), name = d.name.take(80), currency = d.currency.take(5), message = d.message.take(500))) }
+    fun previewDonation() { donationAgain(DonationAsk("example${samples++}", sample.users[samples % 12].nickname, listOf(500L, 1_000L, 2_550L)[samples % 3], Donations.RM, "Terbaik bang, main elok-elok!", true)) }
+
+    /** Connects this app: the address for Sociabuzz exists from then on. */
+    fun connectSociabuzz(url: String, streamer: String) { useRelay(url.trim()); sociabuzz.save(DonationSetup(url.trim().trimEnd('/'), Donations.newKey(), Monitor.cleanUsername(streamer).orEmpty())) }
+    /** Uses the connection of another app. Returns false when the text is no such code. */
+    fun joinSociabuzz(code: String): Boolean = Donations.fromCode(code)?.let { adopt(it); true } ?: false
+    private fun adopt(s: DonationSetup) { sociabuzz.save(s); if (settings.value.relayUrl.isBlank()) useRelay(s.url) }
+    /** The same relay joins the paired apps when they are on different networks. The answer to the other app has to leave first: this begins a new connection. */
+    fun useRelay(url: String) { if (url == settings.value.relayUrl) return; saveSettings { it.copy(relayUrl = url) }; bg.launch(Dispatchers.IO) { delay(1_500); peers.peers.value.forEach { if (it.relayUrl.orEmpty() != url) peers.setRelay(it.peerId, url) } } }
+    private fun sociabuzzFrom(name: String, s: DonationSetup) { if (!Donations.valid(s)) throw PeerError("NO_SETUP"); val mine = sociabuzz.state.value.setup; if (mine.ready && mine.key != s.key) throw PeerError("ALREADY"); adopt(s); notice.value = Notice("Connected to Sociabuzz through $name") }
+    /** Gives the connection to every paired app that is online. */
+    fun shareSociabuzz() = bg.launch { val r = peers.share(sociabuzz.state.value.setup); val ok = r.filter { it.second == null }.map { it.first }
+        notice.value = if (ok.isNotEmpty()) Notice("${ok.joinToString(" and ")} is connected to Sociabuzz too") else r.firstOrNull().let { x -> Notice(when { x == null -> "No paired app is connected right now."; x.second == "ALREADY" -> "${x.first} already uses another Sociabuzz connection. Disconnect it there first."; x.second == "UNSUPPORTED" -> "${x.first} needs the newest LiveRelay first."; else -> "${x.first} did not answer." }, true) } }
 
     val updater = Updater(platform.updateUrl, platform.updateKey, platform.version, File(platform.dataDir, "updates"), platform::asset, platform.plainHttpUpdates)
 
@@ -296,6 +334,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() } }
         bg.launch(Dispatchers.IO) { peers.start() }
+        bg.launch { sociabuzz.fresh.collect { d -> runCatching { donated(d) }.onFailure { diag.warn("sociabuzz", "Pop-up: ${it.javaClass.simpleName}") } } }; sociabuzz.start()
         val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
         update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
         bg.launch(Dispatchers.IO) { updater.state.collectLatest { s -> if (s is UpdateState.Available) { if (production.monitor.state.value.recording) awaitEnd(); tell(s.m) } } }
@@ -332,7 +371,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val s = m.state.value; if (on && s.phase == Phase.NOT_LIVE && Monitor.cleanUsername(username) == s.username) connect(username)
     }
     /** Called by the platform when a network appears. */
-    fun networkBack() { production.monitor.networkBack(); peers.networkBack() }
+    fun networkBack() { production.monitor.networkBack(); peers.networkBack(); sociabuzz.networkBack() }
     fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); comments.clear() } }
     fun saveSettings(f: (AppSettings) -> AppSettings) { settings.update(f)
         // Always the newest state: a slider saves many times in a row, and the writes may overtake each other.
@@ -386,10 +425,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** Shows and plays one alert exactly as a real one, also when it is switched off, without storing anything. */
     fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null) = bg.launch {
+        if (kind == AlertKind.DONATION) { previewDonation(); return@launch }
         if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@launch }
         val u = sample.users[samples % 12].copy(id = 6_700_000_000_000_000_000L + samples++); val a = settings.value.alerts
         val c = a.copy(minGiftCoins = 0, giftRules = if (giftName == null) emptyList() else listOf(GiftRule(giftName, rule))).let { if (giftName == null) it.with(kind, rule.copy(enabled = true)) else it }
-        trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER -> chat(u, "") } })
+        trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER, AlertKind.DONATION -> chat(u, "") } })
     }
     private var rush: Job? = null
     /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */

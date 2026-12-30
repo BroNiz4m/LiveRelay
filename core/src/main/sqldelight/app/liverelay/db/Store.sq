@@ -166,6 +166,19 @@ CREATE TABLE quarantine (
   at INTEGER NOT NULL
 );
 
+-- What was given through Sociabuzz. No session is stored: the LIVE follows from the time, so a donation that arrives
+-- late still finds its LIVE. key is the receiver's fingerprint, which makes one donation one row whichever way it came.
+CREATE TABLE donation (
+  key TEXT NOT NULL PRIMARY KEY,
+  at INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  message TEXT NOT NULL,
+  cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  test INTEGER NOT NULL
+);
+CREATE INDEX donation_time ON donation(at);
+
 -- People chosen by a moderator to play, in the order they were chosen. One row per game ID; a removed one stays as
 -- REMOVED. command_at is TikTok's time of the last comment about this ID: an older comment that arrives late changes nothing.
 CREATE TABLE player (
@@ -421,3 +434,19 @@ recentUsers:
 SELECT handle FROM recent_user ORDER BY last_used DESC LIMIT 20;
 deleteRecent:
 DELETE FROM recent_user WHERE handle = ?;
+
+-- Donations.
+insertDonation:
+INSERT OR IGNORE INTO donation VALUES ?;
+donationChanges:
+SELECT changes();
+donations:
+SELECT * FROM donation ORDER BY at DESC, key LIMIT :limit;
+donationsBetween:
+SELECT * FROM donation WHERE at >= :start AND at <= :end ORDER BY at DESC, key;
+setDonationTest:
+UPDATE donation SET test = ? WHERE key = ?;
+deleteDonations:
+DELETE FROM donation;
+lastAlive:
+SELECT MAX(COALESCE(ended_at, last_alive)) FROM monitor_span WHERE session_id = ?;

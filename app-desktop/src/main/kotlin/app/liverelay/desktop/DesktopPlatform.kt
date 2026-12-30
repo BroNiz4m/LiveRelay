@@ -2,6 +2,7 @@ package app.liverelay.desktop
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import app.liverelay.connector.SociabuzzFeed
 import app.liverelay.connector.TikTokConnector
 import app.liverelay.connector.WebSocketRelay
 import app.liverelay.core.alerts.AlertKind
@@ -34,6 +35,7 @@ class DesktopPlatform(override val dataDir: File, private val exit: () -> Unit) 
     override val version: String = System.getProperty("liverelay.version") ?: "0.0.0"
     override val connector: (() -> String?) -> LiveConnector = { key -> TikTokConnector(apiKey = key) }
     override val relay = WebSocketRelay()
+    override val donations = SociabuzzFeed()
     override val isHost = true
     override val updateUrl = System.getProperty("liverelay.updateUrl") ?: ""
     override val updateKey = System.getProperty("liverelay.updateKey") ?: ""

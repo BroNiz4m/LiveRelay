@@ -34,6 +34,6 @@ class MigrationTest {
             val id = open(); feed(id, listOf(f.gift(f.users[2], SimFactory.ROSE, 1, true, time = T0 + 9))); assertTrue(gifters(id).single().badgeSet.superFan); assertNotNull(giftTypes(id).single().gift_icon); feed(id, listOf(f.chat(f.users[7], "!main Akim 737373737", T0 + 10))); assertEquals("Akim", players(id).single().name); close()
         }
         fileStore(fresh.path).close()
-        assertEquals(columns(fresh), columns(old)); assertTrue(File(old.path + ".v1.bak").length() > 0); assertEquals(3, LiveDb.Schema.version)
+        assertEquals(columns(fresh), columns(old)); assertTrue(File(old.path + ".v1.bak").length() > 0); assertEquals(4, LiveDb.Schema.version)
     }
 }

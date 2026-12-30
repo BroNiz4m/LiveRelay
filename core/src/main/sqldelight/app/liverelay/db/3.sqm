@@ -1,0 +1,11 @@
+-- 3 to 4: donations through Sociabuzz. Only adds a table.
+CREATE TABLE donation (
+  key TEXT NOT NULL PRIMARY KEY,
+  at INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  message TEXT NOT NULL,
+  cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  test INTEGER NOT NULL
+);
+CREATE INDEX donation_time ON donation(at);
