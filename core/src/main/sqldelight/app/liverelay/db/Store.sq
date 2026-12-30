@@ -264,6 +264,13 @@ giftTimes:
 SELECT first_time, quantity FROM gift_tx WHERE session_id = ? ORDER BY first_time;
 recentEvents:
 SELECT * FROM event WHERE session_id = ? AND type IN ? ORDER BY server_time DESC, seq DESC LIMIT ?;
+commentBodies:
+SELECT body FROM event WHERE session_id = ? AND type = 'CHAT' AND server_time <= ? ORDER BY server_time DESC, seq DESC LIMIT ? OFFSET ?;
+-- By seq, not by the index: only the few newest rows are read each time.
+chatAfter:
+SELECT seq, body FROM event WHERE seq > ? AND +session_id = ? AND +type = 'CHAT' ORDER BY seq LIMIT ?;
+eventByKey:
+SELECT body FROM event WHERE session_id = ? AND event_key = ?;
 eventTimeRange:
 SELECT MIN(server_time) AS lo, MAX(server_time) AS hi FROM event WHERE session_id = ?;
 probableCount:

@@ -70,6 +70,9 @@ class DesktopPlatform(override val dataDir: File, private val exit: () -> Unit) 
         val b = (if (from.matches(to)) i else AudioSystem.getAudioInputStream(to, i)).readNBytes(max); Pcm(ShortArray(b.size / 2) { ((b[2 * it].toInt() and 0xff) or (b[2 * it + 1].toInt() shl 8)).toShort() }, from.sampleRate.toInt(), from.channels) }
     override fun starterSounds(): Map<AlertKind, ByteArray> = AlertKind.entries.mapNotNull { k -> DesktopPlatform::class.java.getResourceAsStream("/sounds/${k.name.lowercase()}.wav")?.use { k to it.readBytes() } }.toMap()
 
+    override fun announceVersion(m: Manifest, open: () -> Unit) = News.show("LiveRelay ${m.version} is ready", "Click to see what is new and to install it.", open)
+    override fun forgetVersion() = News.hide()
+
     /** A small script waits until this process has ended, runs the MSI and starts LiveRelay again. */
     override suspend fun install(file: File, m: Manifest): String? {
         val app = System.getProperty("jpackage.app-path") ?: return "This copy was not installed with the installer and cannot update itself."
@@ -117,6 +120,18 @@ class DesktopHost(private val window: () -> Frame?, private val dataDir: File) :
 }
 
 fun qrMatrix(text: String): Array<BooleanArray> = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 1)).let { m -> Array(m.height) { y -> BooleanArray(m.width) { x -> m[x, y] } } }
+
+/** A Windows notification. Windows ties it to an icon beside the clock, which goes as soon as the page Updates was open. */
+object News {
+    private var icon: java.awt.TrayIcon? = null
+    fun show(title: String, text: String, open: () -> Unit) = later { if (!java.awt.SystemTray.isSupported()) return@later; remove()
+        val picture = News::class.java.getResourceAsStream("/icon.png")!!.use { javax.imageio.ImageIO.read(it) }; val i = java.awt.TrayIcon(picture, title).apply { isImageAutoSize = true; addActionListener { open() } }
+        i.addMouseListener(object : java.awt.event.MouseAdapter() { override fun mouseClicked(e: java.awt.event.MouseEvent) = open() })
+        java.awt.SystemTray.getSystemTray().add(i); icon = i; i.displayMessage(title, text, java.awt.TrayIcon.MessageType.NONE) }
+    fun hide() = later { remove() }
+    private fun remove() { icon?.let { java.awt.SystemTray.getSystemTray().remove(it) }; icon = null }
+    private fun later(f: () -> Unit) = java.awt.EventQueue.invokeLater { runCatching(f) }
+}
 
 /** Keeps Windows from going to sleep while a LIVE is recorded. The screen may still turn off. */
 object Awake {

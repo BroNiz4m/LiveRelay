@@ -25,11 +25,13 @@ data class Highlighted(val roomId: String, val by: EventUser, val said: String, 
  */
 object Highlights {
     const val SHOW = "!show"; const val HIDE = "!hide"
-    /** How many comments back one can be found. */
-    const val LOOK_BACK = 2_000L
+    /** How many comments are read at first, and how many when the comment is not among them: in a fast chat 2,000 pass in a minute or two. */
+    const val LOOK_BACK = 2_000L; const val LOOK_FURTHER = 20_000L
     private const val MIN_CODE = 4; private const val MAX_CODE = 8
     private val WORD = Regex("""!\s?(show|hide)(?!\p{L})""", RegexOption.IGNORE_CASE)
     private val SPACE = Regex("""\s+"""); private val CODE = Regex("""\d{$MIN_CODE,$MAX_CODE}""")
+    /** A code may be wrong one time in a hundred when it is used this long after it was shown. */
+    private const val CODE_LASTS = 120_000L; private const val RISK = 100.0
 
     fun parse(text: String?): HighlightCommand? {
         if (text == null || '!' !in text && '\uFF01' !in text) return null
@@ -40,7 +42,8 @@ object Highlights {
     /** [comments]: newest first, none written after the command. */
     fun find(c: HighlightCommand.Show, comments: List<CanonicalEvent>): CanonicalEvent? {
         val all = comments.filter(::usable); val said = plain("${c.before} ${c.after}").removePrefix("@").trim(); if (said.isEmpty()) return null
-        if (c.before.isBlank() && CODE.matches(said)) all.firstOrNull { code(it).startsWith(said) }?.let { return it }
+        // Words around a code change nothing: TikTok may hold back the same comment sent twice, "!show 8078 lagi" is another one.
+        coded(c)?.let { n -> all.firstOrNull { code(it).startsWith(n) } }?.let { return it }
         // The longest name wins: "razlan" may be somebody else than "razlan putra jaya".
         val length = all.maxOfOrNull { e -> names(e.user!!).filter { begins(said, it) }.maxOfOrNull { it.length } ?: 0 } ?: 0
         if (length > 0) return pick(all.filter { e -> names(e.user!!).any { it.length == length && begins(said, it) } }, said.substring(length))
@@ -54,11 +57,14 @@ object Highlights {
         return null
     }
 
+    /** The code in "!show 8078", "!show 8078 lagi" and "8078 !show"; none when a person is named before the command. */
+    private fun coded(c: HighlightCommand.Show): String? = (if (c.before.isBlank()) plain(c.after).substringBefore(' ') else plain(c.before).takeIf { c.after.isBlank() })?.takeIf { CODE.matches(it) }
+
     /** The newest, or the newest with these words in it. */
     private fun pick(theirs: List<CanonicalEvent>, rest: String): CanonicalEvent? {
         val words = rest.trim(' ', ':', ',', '.', '"', '\'', '“', '”'); if (words.isEmpty()) return theirs.firstOrNull()
         val each = words.split(' ')
-        return theirs.firstOrNull { words in plain(it.text!!) } ?: theirs.firstOrNull { e -> plain(e.text!!).let { t -> each.all { it in t } } } ?: words.takeIf { CODE.matches(it) }?.let { w -> theirs.firstOrNull { code(it).startsWith(w) } }
+        return theirs.firstOrNull { words in plain(it.text!!) } ?: theirs.firstOrNull { e -> plain(e.text!!).let { t -> each.all { it in t } } } ?: each[0].takeIf { CODE.matches(it) }?.let { w -> theirs.firstOrNull { code(it).startsWith(w) } }
     }
 
     /** A number for exactly this comment, the same in every app that saw it: made of who wrote it and what it says. */
@@ -66,10 +72,17 @@ object Highlights {
         val h = MessageDigest.getInstance("SHA-256").digest("${e.user?.id}\n${e.text.orEmpty().trim()}".toByteArray())
         return ((0 until 7).fold(0L) { n, i -> (n shl 8) or (h[i].toLong() and 0xff) } % 100_000_000L).toString().padStart(MAX_CODE, '0')
     }
-    /** As short as it can be without meaning a newer comment as well. [comments]: newest first. */
+    /** As short as it can be without meaning a newer comment as well, now and for the next two minutes. [comments]: newest first. */
     fun shortCode(e: CanonicalEvent, comments: List<CanonicalEvent>): String {
         val full = code(e); val newer = comments.takeWhile { it.key != e.key }.filter(::usable).map(::code).filter { it != full }
-        return (MIN_CODE..MAX_CODE).map { full.take(it) }.firstOrNull { c -> newer.none { it.startsWith(c) } } ?: full
+        return (enough(comments)..MAX_CODE).map { full.take(it) }.firstOrNull { c -> newer.none { it.startsWith(c) } } ?: full
+    }
+
+    /** The faster the chat, the more digits: of 10,000 four-digit codes one is soon used by a newer comment. */
+    private fun enough(comments: List<CanonicalEvent>): Int {
+        val now = comments.firstOrNull()?.serverTime ?: return MIN_CODE; val last = comments.takeWhile { now - it.serverTime < 60_000 }
+        val coming = if (last.size < 20) 0.0 else last.size.toDouble() / (now - last.last().serverTime).coerceAtLeast(1_000) * CODE_LASTS
+        var n = MIN_CODE; while (n < MAX_CODE && coming * RISK > Math.pow(10.0, n.toDouble())) n++; return n
     }
 
     fun usable(e: CanonicalEvent) = e.type == EventType.CHAT && e.user != null && !e.text.isNullOrBlank() && parse(e.text) == null

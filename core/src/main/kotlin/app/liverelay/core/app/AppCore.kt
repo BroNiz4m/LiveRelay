@@ -47,8 +47,14 @@ interface Platform {
     suspend fun decode(file: File): Pcm = Pcm.fromWav(file.readBytes())
     /** Sounds packed into a build made for one person. The public builds have none. */
     fun starterSounds(): Map<AlertKind, ByteArray> = emptyMap()
+    /** False when the system keeps pop-ups away from the screen: the streamer has not allowed them yet. */
+    val popupsSeen: Boolean get() = true
     /** An update waited for the end of the LIVE. True when the system lets the user begin it instead, for example with a notification. */
     fun announceUpdate(m: Manifest): Boolean = false
+    /** A new version is out: tells the user outside of the app. [open] brings LiveRelay to the front, with its page Updates. */
+    fun announceVersion(m: Manifest, open: () -> Unit) {}
+    /** The user has seen it. */
+    fun forgetVersion() {}
     /** Starts the system installer. Returns an error text, or null when it was started. */
     suspend fun install(file: File, m: Manifest): String?
 }
@@ -101,14 +107,15 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val production: Lane = Lane(Mode.PRODUCTION, platform.connector { settings.value.apiKey }, platform.openStore(Mode.PRODUCTION), diag)
     val settings: MutableStateFlow<AppSettings> = MutableStateFlow(production.store.setting(SETTINGS)?.let { runCatching { LiveJson.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }?.let { it.copy(alerts = it.alerts.cleaned()) } ?: AppSettings(alertsOnThisDevice = platform.name == "android"))
     /** Players the owner of the LIVE lets go first. Kept beside the settings, so they stay when recorded LIVEs are deleted. */
-    private val _vips = MutableStateFlow(production.store.setting(VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { production.store.putSetting("$VIPS.unreadable", raw); null } } ?: emptyList())
+    private val _vips = MutableStateFlow(production.store.setting(VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { production.store.putSetting("$VIPS.unreadable", raw); null } }?.let(Vips::numbered) ?: emptyList())
     val vips: StateFlow<List<Vip>> = _vips
     private fun changeVips(f: (List<Vip>) -> List<Vip>) { _vips.update(f); bg.launch(Dispatchers.IO) { synchronized(_vips) { production.store.putSetting(VIPS, LiveJson.encodeToString(ListSerializer(Vip.serializer()), _vips.value)) } } }
-    /** Adds a VIP, or puts it in the place of the one that had the ID [before] or has the same ID now. */
-    fun saveVip(v: Vip, before: String? = null) { val gone = setOf(Vips.key(v.gameId), Vips.key(before ?: v.gameId)); changeVips { all -> val i = all.indexOfFirst { Vips.key(it.gameId) in gone }; val rest = all.filter { Vips.key(it.gameId) !in gone }; if (i < 0) listOf(v) + rest else rest.toMutableList().apply { add(i.coerceAtMost(size), v) } } }
-    fun removeVip(gameId: String) = changeVips { all -> all.filter { Vips.key(it.gameId) != Vips.key(gameId) } }
+    /** Adds a VIP, or puts it in the place of the one that is changed or is the same person. */
+    fun saveVip(vip: Vip) { val v = if (vip.id.isEmpty()) vip.copy(id = Vips.newId()) else vip; fun gone(o: Vip) = o.id == v.id || Vips.same(o, v)
+        changeVips { all -> val i = all.indexOfFirst(::gone); val rest = all.filterNot(::gone); if (i < 0) listOf(v) + rest else rest.toMutableList().apply { add(i.coerceAtMost(size), v) } } }
+    fun removeVip(id: String) = changeVips { all -> all.filter { it.id != id } }
     /** One match was played. */
-    fun useVipMatch(gameId: String) = changeVips { all -> all.map { v -> if (v.matches != null && Vips.key(v.gameId) == Vips.key(gameId)) v.copy(matches = (v.matches - 1).coerceAtLeast(0)) else v } }
+    fun useVipMatch(id: String) = changeVips { all -> all.map { v -> if (v.matches != null && v.id == id) v.copy(matches = (v.matches - 1).coerceAtLeast(0)) else v } }
     /** Sessions run in these two never touch the production database; each has its own file. */
     val observer by lazy { Lane(Mode.OBSERVER, platform.connector { settings.value.apiKey }, platform.openStore(Mode.OBSERVER), Diagnostics(null)) }
     private var sim: SimConnector? = null
@@ -127,7 +134,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val notice = MutableStateFlow<Notice?>(null)
     @Volatile private var updating = false
 
-    val peers = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay)
+    val peers = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom)
+
     // ------------------------------------------------------------------ sounds and pop-ups
 
     private val library = SoundLibrary(platform.soundsDir)
@@ -155,25 +163,66 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** What the last "!show" meant, also on a device that shows no pop-ups itself. */
     val highlighted: StateFlow<Highlighted?> = _highlighted
     /** The comment whose code is on screen, chosen with its Highlight button. */
-    val highlighting = MutableStateFlow<CanonicalEvent?>(null)
+    val highlighting = MutableStateFlow<ByCode?>(null)
+    /** [note]: why the comment could not go straight to the paired app. */
+    data class ByCode(val comment: CanonicalEvent, val note: String? = null)
 
     private fun highlight(l: Lane, e: CanonicalEvent, c: HighlightCommand) {
         if (!l.store.mayCommand(e)) return
         if (c !is HighlightCommand.Show) { comments.close(); _highlighted.value = null; return }
-        val found = Highlights.find(c, l.store.comments(e.roomId, Highlights.LOOK_BACK).filter { it.serverTime <= e.serverTime })
+        val near = l.store.comments(e.roomId, Highlights.LOOK_BACK, e.serverTime)
+        val found = Highlights.find(c, near) ?: if (near.size < Highlights.LOOK_BACK) null else Highlights.find(c, near + l.store.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, e.serverTime, near.size.toLong()))
         _highlighted.value = Highlighted(e.roomId, e.user!!, e.text.orEmpty(), found, System.currentTimeMillis())
         if (found == null) return
-        val s = settings.value; val on = s.alerts.comment.enabled && s.alerts.popup.enabled && if (l.mode == Mode.SIMULATION) s.simulationAlerts else s.alertsOnThisDevice && s.alerts.enabled
+        val on = showsComments(l.mode)
         l.store.update { it.insertDelivery(l.monitor.state.value.sessionId, e.key, "COMMENT", (if (on) AlertOutcome.SHOWN else AlertOutcome.SUPPRESSED_DISABLED).name, l.store.clock(), null) }
         if (on) showComment(found, l.mode == Mode.SIMULATION)
+    }
+    private fun showsComments(m: Mode): Boolean { val s = settings.value; return s.alerts.comment.enabled && s.alerts.popup.enabled && if (m == Mode.SIMULATION) s.simulationAlerts else s.alertsOnThisDevice && s.alerts.enabled }
+    /**
+     * The Highlight button. A paired app that records this LIVE shows the comment at once, as often as the button is
+     * pressed, and nothing is written in the chat. Without such an app the code for the chat appears instead.
+     */
+    fun highlight(e: CanonicalEvent) = bg.launch {
+        val l = lane.value; val asked = if (l.mode == Mode.PRODUCTION) peers.show(CommentAsk(e.roomId, e.key, e.user?.nickname ?: e.user?.handle, e.user?.avatar, e.text.orEmpty())) else emptyList(); val there = asked.filter { it.second == null }.map { it.first }
+        if (there.isEmpty()) { val away = peers.peers.value.firstOrNull { !it.online }?.name.takeIf { l.mode == Mode.PRODUCTION && asked.isEmpty() }
+            highlighting.value = ByCode(e, if (showsComments(l.mode)) null else asked.firstOrNull()?.let { (name, why) -> explainComment(name, why!!) } ?: away?.let { "$it is not connected, so the comment has to go through the chat." }); return@launch }
+        highlighting.value = null; _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis())
+        notice.value = Notice("On the screen of ${there.joinToString(" and ")}: “${e.text.orEmpty().trim().take(60)}”")
+    }
+    private fun explainComment(name: String, why: String) = when (why) { "OFF" -> "Highlighted comments are switched off on $name."; "OTHER_LIVE" -> "$name is not recording this LIVE."; "NO_PERMISSION" -> "$name is not allowed to show pop-ups above TikTok. LiveRelay asks for it there under Sounds and pop-ups."
+        "UNSUPPORTED" -> "$name needs the newest LiveRelay before a comment can go there directly."; else -> "$name did not answer, so the comment has to go through the chat." }
+    /** A paired app wants a comment on this screen. Being paired is the permission; the switch for highlighted comments turns this off too. */
+    private fun commentFrom(name: String, c: CommentAsk) {
+        if (production.monitor.state.value.roomId != c.roomId) throw PeerError("OTHER_LIVE")
+        if (!showsComments(Mode.PRODUCTION)) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION")
+        // Our own copy when there is one. This connection may have missed the comment, so the other app sends it along.
+        val e = production.store.event(c.roomId, c.key) ?: CanonicalEvent(key = c.key.take(80), roomId = c.roomId, type = EventType.CHAT, serverTime = 0, receivedAt = 0, receivedBy = "", user = EventUser("", nickname = c.name?.take(80), avatar = c.avatar?.takeIf { it.startsWith("https://") }), text = c.text.take(500))
+        if (e.text.isNullOrBlank()) throw PeerError("NO_TEXT")
+        production.store.update { it.insertDelivery(production.monitor.state.value.sessionId, e.key, "COMMENT", AlertOutcome.SHOWN.name, production.store.clock(), "from $name") }
+        _highlighted.value = Highlighted(c.roomId, EventUser("", nickname = name), "", e, System.currentTimeMillis()); showComment(e)
     }
     /** Shows a comment on this device, whoever asked for it. */
     fun showComment(e: CanonicalEvent, simulated: Boolean = false) { comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard(e.key, e.user?.nickname?.takeIf { it.isNotBlank() } ?: e.user?.handle ?: "Someone", e.user?.avatar, e.text.orEmpty().trim(), simulated)) }
     fun previewComment() { val u = sample.users[samples++ % 12]; comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard("example$samples", u.nickname, null, "Bang, kalau MVP dapat main lagi kan?", true)) }
     /** What to write in the chat for exactly this comment. */
-    fun highlightCode(e: CanonicalEvent): String = "${Highlights.SHOW} ${Highlights.shortCode(e, lane.value.store.comments(e.roomId, Highlights.LOOK_BACK))}"
+    fun highlightCode(e: CanonicalEvent): String { val s = lane.value.store; val near = s.comments(e.roomId, Highlights.LOOK_BACK)
+        return "${Highlights.SHOW} ${Highlights.shortCode(e, if (near.size < Highlights.LOOK_BACK || near.any { it.key == e.key }) near else near + s.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, skip = near.size.toLong()))}" }
 
     val updater = Updater(platform.updateUrl, platform.updateKey, platform.version, File(platform.dataDir, "updates"), platform::asset, platform.plainHttpUpdates)
+
+    /** The version that can be installed, for the mark on "Updates". It stays while the app looks again. */
+    val newVersion: StateFlow<String?> = updater.state.runningFold(null as String?) { old, s -> when (s) { is UpdateState.Available -> s.m.version; is UpdateState.Downloading -> s.m.version; is UpdateState.Ready -> s.m.version; is UpdateState.Installing -> s.m.version; is UpdateState.Failed -> s.m?.version ?: old; UpdateState.Checking -> old; else -> null } }.stateIn(bg, SharingStarted.Eagerly, null)
+    /** A page to open, asked for from outside the screens. */
+    val goTo = MutableStateFlow<String?>(null)
+    /** The page Updates is open: there is nothing to announce. */
+    @Volatile private var updatesOpen = false
+    fun updatesOpen(on: Boolean) { updatesOpen = on; if (on) { platform.forgetVersion(); newVersion.value?.let { v -> bg.launch(Dispatchers.IO) { production.store.putSetting(TOLD, v) } } } }
+    private val telling = Mutex()
+    /** Once for each version, and never while a LIVE is recorded: that would disturb the streamer. */
+    private suspend fun tell(m: Manifest) = telling.withLock { if (production.store.setting(TOLD) != m.version) { if (!updatesOpen) platform.announceVersion(m) { goTo.value = UPDATES }; production.store.putSetting(TOLD, m.version) } }
+    /** For the system, which wakes the app now and then while it is closed. */
+    suspend fun lookForUpdate() { if (settings.value.autoCheckUpdates && !production.monitor.state.value.recording) updater.check()?.let { tell(it) } }
 
     val snapshot: StateFlow<Snapshot> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
         flow {
@@ -194,10 +243,20 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             val id = shown(l, v) ?: return@combine PlayerList()
             val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
             val since = l.store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.first_monitored; val at = since ?: System.currentTimeMillis()
-            val here = if (vips.isEmpty()) emptyMap() else vips.filter { it.active(at) }.associateBy { Vips.key(it.gameId) }
-            PlayerList(id, Vips.first(waiting) { Vips.key(it.game_id) in here }, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList(), here, since)
+            val left = vips.filter { it.active(at) }; val here = if (left.isEmpty()) emptyMap() else buildMap { for (p in all) Vips.find(left, p.game_id, p.name)?.let { put(p.game_id, it) } }
+            PlayerList(id, Vips.first(waiting) { it.game_id in here }, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList(), here, since)
         }
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.Eagerly, PlayerList())
+    /** Game IDs that viewers wrote in the LIVE on screen, newest first, each once. Followed only while somebody looks. */
+    val idsInChat: StateFlow<List<ChatId>> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) -> flow {
+        var id: String? = null; var seq = 0L; val found = LinkedHashMap<String, ChatId>()
+        combine(l.store.revision, l.monitor.state.map { it.sessionId }.distinctUntilChanged()) { _, _ -> }.conflate().collect {
+            val now = shown(l, v); var new = now != id; if (new) { id = now; seq = 0; found.clear() }
+            while (now != null) { val page = l.store.chatAfter(now, seq); if (page.isEmpty()) break
+                seq = page.last().first; for ((_, e) in page) ChatIds.of(e)?.let { val k = Vips.key(it.gameId); found.remove(k); found[k] = it; new = true } }
+            if (new) emit(found.values.reversed().take(300)); delay(700)
+        }
+    } }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), emptyList())
     private fun onPlayers(f: (LiveStore, String) -> Unit) { val l = lane.value; val id = players.value.sessionId ?: return; bg.launch(Dispatchers.IO) { f(l.store, id) } }
     fun setPlayer(gameId: String, state: String) = onPlayers { s, id -> s.setPlayer(id, gameId, state) }
     fun addPlayers(new: List<PlayerCommand.Add>) = onPlayers { s, id -> s.addPlayers(id, new) }
@@ -239,7 +298,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch(Dispatchers.IO) { peers.start() }
         val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
         update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
-        if (settings.value.autoCheckUpdates) bg.launch { while (true) { if (updater.state.value.let { it is UpdateState.Idle || it is UpdateState.UpToDate || it is UpdateState.Failed }) updater.check(); delay(6 * 3_600_000L) } }
+        bg.launch(Dispatchers.IO) { updater.state.collectLatest { s -> if (s is UpdateState.Available) { if (production.monitor.state.value.recording) awaitEnd(); tell(s.m) } } }
+        bg.launch { while (true) { if (settings.value.autoCheckUpdates && updater.state.value.let { it is UpdateState.Idle || it is UpdateState.UpToDate || it is UpdateState.Failed || it is UpdateState.Available }) updater.check(); delay(6 * 3_600_000L) } }
     }
 
     /** The other app is told only after we record again and have pulled what we missed, or after two minutes. */
@@ -286,8 +346,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         laneFlow.value = when (m) { Mode.PRODUCTION -> production; Mode.OBSERVER -> observer; Mode.SIMULATION -> simLane ?: newSim(5.0, null) }
     }
 
-    private fun attachAlerts(l: Lane): Job = bg.launch { perform(l.alerts, l); l.monitor.live.collect { e -> l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
-        if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> withContext(Dispatchers.IO) { runCatching { highlight(l, e, c) }.onFailure { diag.warn("alerts", "Highlight: ${it.javaClass.simpleName} ${it.message}") } } } } }
+    private fun attachAlerts(l: Lane): Job = bg.launch { perform(l.alerts, l)
+        // One after the other, but beside the alerts: looking for an old comment in a fast chat takes a moment.
+        val commands = kotlinx.coroutines.channels.Channel<Pair<CanonicalEvent, HighlightCommand>>(64, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+        launch(Dispatchers.IO) { for ((e, c) in commands) runCatching { highlight(l, e, c) }.onFailure { diag.warn("alerts", "Highlight: ${it.javaClass.simpleName} ${it.message}") } }
+        l.monitor.live.collect { e -> l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
+        if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
 
     /** Moves the pop-ups and plays the sounds of one engine. Sleeps while nothing happens. */
     private fun CoroutineScope.perform(e: AlertEngine, l: Lane?) {
@@ -427,5 +491,5 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     fun databaseBytes() = File(platform.dataDir, Mode.PRODUCTION.file).length() + File(platform.dataDir, Mode.PRODUCTION.file + "-wal").length()
 
-    private companion object { const val SETTINGS = "app_settings"; const val VIPS = "vip_players"; const val STARTER = "starter_sounds" }
+    companion object { const val UPDATES = "updates"; private const val SETTINGS = "app_settings"; private const val VIPS = "vip_players"; private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
 }

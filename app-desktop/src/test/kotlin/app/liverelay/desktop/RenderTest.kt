@@ -27,6 +27,8 @@ import app.liverelay.core.alerts.*
 import app.liverelay.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import app.liverelay.core.update.Manifest
+import app.liverelay.core.update.UpdateState
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.*
@@ -57,6 +59,7 @@ class RenderTest {
         history(app, "7400000000000000001", now - 26 * 3_600_000, now - 24 * 3_600_000); app.production.store.setStatus("tt:7400000000000000001", "ENDED", now - 24 * 3_600_000)
         history(app, room, now - 90 * 60_000, now); app.production.monitor.start("streamer.demo"); app.monitorState.first { it.phase == Phase.CONNECTED }; val keep = scope.launch { app.snapshot.collect {} }; app.snapshot.first { it.gifters.size > 50 }
         app.diag.warn("monitor", "No connection to TikTok: example line"); app.diag.error("decode", "WebcastGiftMessage: example line")
+        app.updater.set(UpdateState.Available(Manifest("9.9.9", notes = "Something new."))); shot("new-1280", 1280, 720, 1f, tab = Tab.Dashboard); shot("new-900", 900, 540, 1f, tab = Tab.Updates); app.updater.set(UpdateState.NotConfigured)
         for (t in Tab.entries) shot("1280-${t.name}", 1280, 720, 1f, tab = t)
         for (t in listOf(Tab.Dashboard, Tab.Gifters, Tab.Analytics, Tab.Diagnostics)) { shot("1366at125-${t.name}", 1366, 768, 1.25f, tab = t); shot("1024-${t.name}", 1024, 576, 1f, tab = t) }
         shot("4k-Dashboard", 3840, 2160, 2f, tab = Tab.Dashboard); shot("900-Dashboard", 900, 540, 1f, tab = Tab.Dashboard); shot("palette", 1280, 720, 1f, true, Tab.Dashboard)
@@ -133,11 +136,13 @@ class RenderTest {
         say(f.users[20], "!main Saya 111111111"); say(f.users[21], "!main Saya juga 222222222"); shot("first-360", 360, 640, 1.5f); shot("setup-refused-360", 360, 760, 1.5f, tap = -40f to 88f)
         for (x in listOf("Akim 737373737 (1234)", "Nama yang sangat panjang sekali 🎮 tak muat 9998887776 (20015)", "Siti 0848484848", "ياسمين 626262626", "515151515", "Mei Ling #2PP0LVQ", "Raj 939393939 (3003)", "Hafiz 414141414", "Farah ✨ 313131313")) say(mod, "!main $x"); say(mod, "!main Danial"); app.setPlayer("737373737", PlayerState.DONE); app.setPlayer("414141414", PlayerState.DONE); app.players.first { it.done.size == 2 }
         shot("busy-360", 360, 900, 1.5f); shot("busy-320-large-text", 320, 900, 1.5f, 1.3f); shot("busy-sideways", 740, 360, 1.5f); shot("add-360", 360, 640, 1.5f, tap = -116f to 88f); shot("details-360", 360, 900, 1.5f, tap = 80f to 320f); shot("copied-360", 360, 900, 1.5f, tap = -118f to 242f)
+        val chat = 180f to 27f; shot("ids-none-360", 360, 640, 1.5f, tap = chat); for ((n, x) in listOf(30 to "bang nak main 737373737", 31 to "ID saya 5512345678 (2034) tolong bang dah lama tunggu giliran dari tadi lagi ni", 32 to "616161616", 33 to "nak join 919191919 dengan kawan saya sekali boleh tak bang please", 34 to "hai semua", 35 to "0123456789")) say(f.users[n], x)
+        shot("ids-360", 360, 760, 1.5f, tap = chat); shot("ids-320-large-text", 320, 900, 1.5f, 1.3f, tap = 160f to 27f); shot("ids-pc", 1280, 720, 1f, phone = false, tap = 512f to 82f) { DesktopUi(start = Tab.Players) }
         app.allowHelper("kawan.saya"); shot("setup-320-large-text", 320, 1000, 1.5f, 1.3f, tap = -40f to 88f); shot("pc-1280", 1280, 720, 1f, phone = false) { DesktopUi(start = Tab.Players) }; shot("pc-900", 900, 560, 1f, phone = false) { DesktopUi(start = Tab.Players) }
-        val vip = -90f to 27f; val day = 86_400_000L; shot("vip-none-360", 360, 640, 1.5f, tap = vip); shot("vip-add-360", 360, 760, 1.5f, taps = listOf(vip, -80f to 88f))
-        for ((i, v) in listOf(Vip("313131313", "Farah ✨", matches = 5, note = "dah bayar"), Vip("414141414", "Hafiz", matches = 1), Vip("9998887776", "Nama yang sangat panjang sekali 🎮 tak muat", until = Vips.endOf(7, System.currentTimeMillis())), Vip("737373737", "Akim", until = Vips.endOf(0, System.currentTimeMillis())), Vip("0848484848", "Siti", matches = 0), Vip("#2PP0LVQ", "Mei Ling", until = System.currentTimeMillis() - 9 * day)).withIndex()) app.saveVip(v.copy(addedAt = i.toLong())); app.players.first { it.vips.size == 4 }
+        val vip = -70f to 27f; val day = 86_400_000L; shot("vip-none-360", 360, 640, 1.5f, tap = vip); shot("vip-add-360", 360, 760, 1.5f, taps = listOf(vip, -80f to 88f))
+        for ((i, v) in listOf(Vip("313131313", "Farah ✨", matches = 5, note = "dah bayar"), Vip(name = "hafiz", matches = 1), Vip("9998887776", "Nama yang sangat panjang sekali 🎮 tak muat", until = Vips.endOf(7, System.currentTimeMillis())), Vip("737373737", "Akim", until = Vips.endOf(0, System.currentTimeMillis())), Vip("0848484848", "Siti", matches = 0), Vip("#2PP0LVQ", "Mei Ling", until = System.currentTimeMillis() - 9 * day)).withIndex()) app.saveVip(v.copy(addedAt = i.toLong())); app.players.first { it.vips.size == 4 }
         shot("vip-360", 360, 900, 1.5f, tap = vip); shot("vip-320-large-text", 320, 1000, 1.5f, 1.3f, tap = vip); shot("vip-edit-360", 360, 820, 1.5f, taps = listOf(vip, 100f to 160f)); shot("vip-players-360", 360, 1000, 1.5f); shot("vip-players-320-large-text", 320, 1000, 1.5f, 1.3f); shot("vip-details-360", 360, 900, 1.5f, tap = 80f to 170f)
-        shot("vip-pc-players", 1280, 720, 1f, phone = false) { DesktopUi(start = Tab.Players) }; shot("vip-pc", 1280, 720, 1f, phone = false, tap = 640f to 82f) { DesktopUi(start = Tab.Players) }
+        shot("vip-pc-players", 1280, 720, 1f, phone = false) { DesktopUi(start = Tab.Players) }; shot("vip-pc", 1280, 720, 1f, phone = false, tap = 699f to 82f) { DesktopUi(start = Tab.Players) }
         val cards = listOf(AlertCard("1", AlertKind.PLAYER, "Akim", null), AlertCard("2", AlertKind.PLAYER, "Nama yang sangat panjang sekali 🎮", null, others = 3), AlertCard("3", AlertKind.FOLLOW, "Farah ✨", null))
         shot("popup-player", 360, 420, 2f) { Column(Modifier.fillMaxSize().background(Color(0xFF5A6B52)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) { for (wide in listOf(false, true)) PopupStack(cards, PopupSize.MEDIUM, wide, false, Modifier.width((PopupGeometry.width(if (wide) 740f else 360f, wide, PopupSize.MEDIUM)).dp)) } }
         scope.cancel(); println("PLAYER RENDERS " + out.list()!!.size)

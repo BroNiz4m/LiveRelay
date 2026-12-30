@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -46,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.liverelay.core.app.AppCore
 import app.liverelay.core.app.Notice
 import app.liverelay.ui.*
 import com.google.zxing.BarcodeFormat
@@ -85,11 +88,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         bars(false); val core = app.core
         if (core == null) { setContent { MaterialTheme(lightColorScheme()) { Surface(Modifier.fillMaxSize()) { Column(Modifier.safeDrawingPadding().padding(24.dp)) { Text("LiveRelay cannot open its data", style = MaterialTheme.typography.titleLarge); Spacer(Modifier.height(12.dp)); Text("${app.openProblem}\n\nNothing was deleted.") } } } }; return }
-        app.begin()
+        app.begin(); if (savedInstanceState == null) goTo(intent)
         // Before Android 9 the system focuses the first field by itself, which would open the keyboard on every start.
         if (Build.VERSION.SDK_INT < 28) window.decorView.apply { isFocusableInTouchMode = true; requestFocus() }
         setContent { LrTheme(core, host) { val dark = C.dark; LaunchedEffect(dark) { bars(dark); window.setBackgroundDrawable(ColorDrawable(C.bg.toArgb())) }; Box { PhoneUi(); InAppPopups() } } }
     }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); goTo(i) }
+    private fun goTo(i: Intent?) { i?.getStringExtra(App.PAGE)?.let { app.core?.goTo?.value = it } }
     override fun onStart() { super.onStart(); app.onScreen = true; app.core?.let { c -> app.scope.launch { c.installDue() } } }
     override fun onStop() { app.onScreen = false; super.onStop() }
     /** Clock and battery have to be readable on the colour LiveRelay draws behind them. */
@@ -109,6 +114,7 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Gifters, Page.Sett
     fun go(p: Page) { person = null; stack = if (p in roots) (if (p == Page.Dashboard) listOf(p.name) else listOf(Page.Dashboard.name, p.name)) else stack + p.name }
     BackHandler(stack.size > 1 || person != null) { back() }
     LaunchedEffect(state.phase.active) { if (state.phase.active) activity?.allowNotifications() }
+    val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES && page != Page.Updates) { go(Page.Settings); go(Page.Updates) }; if (goal != null) app.goTo.value = null }; val new by app.newVersion.collectAsState()
     LifecycleResumeEffect(page) { app.popupsInTheWay.value = page == Page.Players; app.inFront.value = page != Page.Alerts; onPauseOrDispose { app.popupsInTheWay.value = false; app.inFront.value = false } }
     BoxWithConstraints(Modifier.fillMaxSize()) { val rail = maxWidth >= 600.dp; val low = maxHeight < 480.dp; val child = page !in roots || person != null
         Scaffold(containerColor = C.bg, topBar = {
@@ -116,9 +122,9 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Gifters, Page.Sett
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = C.bg, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
                 navigationIcon = { if (child) IconButton(::back) { Icon(Icons.ArrowBack, "Back") } },
                 actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Sessions, Page.Activity, Page.Analytics, Page.Recovery, Page.Testing, Page.Diagnostics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
-        }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
+        }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
             Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
-                if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
+                if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
                 Column(Modifier.weight(1f)) { ModeBanner(); NoticeBar(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
                     Page.Dashboard -> DashboardScreen({ top = false; go(Page.Gifters) }, { top = true; go(Page.Gifters) }, { go(Page.Activity) }) { g -> go(Page.Gifters); person = g.user_id }
                     Page.Gifters -> GiftersScreen(top, { top = it }, person) { person = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(); Page.Analytics -> AnalyticsScreen()
@@ -131,13 +137,13 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Gifters, Page.Sett
 }
 /** Four labels share the width of a small phone, so they grow less than other text; the icon and the page title still tell where you are. */
 @Composable private fun NavLabel(t: String) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(1.2f))) { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)) } }
-/** How many players wait can be seen from every page. */
-@Composable private fun NavIcon(p: Page, waiting: Int) = if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.bg, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
+/** How many players wait can be seen from every page, and that a new version is out. */
+@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean) = if (p == Page.Settings && new) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = "New version" }, containerColor = C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.bg, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
 private fun root(stack: List<String>) = stack.map { Page.valueOf(it) }.last { it in roots }
 
-@Composable private fun SettingsList(go: (Page) -> Unit) = Scrolling(gap = 18.dp) {
+@Composable private fun SettingsList(go: (Page) -> Unit) = Scrolling(gap = 18.dp) { val new by LocalApp.current.newVersion.collectAsState()
     Column { listOf(Page.Alerts to "For follows, gifts, subscribers and Super Fans", Page.Background to "Keep recording while you use TikTok", Page.Recovery to "Fill gaps from a computer", Page.Data to "Signing key, stored LIVEs", Page.Testing to "Simulated LIVE, checks on this phone", Page.Updates to "Version ${LocalApp.current.platform.version}", Page.Diagnostics to "Counters, log, report").forEach { (p, about) ->
-        Row(Modifier.fillMaxWidth().clickable { go(p) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(p.icon); Column(Modifier.weight(1f)) { Text(p.title, style = MaterialTheme.typography.titleSmall); Muted(about) }; Icon(Icons.ChevronRight, null, Modifier.size(20.dp), tint = C.link) }; Line() } }
+        Row(Modifier.fillMaxWidth().clickable { go(p) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(p.icon); Column(Modifier.weight(1f)) { Text(p.title, style = MaterialTheme.typography.titleSmall); if (p == Page.Updates && new != null) Text("Version $new is ready", color = C.link, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) else Muted(about) }; Icon(Icons.ChevronRight, null, Modifier.size(20.dp), tint = C.link) }; Line() } }
     LookSection(); AboutSection()
 }
 

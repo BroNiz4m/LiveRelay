@@ -308,8 +308,16 @@ class LiveStore(
 
     /** May the writer of this comment use the commands? */
     fun mayCommand(e: CanonicalEvent): Boolean = lock.withLock { q.sessionById(sessionId(e.roomId)).executeAsOneOrNull() }?.let { s -> e.user?.let { mayCommand(it, s) } } == true
-    /** What people wrote in this LIVE, newest first. */
-    fun comments(roomId: String, limit: Long): List<CanonicalEvent> = activity(sessionId(roomId), limit, listOf(EventType.CHAT)).map { it.event }
+    /** What people wrote in this LIVE until [until], newest first. Read in parts, so that new comments never wait for a long look back. */
+    fun comments(roomId: String, limit: Long, until: Long = Long.MAX_VALUE, skip: Long = 0): List<CanonicalEvent> = buildList {
+        while (size < limit) {
+            val want = minOf(2_000L, limit - size); val page = lock.withLock { q.commentBodies(sessionId(roomId), until, want, skip + size).executeAsList() }
+            page.mapTo(this) { LiveJson.decodeFromString(CanonicalEvent.serializer(), it) }; if (page.size < want) break
+        }
+    }
+    /** Comments stored after [seq], oldest first, for whoever follows the chat. */
+    fun chatAfter(sessionId: String, seq: Long, limit: Long = 2_000): List<Pair<Long, CanonicalEvent>> = lock.withLock { q.chatAfter(seq, sessionId, limit).executeAsList() }.map { it.seq to LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body) }
+    fun event(roomId: String, key: String): CanonicalEvent? = lock.withLock { q.eventByKey(sessionId(roomId), key).executeAsOneOrNull() }?.let { LiveJson.decodeFromString(CanonicalEvent.serializer(), it) }
 
     fun players(sessionId: String): List<Player> = lock.withLock { q.players(sessionId).executeAsList() }
     /** Who was put on the list by this comment and still waits. */

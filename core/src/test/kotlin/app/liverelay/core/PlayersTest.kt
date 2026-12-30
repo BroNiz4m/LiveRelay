@@ -47,8 +47,21 @@ class PlayersTest {
         val now = at("2026-12-30T22:15:00"); val end = Vips.endOf(7, now, zone)
         assertEquals(at("2027-01-07T00:00:00"), end, "until the end of 6 January"); assertEquals(7, Vips.daysLeft(end, now, zone)); assertEquals(end, Vips.endOf(Vips.daysLeft(end, now, zone), now, zone)); assertEquals(0, Vips.daysLeft(end, at("2027-01-06T23:59:59"), zone)); assertEquals(0, Vips.daysLeft(end, at("2027-02-01T00:00:00"), zone))
         val days = Vip("848484848", "Farah", until = end); assertTrue(days.active(end - 1)); assertFalse(days.active(end)); val m = Vip("737373737", "Akim", matches = 1); assertTrue(m.active(now)); assertFalse(m.copy(matches = 0).active(now)); assertFalse(Vip("1").active(now))
-        assertEquals("0012345678", Vips.idIn(" 0012345678 ")); assertEquals("737373737", Vips.idIn("Akim 737373737 (1234)")); assertEquals("#2PP0LVQ", Vips.idIn("#2PP0LVQ")); assertEquals("akim.gaming", Vips.idIn("akim.gaming")); for (s in listOf("", "  ", "a", "dua kata", "--- ")) assertNull(Vips.idIn(s), s)
-        assertEquals(m, Vips.find(listOf(days, m), "737373737")); assertNotNull(Vips.find(listOf(Vip("#2PP0LVQ")), "2pp0lvq")); assertEquals(listOf(2, 4, 1, 3, 5), Vips.first(listOf(1, 2, 3, 4, 5)) { it % 2 == 0 })
+        assertEquals(m, Vips.find(listOf(days, m), "737373737", "")); assertNotNull(Vips.find(listOf(Vip("#2PP0LVQ")), "2pp0lvq", "")); assertEquals(listOf(2, 4, 1, 3, 5), Vips.first(listOf(1, 2, 3, 4, 5)) { it % 2 == 0 })
+    }
+    @Test fun `a VIP is recognised by the name after the command`() {
+        val akim = Vip(name = "Akim", matches = 3, id = "1"); val old = Vip("848484848", "Farah", matches = 1, id = "2"); val all = listOf(akim, old)
+        for (n in listOf("Akim", "akim", " AKIM ", "@akim", "Akim 🔥", "𝓐𝓴𝓲𝓶", "A k i m")) assertEquals(akim, Vips.find(all, "737373737", n), n)
+        for (n in listOf("", "Akim2", "Akimi", "aki", "🔥")) assertNull(Vips.find(all, "737373737", n), n)
+        assertEquals(old, Vips.find(all, "848484848", "Akim"), "the ID is surer than the name"); assertEquals(old, Vips.find(all, "1", "farah")); assertNotNull(Vips.find(listOf(Vip(name = "🔥🔥")), "1", "🔥🔥"))
+        assertTrue(Vips.same(akim, Vip(name = "AKIM"))); assertFalse(Vips.same(Vip("1", "Akim"), Vip("2", "Akim"))); assertFalse(Vips.same(Vip(), Vip())); assertEquals(listOf("g:5", "x"), Vips.numbered(listOf(Vip("#5"), Vip(id = "x"))).map { it.id })
+    }
+    @Test fun `IDs that viewers write are collected, phone numbers and commands are not`() {
+        fun of(text: String, name: String = "Akim 🔥") = ChatIds.of(CanonicalEvent(key = "m:1", roomId = "7", type = EventType.CHAT, serverTime = 5, receivedAt = 0, receivedBy = "x", user = EventUser("1", "akim_99", name), text = text))
+        assertEquals("!main Akim 🔥 737373737 (1234)", of("bang nak main 737373737 (1234)")!!.command); assertEquals("!main akim_99 5123456789", of("id saya 5123456789", "")!!.command); assertEquals("737373737", of("737 373 737")?.gameId)
+        for (s in listOf("hai", "main jam 9", "123456", "0123456789", "+60123456789", "60123456789", "6281234567890", "!main Akim 737373737", "!buang 737373737", "!show 48151623", "2026-12-31", "31.12.2026", "10.000.000 coin")) assertNull(of(s), s)
+        // What is copied is read back as exactly this player.
+        for (n in listOf("Akim (VIP)", "a,b;c", "!main !buang x", "12345678 Ali", "[TG] Mei", "")) { val c = of("737373737", n)!!; val back = PlayerCommands.parse(c.command).single() as PlayerCommand.Add; assertEquals("737373737", back.gameId, c.command); assertEquals(c.name, back.name, c.command) }
     }
     @Test fun `only moderators, the owner and allowed helpers are obeyed`() {
         val s = memoryStore(); val id = s.open(); var allowed = emptyList<String>(); s.helpers = { allowed }

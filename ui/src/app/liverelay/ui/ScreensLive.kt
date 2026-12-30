@@ -94,7 +94,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
 @OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openPeople: (Gifter) -> Unit) {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val peers by app.peers.peers.collectAsState(); val state by app.monitorState.collectAsState(); val viewing by app.viewing.collectAsState()
     val font = LocalDensity.current.fontScale; val side = edge; val session = snap.session; val card = MaterialTheme.shapes.large
-    val marked = app.highlighted.collectAsState().value?.comment?.key; val highlight: ((CanonicalEvent) -> Unit)? = if (session?.status == LiveStore.ACTIVE) { e -> app.highlighting.value = e } else null; HighlightSheet()
+    val marked = app.highlighted.collectAsState().value?.comment?.key; val highlight: ((CanonicalEvent) -> Unit)? = if (session?.status == LiveStore.ACTIVE) { e -> app.highlight(e) } else null; HighlightSheet()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp; val six = maxWidth >= 980.dp; val width = maxWidth; val short = maxHeight < 600.dp
         val account: @Composable (Modifier) -> Unit = { m -> if (viewing == null) ConnectBar(m, wide) else Panel(m) { Text("@${session?.streamer_handle ?: ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted(session?.let { Fmt.date(it.live_started_at ?: it.first_monitored) } ?: "") } }
@@ -180,13 +180,14 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
 }
 
 /** How to bring one comment onto the streamer's screen. LiveRelay cannot write in the chat, so the moderator does. */
-@Composable fun HighlightSheet() { val app = LocalApp.current; val host = LocalHost.current; val e = app.highlighting.collectAsState().value ?: return; fun close() { app.highlighting.value = null }
+@Composable fun HighlightSheet() { val app = LocalApp.current; val host = LocalHost.current; val (e, note) = app.highlighting.collectAsState().value ?: return; fun close() { app.highlighting.value = null }
     val code by produceState<String?>(null, e.key) { value = withContext(Dispatchers.IO) { app.highlightCode(e) } }; var copied by remember(e.key) { mutableStateOf(false) }
     Sheet("Highlight this comment", ::close, { Btn("Close", ::close) }, { Btn("Show it here", { close(); app.showComment(e) }, icon = Icons.Visibility) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Panel { Text(e.user?.nickname ?: e.user?.handle ?: "", color = C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(e.text.orEmpty(), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+        note?.let { Banner(it, Tone.INFO, icon = Icons.Info) }
         Text("Write this in the chat of the LIVE:", style = MaterialTheme.typography.titleSmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Text(code ?: "…", Modifier.weight(1f), color = C.link, style = MaterialTheme.typography.headlineSmall, maxLines = 1); Btn(if (copied) "Copied" else "Copy", { code?.let { host.copy(it); copied = true } }, primary = true, enabled = code != null, icon = if (copied) Icons.Check else Icons.ContentCopy) }
-        Muted("It appears in the middle of the streamer's screen when LiveRelay is recording this LIVE there. Only moderators and the owner of the LIVE can do this.")
+        Muted("It appears in the middle of the streamer's screen when LiveRelay is recording this LIVE there. Only moderators and the owner of the LIVE can do this. The same code can be used again; if TikTok refuses the same comment twice, add a word: “${code ?: Highlights.SHOW} lagi”.")
         Line(); Text("Without a code", style = MaterialTheme.typography.titleSmall)
         Muted("Answer the person in TikTok and add ${Highlights.SHOW}: their newest comment appears. For an older one add a word from it, like “${Highlights.SHOW} mvp”. ${Highlights.HIDE} takes the comment away.")
     } } }
@@ -195,7 +196,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val lane by app.lane.collectAsState(); val id = snap.session?.id; val side = edge; val all = listOf(EventType.GIFT, EventType.FOLLOW, EventType.SHARE, EventType.SUBSCRIBE, EventType.SUPER_FAN, EventType.CHAT, EventType.CONTROL)
     var type by remember { mutableStateOf<String?>(null) }; var q by remember { mutableStateOf("") }; var paused by remember { mutableStateOf(false) }; var list by remember { mutableStateOf(emptyList<LiveStore.Activity>()) }
     LaunchedEffect(snap.takenAt, type, paused, id) { if (!paused && id != null) list = withContext(Dispatchers.IO) { lane.store.activity(id, 2000, type?.let { listOf(it) } ?: all) } else if (id == null) list = emptyList() }
-    val last by app.highlighted.collectAsState(); val highlight: ((CanonicalEvent) -> Unit)? = if (snap.session?.status == LiveStore.ACTIVE) { e -> app.highlighting.value = e } else null; HighlightSheet()
+    val last by app.highlighted.collectAsState(); val highlight: ((CanonicalEvent) -> Unit)? = if (snap.session?.status == LiveStore.ACTIVE) { e -> app.highlight(e) } else null; HighlightSheet()
     val shown = remember(list, q) { val n = q.trim().removePrefix("@").lowercase(); if (n.isEmpty()) list else list.filter { n in it.event.sentence().lowercase() || it.event.user?.handle?.lowercase()?.contains(n) == true } }
     val kind: @Composable (Modifier) -> Unit = { m -> Choice("Show", type, listOf<String?>(null) + all, { t -> t?.let { mapOf("GIFT" to "Gifts", "FOLLOW" to "Follows", "SHARE" to "Shares", "SUBSCRIBE" to "Subscribers", "SUPER_FAN" to "New Super Fans", "CHAT" to "Chat", "CONTROL" to "LIVE status")[it] } ?: "Everything" }, m) { type = it } }
     val hold: @Composable () -> Unit = { Btn(if (paused) "Continue" else "Pause", { paused = !paused }, Modifier.heightIn(min = 50.dp), icon = if (paused) Icons.PlayArrow else Icons.Pause) }

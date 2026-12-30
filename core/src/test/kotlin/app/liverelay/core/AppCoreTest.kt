@@ -16,9 +16,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.*
 
 class AppCoreTest {
-    private class FakePlatform(override val version: String = "1.0.0", override val dataDir: File = Files.createTempDirectory("lr-app").toFile(), val live: LiveConnector = SimConnector(20.0), override val installerAsksFirst: Boolean = false) : Platform {
+    private class FakePlatform(override val version: String = "1.0.0", override val dataDir: File = Files.createTempDirectory("lr-app").toFile(), val live: LiveConnector = SimConnector(20.0), override val installerAsksFirst: Boolean = false, override val name: String = "android", override val isHost: Boolean = false, override val deviceName: String = "Test") : Platform {
         val played = CopyOnWriteArrayList<SoundJob>(); val open = CopyOnWriteArrayList<app.liverelay.core.store.LiveStore>()
-        override val name = "android"; override val deviceName = "Test"; override val relay: RelayDialer? = null; override val isHost = false; override val updateUrl = ""; override val updateKey = ""
+        @Volatile override var popupsSeen = true; val told = CopyOnWriteArrayList<String>(); @Volatile var open2: (() -> Unit)? = null; override fun announceVersion(m: Manifest, open: () -> Unit) { told += m.version; open2 = open }
+        override val relay: RelayDialer? = null; override val updateUrl = ""; override val updateKey = ""
         override val connector = { _: () -> String? -> live }
         override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, "dev", version).also { open += it }
         override fun asset(m: Manifest) = m.android; var packed: Map<AlertKind, ByteArray> = emptyMap(); override fun starterSounds() = packed; override suspend fun play(job: SoundJob) { played += job; delay(20) }; val installs = CopyOnWriteArrayList<String>(); val announced = CopyOnWriteArrayList<String>(); @Volatile var announces = false
@@ -54,15 +55,16 @@ class AppCoreTest {
         val dir = Files.createTempDirectory("lr-app").toFile(); val p = FakePlatform(dataDir = dir); val hour = 3_600_000L
         app(p) { a, _ -> val s = a.production.store; val id = s.openSession("7400000000000000009", "streamer"); fun add(n: String, g: String) = s.addPlayers(id, listOf(app.liverelay.core.players.PlayerCommand.Add(n, g)))
             fun order(l: app.liverelay.core.players.PlayerList) = l.waiting.map { it.name }
+            fun who(n: String) = a.vips.value.first { it.name == n }
             add("Ali", "111111111"); add("Siti", "222222222"); add("Farah", "333333333"); a.players.first { it.waiting.size == 3 }; assertEquals(listOf("Ali", "Siti", "Farah"), order(a.players.value))
-            a.saveVip(app.liverelay.core.players.Vip("333333333", "Farah", matches = 2)); assertEquals(listOf("Farah", "Ali", "Siti"), order(a.players.first { it.vips.size == 1 }))
+            a.saveVip(app.liverelay.core.players.Vip(name = "farah", matches = 2)); assertEquals(listOf("Farah", "Ali", "Siti"), order(a.players.first { it.vips.size == 1 }))
             add("Mei", "444444444"); a.saveVip(app.liverelay.core.players.Vip("444444444", "Mei", until = System.currentTimeMillis() + hour)); assertEquals(listOf("Farah", "Mei", "Ali", "Siti"), order(a.players.first { it.vips.size == 2 && it.waiting.size == 4 }), "VIPs among themselves in the order they came")
             a.saveVip(app.liverelay.core.players.Vip("222222222", "Siti", until = s.session(id)!!.first_monitored - 1)); delay(200); assertNull(a.players.value.vips["222222222"], "ended before this LIVE")
-            a.saveVip(app.liverelay.core.players.Vip("222222222", "Siti", until = s.session(id)!!.first_monitored + 1)); a.players.first { it.vips.size == 3 }   // the last day ended during this LIVE
-            a.useVipMatch("333333333"); assertEquals(1, a.vips.value.first { it.name == "Farah" }.matches); repeat(3) { a.useVipMatch("333333333") }; assertEquals(0, a.vips.value.first { it.name == "Farah" }.matches); assertEquals(listOf("Siti", "Mei", "Ali", "Farah"), order(a.players.first { "333333333" !in it.vips }))
-            a.saveVip(app.liverelay.core.players.Vip("555555555", "Mei baru", matches = 5), before = "444444444"); assertEquals(3, a.vips.value.size); a.removeVip("222222222"); s.deleteAllSessions(); delay(300) }
+            a.saveVip(app.liverelay.core.players.Vip(name = "SITI", until = s.session(id)!!.first_monitored + 1)); assertEquals(3, a.vips.value.size, "the same person is replaced"); a.players.first { it.vips.size == 3 }   // the last day ended during this LIVE
+            a.useVipMatch(who("farah").id); assertEquals(1, who("farah").matches); repeat(3) { a.useVipMatch(who("farah").id) }; assertEquals(0, who("farah").matches); assertEquals(listOf("Siti", "Mei", "Ali", "Farah"), order(a.players.first { "333333333" !in it.vips }))
+            a.saveVip(who("Mei").copy(name = "Mei baru", until = null, matches = 5)); assertEquals(3, a.vips.value.size); assertEquals("Mei baru", a.players.first { l -> l.vips["444444444"]?.name == "Mei baru" }.vips["444444444"]!!.name, "an ID that was stored still counts"); a.removeVip(who("SITI").id); s.deleteAllSessions(); delay(300) }
         p.open.forEach { it.close() }
-        app(FakePlatform(dataDir = dir)) { a, _ -> assertEquals(listOf("Mei baru" to 5, "Farah" to 0), a.vips.value.map { it.name to it.matches }) }
+        app(FakePlatform(dataDir = dir)) { a, _ -> assertEquals(listOf("Mei baru" to 5, "farah" to 0), a.vips.value.map { it.name to it.matches }) }
     }
     @Test fun `a moderator's comment fills the player list and shows a silent pop-up, for that LIVE only`() = app { a, p ->
         a.startSimulation(2.0); a.monitorState.first { it.phase == Phase.CONNECTED }; a.players.first { it.sessionId != null }; assertTrue(a.players.value.waiting.isEmpty())
@@ -94,6 +96,46 @@ class AppCoreTest {
         val code = a.highlightCode(e); assertTrue(Regex("!show \\d{4,8}").matches(code), code); a.inject { listOf(chat(users[7], code)) }; assertEquals(e.text, card.first { it != null }!!.text); a.comments.clear()
         a.saveAlerts { it.copy(comment = it.comment.copy(enabled = false)) }; a.inject { listOf(chat(users[7], "@${name(20)} !show")) }; assertEquals("haha", a.highlighted.first { it?.comment?.text == "haha" }!!.comment!!.text); assertNull(card.value)
         assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() })
+    }
+    @Test fun `the Highlight button reaches the paired phone without the chat, as often as wanted`() = runBlocking<Unit> { withTimeout(40_000) {
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
+            val lp = SimConnector(0.0, seed = 5); val lc = SimConnector(0.0, seed = 5); val pp = FakePlatform(live = lp, deviceName = "Redmi"); val pc0 = FakePlatform(live = lc, name = "windows", isHost = true, deviceName = "MY-PC")
+            val phone = AppCore(pp, s).also { it.start() }; val pc = AppCore(pc0, s).also { it.start() }; phone.connect("@streamer"); pc.connect("@streamer"); phone.monitorState.first { it.phase == Phase.CONNECTED }; pc.monitorState.first { it.phase == Phase.CONNECTED }
+            val f = SimFactory(5, 7_000_000_000_000_000_005L); val one = f.chat(f.users[20], "bang nak main boleh"); lp.inject(listOf(one)); lc.inject(listOf(one, f.chat(f.users[21], "phone tak dapat komen ni")))
+            pc.snapshot.first { (it.activity.count { a -> a.event.type == EventType.CHAT }) == 2 }; val said = pc.production.store.comments(pc.monitorState.value.roomId!!, 10); val e = said.first { it.text!!.startsWith("bang") }; val missed = said.first { it.text!!.startsWith("phone") }; val card = phone.comments.card
+            // Nobody is paired yet: the code for the chat.
+            pc.highlight(e); val code = pc.highlighting.first { it != null }!!; assertEquals(e.key, code.comment.key); assertNull(code.note); assertNull(card.value); pc.highlighting.value = null
+            assertEquals("MY-PC", phone.peers.accept(pc.peers.offer().copy(hosts = listOf("127.0.0.1")).code())); pc.peers.peers.first { l -> l.any { it.online } }
+            val began = System.nanoTime(); pc.highlight(e); assertEquals("bang nak main boleh", card.first { it != null }!!.text); println("DIRECT highlight on the phone after ${(System.nanoTime() - began) / 1_000_000} ms"); assertTrue(pc.notice.first { it?.text?.contains("Redmi") == true } != null); assertNull(pc.highlighting.value); assertNull(pc.comments.card.value, "not on the computer"); assertEquals(e.key, pc.highlighted.value!!.comment!!.key); assertEquals(e.key, phone.highlighted.value!!.comment!!.key)
+            repeat(3) { phone.comments.close(); assertNull(card.value); pc.highlight(e); assertEquals(e.key, card.first { it != null }!!.id) }
+            phone.comments.close(); pc.highlight(missed); val c = card.first { it != null }!!; assertEquals("phone tak dapat komen ni", c.text); assertEquals(f.users[21].nickname, c.name); assertEquals(1, phone.production.store.comments(phone.monitorState.value.roomId!!, 10).size, "shown, but not stored as if this phone had received it"); phone.comments.clear()
+            // Whatever keeps it away from the phone is said, and the code is there at once.
+            suspend fun refused(part: String) { pc.highlight(e); val n = pc.highlighting.first { it != null }!!.note; assertTrue(n?.contains(part) == true, "$n"); assertNull(card.value); pc.highlighting.value = null }
+            pp.popupsSeen = false; refused("not allowed"); pp.popupsSeen = true; phone.saveAlerts { it.copy(comment = it.comment.copy(enabled = false)) }; refused("switched off on Redmi"); phone.saveAlerts { it.copy(comment = it.comment.copy(enabled = true)) }
+            phone.disconnect(); phone.monitorState.first { !it.recording }; refused("not recording this LIVE"); phone.peers.stop(); pc.peers.peers.first { l -> l.none { it.online } }; refused("not connected")
+            assertEquals(0, pc.production.store.read { it.recentDeliveries(50).executeAsList() }.size)
+        } finally { s.cancel() } } }
+    @Test fun `commands are found while a thousand people write at once`() = app(FakePlatform(live = SimConnector(0.0))) { a, p ->
+        a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; val live = p.live as SimConnector; var n = 0; val waits = ArrayList<Long>()
+        // 1,000 comments a second for eight seconds; a moderator writes in the middle of them.
+        fun crowd(f: SimFactory, extra: List<RawMessage> = emptyList()): List<RawMessage> { val l = List(200) { f.chat(f.users[100 + (n * 7919) % 1_000], "komen ${n++} mvp bang"); }; return l.take(120) + extra + l.drop(120) }
+        live.make { listOf(chat(users[60], "soalan paling awal")) }; delay(400)
+        for (i in 0 until 40) { live.make { crowd(this, when (i % 8) { 2 -> listOf(chat(users[61], "sasaran $i")); 4 -> listOf(chat(users[7], "@${users[61].nickname} !show sasaran")); 6 -> listOf(chat(users[7], "!main Pemain$i ${737_000_000 + i}")); else -> emptyList() }) }
+            if (i % 8 == 4) { val t = System.nanoTime(); a.highlighted.first { it?.comment?.text == "sasaran ${i - 2}" }; waits += (System.nanoTime() - t) / 1_000_000 } else delay(190) }
+        a.players.first { it.waiting.size == 5 }; val early = System.nanoTime(); live.make { listOf(chat(users[7], "@${users[60].nickname} !show")) }; a.highlighted.first { it?.comment?.text == "soalan paling awal" }; val far = (System.nanoTime() - early) / 1_000_000
+        val stored = a.production.store.stats(a.production.store.sessions().single().id); val all = a.production.store.read { it.eventCount().executeAsOne() }; println("CROWD stored=$all of ${n + 17} !show after $waits ms, $n comments back after $far ms"); assertEquals(n + 17L, all, "$stored"); assertTrue(waits.max() < 3_000, "$waits"); assertTrue(far < 6_000)
+    }
+    @Test fun `IDs from the chat are followed only for the LIVE on screen`() = app(FakePlatform(live = SimConnector(0.0))) { a, p ->
+        a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; val live = p.live as SimConnector; live.make { listOf(chat(users[30], "nak main 737373737"), chat(users[31], "hai"), chat(users[32], "515151515 (2001)"), chat(users[30], "737373737 bang")) }
+        val l = a.idsInChat.first { it.size == 2 }; assertEquals(listOf("737373737", "515151515"), l.map { it.gameId }); assertEquals("737373737 bang", l[0].text); assertEquals("2001", l[1].server); a.addPlayers(listOf(l[1].asPlayer)); assertEquals("515151515", a.players.first { it.waiting.size == 1 }.waiting.single().game_id)
+        live.make { listOf(chat(users[7], l[0].command)) }; a.players.first { it.waiting.size == 2 }; val old = a.production.store.openSession("7400000000000000009", "earlier"); a.viewing.value = old; assertTrue(a.idsInChat.first { it.isEmpty() }.isEmpty())
+    }
+    @Test fun `a new version is announced once, and never during a LIVE`() {
+        val dir = Files.createTempDirectory("lr-app").toFile(); val m = Manifest("9.0.0"); val p = FakePlatform(dataDir = dir)
+        app(p) { a, _ -> a.settleMs = 300; a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; a.updater.set(UpdateState.Available(m)); assertEquals("9.0.0", a.newVersion.first { it != null }); delay(600); assertTrue(p.told.isEmpty(), "a LIVE is being recorded"); p.end(); while (p.told.isEmpty()) delay(20)
+            a.updater.set(UpdateState.Checking); delay(50); assertEquals("9.0.0", a.newVersion.value, "no blinking"); a.updater.set(UpdateState.Available(m)); delay(300); assertEquals(listOf("9.0.0"), p.told.toList()); p.open2!!(); assertEquals(AppCore.UPDATES, a.goTo.value); delay(200) }
+        p.open.forEach { it.close() }
+        val q = FakePlatform(dataDir = dir); app(q) { a, _ -> a.updater.set(UpdateState.Available(m)); delay(400); assertTrue(q.told.isEmpty(), "told before the restart"); a.updater.set(UpdateState.Available(Manifest("9.0.1"))); while (q.told.isEmpty()) delay(20); assertEquals(listOf("9.0.1"), q.told.toList()); a.updatesOpen(true); a.updater.set(UpdateState.Available(Manifest("9.0.2"))); delay(400); assertEquals(1, q.told.size, "the page is open"); a.updater.set(UpdateState.UpToDate(1)); assertNull(a.newVersion.first { it == null }) }
     }
     private fun ready(a: AppCore, p: FakePlatform) { val f = File(p.dataDir, "u.apk").apply { writeText("app") }; a.settleMs = 300; a.updater.set(UpdateState.Ready(Manifest("9.0.0", android = Asset("https://x/u.apk", java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }, 3)), f)) }
     private fun FakePlatform.end() = (live as SimConnector).make { listOf(control(app.liverelay.core.model.ControlAction.ENDED)) }

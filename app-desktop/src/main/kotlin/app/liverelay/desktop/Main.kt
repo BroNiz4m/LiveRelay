@@ -86,6 +86,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
                 val dark = C.dark; LaunchedEffect(dark) { window.background = java.awt.Color(C.bg.toArgb()); TitleBar.apply(window, dark, C.surface.toArgb(), C.text.toArgb()) }
                 DesktopUi(palette) { palette = it }
                 LaunchedEffect(state.phase.active) { if (!state.phase.active) closing = false }
+                val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal != null) { win.isMinimized = false; window.toFront(); window.requestFocus() } }
                 if (closing) Sheet("@${state.username} is being recorded", { closing = false }, { Btn("Stop recording and close", { quit() }, danger = true) }, { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { TextBtn("Cancel", { closing = false }); Btn("Minimise", { closing = false; win.isMinimized = true }, primary = true) } }) { Text("Closing LiveRelay stops the recording. Minimise it to keep recording.", color = C.muted) }
             }
         }
@@ -94,6 +95,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 
 @Composable fun DesktopUi(palette: Boolean = false, start: Tab = Tab.Dashboard, setPalette: (Boolean) -> Unit = {}) = CompositionLocalProvider(LocalBar provides { s, m -> ScrollBar(s, m) }) {
     var tab by remember { mutableStateOf(start) }; var person by remember { mutableStateOf<String?>(null) }; val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val peers by app.peers.peers.collectAsState(); val players by app.players.collectAsState()
+    val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES) tab = Tab.Updates; if (goal != null) { delay(50); app.goTo.value = null } }; val new by app.newVersion.collectAsState()
     // In Settings the pop-up is as see-through as it is set, or the slider would seem to do nothing.
     val front = LocalWindowInfo.current.isWindowFocused && tab != Tab.Settings; DisposableEffect(front) { app.inFront.value = front; onDispose { app.inFront.value = false } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -102,7 +104,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.width(if (full) 208.dp else 68.dp).fillMaxHeight().background(C.surface)) {
                 Row(Modifier.padding(start = if (full) 20.dp else 17.dp, top = if (low) 12.dp else 18.dp, bottom = if (low) 6.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) { Image(rememberVectorPainter(Icons.Mark), if (full) null else "LiveRelay", Modifier.size(34.dp)); if (full) Text("LiveRelay", Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, low, if (t == Tab.Players) players.waiting.size else 0) { tab = t; if (t != Tab.Gifters) person = null } } }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, low, if (t == Tab.Players) players.waiting.size else 0, t == Tab.Updates && new != null) { tab = t; if (t != Tab.Gifters) person = null } } }
                 if (full) Column(Modifier.padding(12.dp).fillMaxWidth().background(C.raised, MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StateBadge(state); BackupBadge(peers, state.roomId) }
                 else Box(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = state.phase.label }, contentAlignment = Alignment.Center) { val c = when (state.phase) { Phase.CONNECTED -> C.accent; Phase.RECONNECTING -> C.warn; Phase.FAILED -> C.error; else -> C.offText }; Box(Modifier.size(22.dp).background(c.copy(alpha = 0.18f), CircleShape), Alignment.Center) { Box(Modifier.size(11.dp).background(c, CircleShape)) } }
             }
@@ -124,15 +126,16 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 @Composable private fun ScrollBar(s: ScrollableState, m: Modifier) { val look = LocalScrollbarStyle.current.copy(thickness = 8.dp, unhoverColor = C.field.copy(alpha = 0.7f), hoverColor = C.muted.copy(alpha = 0.7f)); val at = m.padding(2.dp)
     when (s) { is LazyListState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look); is LazyGridState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look); is ScrollState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look) } }
 
-@Composable private fun NavItem(t: Tab, on: Boolean, full: Boolean, low: Boolean, count: Int, click: () -> Unit) {
+@Composable private fun NavItem(t: Tab, on: Boolean, full: Boolean, low: Boolean, count: Int, news: Boolean, click: () -> Unit) {
     val ink = if (on) C.link else C.muted; val number = if (count > 99) "99+" else "$count"
     val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).clip(MaterialTheme.shapes.small).background(if (on) C.selected else Color.Transparent).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 12.dp else 14.dp, vertical = if (low) 6.dp else 9.dp), verticalAlignment = Alignment.CenterVertically) {
         val icon: @Composable () -> Unit = { Icon(t.icon, if (full) null else t.label, Modifier.size(20.dp), tint = ink) }
         val pill: @Composable (Modifier) -> Unit = { m -> Badge(m, containerColor = C.accent, contentColor = C.onAccent) { Text(number, Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold) } }
         // With icons only, the number has to be on the icon.
-        if (full || count == 0) icon() else BadgedBox({ pill(Modifier.offset(5.dp, (-3).dp)) }) { icon() }
-        if (full) { Text(t.label, Modifier.padding(start = 12.dp).weight(1f), color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier) } } }
-    @OptIn(ExperimentalMaterial3Api::class) if (full) row() else TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(if (count > 0) "${t.label} · $count waiting" else t.label) } }, rememberTooltipState()) { row() }
+        val dot: @Composable (Modifier) -> Unit = { m -> Box(m.size(8.dp).background(C.accent, CircleShape).semantics { contentDescription = "New version" }) }
+        if (full || count == 0 && !news) icon() else BadgedBox({ if (news) dot(Modifier) else pill(Modifier.offset(5.dp, (-3).dp)) }) { icon() }
+        if (full) { Text(t.label, Modifier.padding(start = 12.dp).weight(1f), color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier); if (news) dot(Modifier.padding(end = 0.dp)) } } }
+    @OptIn(ExperimentalMaterial3Api::class) if (full) row() else TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(if (count > 0) "${t.label} · $count waiting" else if (news) "${t.label} · new version" else t.label) } }, rememberTooltipState()) { row() }
 }
 
 private enum class Part(val label: String) { ALERTS("Sounds and pop-ups"), DATA("Connection and data"), LOOK("Appearance") }

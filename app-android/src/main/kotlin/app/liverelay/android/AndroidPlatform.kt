@@ -99,10 +99,15 @@ class AndroidPlatform(private val context: Context) : Platform {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { error("This phone cannot read that file: ${e.message}") } finally { runCatching { codec?.release() }; x.release() }
     }
 
+    override val popupsSeen get() = Settings.canDrawOverlays(context) || context.app.onScreen
+
     // ------------------------------------------------------------------ updates
 
     /** Nothing may open by itself above TikTok when a LIVE has just ended. Unless LiveRelay is on screen, a notification asks. */
     override fun announceUpdate(m: Manifest): Boolean = !context.app.onScreen.also { if (!it) context.app.updateReady(m.version) }
+
+    override fun announceVersion(m: Manifest, open: () -> Unit) = context.app.newVersion(m.version)
+    override fun forgetVersion() = context.app.versionSeen()
 
     /** Android itself refuses an update that is not signed with the same key as this installation. */
     override suspend fun install(file: File, m: Manifest): String? = withContext(Dispatchers.IO) {

@@ -8,8 +8,8 @@ import kotlin.test.*
 
 class HighlightTest {
     private val razlan = EventUser("11", "razlan.putra", "razlan putra jaya"); private val short = EventUser("12", "razlan_x", "razlan"); private val fancy = EventUser("13", "sara", "sαrα :‹"); private val kira = EventUser("14", "kira", "K I R A✓"); private val mod = EventUser("15", "modi", "Modi", moderator = true)
-    private var t = 1_000L
-    private fun say(u: EventUser, text: String) = CanonicalEvent(key = "m${t}", roomId = "7", type = EventType.CHAT, serverTime = t++, receivedAt = 0, receivedBy = "x", user = u, text = text)
+    private var t = 1_000L; private var step = 1L
+    private fun say(u: EventUser, text: String) = CanonicalEvent(key = "m${t}", roomId = "7", type = EventType.CHAT, serverTime = t.also { t += step }, receivedAt = 0, receivedBy = "x", user = u, text = text)
     private fun chat(vararg l: Pair<EventUser, String>) = l.map { (u, s) -> say(u, s) }.reversed()
     private fun ask(command: String, all: List<CanonicalEvent>) = (Highlights.parse(command) as HighlightCommand.Show).let { Highlights.find(it, all)?.text }
 
@@ -34,13 +34,26 @@ class HighlightTest {
         val two = chat(EventUser("21", null, "Akim Gaming") to "a1", EventUser("22", null, "Akim Official") to "a2"); assertNull(ask("!show akim", two)); assertEquals("a1", ask("!show akim gaming", two))
         val same = chat(EventUser("31", null, "Ali") to "mvp saya", EventUser("32", null, "Ali") to "hai"); assertEquals("hai", ask("@Ali !show", same)); assertEquals("mvp saya", ask("@Ali !show mvp", same))
     }
-    @Test fun `a code means exactly one comment, also on another device`() {
+    @Test fun `a code means exactly one comment, also on another device`() { step = 6_000   // ten comments a minute
         val r = Random(4); val people = List(60) { EventUser("9$it", "u$it", "Orang $it") }; val all = List(2_000) { say(people[r.nextInt(60)], "komen nombor $it") }.reversed()
         val lengths = HashMap<Int, Int>()
-        for (e in all) { val c = Highlights.shortCode(e, all); lengths.merge(c.length, 1, Int::plus); val there = all.map { it.copy(key = "other-${it.key}", receivedBy = "phone", receivedAt = 5) }; if (e.serverTime % 20 == 0L) assertEquals(e.text, ask("!show $c", there)) }
+        for (e in all) { val c = Highlights.shortCode(e, all); lengths.merge(c.length, 1, Int::plus); val there = all.map { it.copy(key = "other-${it.key}", receivedBy = "phone", receivedAt = 5) }; if (e.serverTime / step % 20 == 0L) assertEquals(e.text, ask("!show $c", there)) }
         println("HIGHLIGHT code lengths $lengths"); assertTrue(lengths.keys.all { it in 4..8 }); assertTrue(lengths[4]!! > 1_700)
         assertEquals("sama", ask("!show " + Highlights.shortCode(say(razlan, "sama"), emptyList()), chat(razlan to "sama", kira to "lain", razlan to "sama"))); assertNull(ask("!show 0000", chat(razlan to "x")).takeIf { !Highlights.code(say(razlan, "x")).startsWith("0000") })
         assertEquals(Highlights.code(say(razlan, "a b")), Highlights.code(say(razlan, " a b ").copy(user = razlan.copy(nickname = "nama baru"))))
+    }
+    @Test fun `a code can be sent again with other words around it`() {
+        val all = chat(razlan to "nak main", kira to "8 orang", razlan to "haha"); val n = Highlights.code(all[2]).take(4)
+        for (s in listOf("!show $n", "!show $n lagi", "!SHOW $n lagi sekali bang", "$n !show", "!show$n", "@razlan putra jaya !show $n lagi")) assertEquals("nak main", ask(s, all), s)
+        assertNull(ask("tengok ni $n !show", all), "words before the command are a name"); assertEquals("8 orang", ask("@kira !show", all))
+    }
+    @Test fun `in a fast chat a code still means the same comment two minutes later`() {
+        val people = List(1_000) { EventUser("8$it", "v$it", "Viewer $it") }; val r = Random(12); val digits = LinkedHashMap<Int, Int>()
+        for (perSecond in listOf(1, 5, 20, 50)) { t = 1_000; step = 1_000L / perSecond; val all = List(perSecond * 240) { say(people[r.nextInt(1_000)], "komen $it ${r.nextInt()}") }; val half = perSecond * 120
+            val seen = all.subList(0, half).reversed(); val later = all.reversed(); var wrong = 0; val pick = all.subList(maxOf(0, half - 1_200), half).shuffled(r).take(400)
+            for (e in pick) { val c = Highlights.shortCode(e, seen); digits[perSecond] = c.length; if (Highlights.find(HighlightCommand.Show("", c), later)?.key != e.key) wrong++ }
+            println("HIGHLIGHT $perSecond/s: ${digits[perSecond]} digits, $wrong of ${pick.size} codes wrong after two minutes"); assertTrue(wrong * 50 <= pick.size, "$perSecond/s: $wrong") }
+        assertTrue(digits[1]!! <= 5 && digits[50]!! >= 6, "$digits"); step = 1
     }
     @Test fun `random text never breaks it`() {
         val r = Random(9); val bits = listOf("@", "!show", "!hide", " ", "razlan", "\uFF01", "\uD83D\uDE00", "\uD83D", "4731", "mvp", "\u200D", "ا", "!", "(", "\\", "[", "$", "\n"); val all = chat(razlan to "mvp", fancy to "\uD83D\uDE00", kira to "a")

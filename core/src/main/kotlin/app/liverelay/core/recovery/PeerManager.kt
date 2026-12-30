@@ -39,6 +39,8 @@ class PeerManager(
     val leases: LeaseBook = LeaseBook(), private val tcpPort: Int = TCP_PORT, private val udpPort: Int = UDP_PORT, private val clock: () -> Long = System::currentTimeMillis,
     private val retryMs: List<Long> = listOf(3_000, 5_000, 10_000, 30_000), private val beatMs: Long = 5_000, private val syncMs: Long = 60_000,
     private val protocol: IntRange = Versions.RECOVERY_PROTOCOL_MIN..Versions.RECOVERY_PROTOCOL,
+    /** Shows a comment here for the paired app with this name, or throws a [PeerError] that says why not. */
+    private val showComment: (String, CommentAsk) -> Unit = { _, _ -> throw PeerError("OFF") },
 ) {
     private val engine = SyncEngine(store)
     private val _peers = MutableStateFlow<List<PeerStatus>>(emptyList())
@@ -225,7 +227,8 @@ class PeerManager(
                 "HELLO" -> { m.hello?.let { peerHello.complete(it) }; Msg("HELLO", hello = hello()) }
                 "BEAT" -> { m.beat?.let { b -> val first = _peers.value.find { it.peerId == id }?.health == null; update(id) { it.copy(health = PeerHealth(b, clock())) }; if (first) live[id]?.wake?.trySend(Unit) }; null }
                 "LEASE" -> { val b = beat(); Msg("LEASE", lease = m.lease?.let { leases.answer(it, if (b.connected && !b.updating) b.roomId else null) }) }
-                else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST"); engine.answer(m) }
+                else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
+                    if (m.t == "COMMENT") { showComment(_peers.value.find { it.peerId == id }?.name ?: "a paired app", m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") } else engine.answer(m) }
             }
         }
         val active = Active(session)
@@ -268,6 +271,11 @@ class PeerManager(
             update(id) { it.copy(lastSyncAt = clock(), lastReport = r, problem = null) }
             r
         } catch (e: PeerError) { if (e.message !in setOf("NO_SESSION")) diag.warn("recovery", "Sync: ${e.message}"); throw PeerError(EXPLAIN[e.message] ?: e.message!!) } finally { update(id) { it.copy(syncing = false) }; unlock() }
+    }
+
+    /** Asks every connected app to show a comment now. With each name comes null when it did, or the reason why not. */
+    suspend fun show(c: CommentAsk): List<Pair<String, String?>> = coroutineScope {
+        live.filter { it.value.hello != null }.map { (id, a) -> async { (_peers.value.find { it.peerId == id }?.name ?: "the paired app") to try { a.session.request(Msg("COMMENT", comment = c), 3_000); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "LOST" } } }.awaitAll()
     }
 
     // ------------------------------------------------------------------ update lease

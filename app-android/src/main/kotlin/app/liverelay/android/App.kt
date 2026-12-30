@@ -4,6 +4,11 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -32,6 +37,7 @@ class App : Application() {
             createNotificationChannel(NotificationChannel(ATTENTION, "Recording was interrupted", NotificationManager.IMPORTANCE_HIGH))
             createNotificationChannel(NotificationChannel(UPDATES, "Updates", NotificationManager.IMPORTANCE_DEFAULT))
         }
+        lookNowAndThen()
     }
 
     /** Called by whatever brought the process to life: the screen, the service, or a restart after an update. */
@@ -56,11 +62,23 @@ class App : Application() {
     /** True while the main screen is visible. */
     @Volatile var onScreen = false
     fun updateReady(version: String) { runCatching { getSystemService(NotificationManager::class.java).notify(3, NotificationCompat.Builder(this, UPDATES).setSmallIcon(R.drawable.ic_stat).setContentTitle("The LIVE has ended").setContentText("Tap to install LiveRelay $version.").setContentIntent(open(this)).setAutoCancel(true).build()) } }
+    /** The channel makes no sound of its own beyond what the phone does for any message; a LIVE is never being recorded at this moment. */
+    fun newVersion(version: String) { runCatching { getSystemService(NotificationManager::class.java).notify(NEW, NotificationCompat.Builder(this, UPDATES).setSmallIcon(R.drawable.ic_stat).setContentTitle("LiveRelay $version is ready").setContentText("Tap to see what is new and to install it.").setContentIntent(open(this, AppCore.UPDATES)).setAutoCancel(true).setOnlyAlertOnce(true).build()) } }
+    fun versionSeen() { runCatching { getSystemService(NotificationManager::class.java).cancel(NEW) } }
+    /** Twice a day, whether or not the app is open. Android chooses the moment, and there has to be a connection. */
+    private fun lookNowAndThen() { runCatching { val j = getSystemService(JobScheduler::class.java); if (j.getPendingJob(NEW) == null) j.schedule(JobInfo.Builder(NEW, ComponentName(this, UpdateJob::class.java)).setPeriodic(12 * 3_600_000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build()) } }
     fun attention(title: String, text: String) { runCatching { getSystemService(NotificationManager::class.java).notify(2, NotificationCompat.Builder(this, ATTENTION).setSmallIcon(R.drawable.ic_stat).setContentTitle(title).setContentText(text).setContentIntent(open(this)).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build()) } }
 
     companion object {
-        const val RECORDING = "recording"; const val ATTENTION = "attention"; const val UPDATES = "updates"
-        fun open(c: Context): PendingIntent = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        const val RECORDING = "recording"; const val ATTENTION = "attention"; const val UPDATES = "updates"; const val PAGE = "page"; private const val NEW = 4
+        fun open(c: Context, page: String? = null): PendingIntent = PendingIntent.getActivity(c, if (page == null) 0 else 1, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(PAGE, page), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }
 val Context.app get() = applicationContext as App
+
+/** Looks for a new version while LiveRelay is closed. Nothing is downloaded or installed. */
+class UpdateJob : JobService() {
+    private var work: Job? = null
+    override fun onStartJob(p: JobParameters): Boolean { val c = app.core ?: return false; work = app.scope.launch { try { c.lookForUpdate() } finally { jobFinished(p, false) } }; return true }
+    override fun onStopJob(p: JobParameters): Boolean { work?.cancel(); return true }
+}

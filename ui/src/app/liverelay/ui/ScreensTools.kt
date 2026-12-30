@@ -86,7 +86,7 @@ private val chips = Arrangement.spacedBy(8.dp)
     Page {
         Text("When two paired apps record the same LIVE, each fills in what the other missed. Events that neither app received cannot be recovered.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
         Two({ Section("Paired apps") { Btn(if (host.isPhone) "Pair with a computer" else "Pair a phone", { pairing = true }, primary = true, icon = Icons.Link); Spacer(Modifier.height(10.dp))
-            if (peers.isEmpty()) Panel { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, color = C.raised); Muted("No app is paired. LiveRelay works fully on its own; pairing only adds a backup.", Modifier.weight(1f)) } }
+            if (peers.isEmpty()) Panel { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, color = C.raised); Muted("No app is paired. LiveRelay works fully on its own. Pairing adds a backup, and the Highlight button on the computer then puts a comment straight on the phone's screen.", Modifier.weight(1f)) } }
             else Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.Shield, tint = if (p.online) C.link else C.muted, color = C.raised); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall); Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }
                     if (p.syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); IconButton({ unpair = p }) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(20.dp), tint = C.muted) } }
@@ -121,11 +121,11 @@ private val chips = Arrangement.spacedBy(8.dp)
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (offer != null) {
                 val left = (offer.expiresAt - now) / 1000
-                Muted("On the phone, open Settings, Pairing and recovery, Pair with a computer. Scan this code. Both devices must be on the same Wi-Fi.")
+                Muted("On the phone, open Settings, Pairing and recovery, Pair with a computer. Scan this code. " + if (offer.relay.isNullOrBlank()) "Both devices must be on the same Wi-Fi." else "They can be on different networks: your own relay joins them.")
                 if (left > 0) { val m = remember { host.qr(offer.code()) }; Canvas(Modifier.size(260.dp).align(Alignment.CenterHorizontally).background(Color.White, MaterialTheme.shapes.large).padding(16.dp).semantics { contentDescription = "Pairing code" }) { val u = size.width / m.size; m.forEachIndexed { y, r -> r.forEachIndexed { x, on -> if (on) drawRect(Color.Black, Offset(x * u, y * u), Size(u + 0.5f, u + 0.5f)) } } }
                     Muted("Works once, for ${left / 60}:${"%02d".format(left % 60)}. If Windows asks about the firewall, allow private networks."); Btn("Copy as text", { host.copy(offer.code()) }, icon = Icons.ContentCopy) } else Banner("This code has expired. Close this window and start again.", Tone.WARN, icon = Icons.Warning)
             } else {
-                Muted("On the computer, open LiveRelay, Recovery, Pair a phone. Both devices must be on the same Wi-Fi."); Btn("Scan the code", { scope.launch { host.scanCode()?.let { use(it) } } }, Modifier.fillMaxWidth(), primary = true, enabled = !busy, icon = Icons.QrCode)
+                Muted("On the computer, open LiveRelay, Recovery, Pair a phone. Both devices must be on the same Wi-Fi, unless the computer uses your own relay."); Btn("Scan the code", { scope.launch { host.scanCode()?.let { use(it) } } }, Modifier.fillMaxWidth(), primary = true, enabled = !busy, icon = Icons.QrCode)
                 Field(code, { code = it }, Modifier.fillMaxWidth(), label = "Or paste the code", lines = 3); Btn("Pair", { use(code) }, enabled = !busy && code.isNotBlank()); if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             error?.let { Banner(it, Tone.ERROR, icon = Icons.Error) }
@@ -166,6 +166,7 @@ private val chips = Arrangement.spacedBy(8.dp)
 
 @OptIn(ExperimentalLayoutApi::class) @Composable fun UpdatesScreen() = Box(Modifier.widthIn(max = 720.dp)) {
     val app = LocalApp.current; val scope = rememberCoroutineScope(); val s by app.updater.state.collectAsState(); val st by app.production.monitor.state.collectAsState(); val settings by app.settings.collectAsState(); val peers by app.peers.peers.collectAsState(); var ask by remember { mutableStateOf<String?>(null) }; var msg by remember { mutableStateOf<String?>(null) }; var now by remember { mutableStateOf(false) }
+    val front by app.inFront.collectAsState(); DisposableEffect(s is UpdateState.Available, front) { app.updatesOpen(front); onDispose { app.updatesOpen(false) } }
     fun install(alone: Boolean) { scope.launch { when (val a = app.install(alone)) { is AppCore.InstallAnswer.NoBackup -> ask = a.reason; is AppCore.InstallAnswer.Failed -> msg = a.reason; AppCore.InstallAnswer.Started -> msg = null } } }
     if (now) Ask("Install now?", "Recording stops for a moment. Comments and gifts during that time may be missing from this LIVE. LiveRelay then opens again and goes on recording by itself. The LIVE on TikTok is not affected.", "Install now", true, { now = false }) { app.installLater(false); install(peers.none { it.online }) }
     ask?.let { r -> Ask("Update without a backup?", "$r Everything that happens while LiveRelay restarts will be missing from this LIVE.", "Update anyway", true, { ask = null }) { install(true) } }
@@ -183,7 +184,7 @@ private val chips = Arrangement.spacedBy(8.dp)
             is UpdateState.Installing -> Text(if (app.platform.installerAsksFirst) "Confirm the installation of ${x.m.version}. Recording continues until then and again after the restart." else "Installing ${x.m.version}. Recording continues after the restart.", style = MaterialTheme.typography.bodyMedium)
             is UpdateState.Failed -> { Banner(x.reason, Tone.WARN, icon = Icons.Warning); x.m?.let { m -> Btn("Try again", { scope.launch { app.updater.download(m) } }) } }
         }; msg?.let { Banner(it, Tone.WARN, icon = Icons.Warning) } }
-        if (s != UpdateState.NotConfigured) { Btn("Check now", { scope.launch { app.updater.check() } }, enabled = s !is UpdateState.Checking && s !is UpdateState.Downloading && s !is UpdateState.Installing, icon = Icons.Sync); Toggle("Look for updates automatically", "Every six hours. Nothing is installed without asking.", settings.autoCheckUpdates) { v -> app.saveSettings { it.copy(autoCheckUpdates = v) } } }
+        if (s != UpdateState.NotConfigured) { Btn("Check now", { scope.launch { app.updater.check() } }, enabled = s !is UpdateState.Checking && s !is UpdateState.Downloading && s !is UpdateState.Installing, icon = Icons.Sync); Toggle("Look for updates automatically", (if (app.platform.installerAsksFirst) "Every six hours, and twice a day while LiveRelay is closed." else "Every six hours while LiveRelay is open.") + " A notification tells you about a new version, but not during a LIVE. Nothing is installed without asking.", settings.autoCheckUpdates) { v -> app.saveSettings { it.copy(autoCheckUpdates = v) } } }
         Muted("During a LIVE, a paired app keeps recording while this one restarts, and only one of the two updates at a time. Afterwards the missing part is copied over. LiveRelay cannot promise that nothing is lost.")
     }
 }
@@ -270,7 +271,7 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
     fun set(f: (CommentConfig) -> CommentConfig) = app.saveAlerts { it.copy(comment = f(it.comment)) }
     @Composable fun place(label: String, v: Float, m: Modifier, change: (Float) -> Unit) = Choice(label, v, HEIGHTS.map { it.second }, { x -> HEIGHTS.firstOrNull { it.second == x }?.first ?: "Middle" }, m, change)
     Section("Highlighted comments") { Panel(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (c.enabled) 16.dp else 8.dp)) {
-        Toggle("Show highlighted comments", "A moderator answers a comment with !\u2060show, and it appears large on this ${if (host.isPhone) "phone" else "computer"}. No sound.", c.enabled, enabled = s.alerts.popup.enabled) { v -> set { it.copy(enabled = v) }; if (!v) app.comments.clear() }
+        Toggle("Show highlighted comments", "A moderator answers a comment with !\u2060show" + (if (host.isPhone) ", or presses Highlight on the paired computer" else "") + ", and it appears large on this ${if (host.isPhone) "phone" else "computer"}. No sound.", c.enabled, enabled = s.alerts.popup.enabled) { v -> set { it.copy(enabled = v) }; if (!v) app.comments.clear() }
         if (c.enabled && s.alerts.popup.enabled) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Line()
             Btn("Show an example", { app.previewComment() }, icon = Icons.PlayArrow)
             if (host.popups.turns) Row(horizontalArrangement = chips) { place("Upright", c.upright, Modifier.weight(1f)) { v -> set { it.copy(upright = v) } }; place("Sideways", c.sideways, Modifier.weight(1f)) { v -> set { it.copy(sideways = v) } } } else place("Place", c.upright, Modifier.fillMaxWidth()) { v -> set { it.copy(upright = v) } }

@@ -304,7 +304,7 @@ fun CanonicalEvent.sentence(): String { val who = user?.nickname ?: user?.handle
 /** While a streak is running TikTok sends one message per tap; the list shows only the newest of each streak. */
 fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { val seen = HashSet<String>(); return filter { a -> a.event.streakKey?.let { seen.add(it) } ?: true } }
 
-/** [highlight]: what the button on a comment does; without it there is no button. [marked]: this comment is the highlighted one. */
+/** [highlight]: what the button on a comment does; without it there is no button. [marked]: this comment is the highlighted one, and can be highlighted again. */
 @Composable fun ActivityRow(a: LiveStore.Activity, side: Dp = edge, marked: Boolean = false, highlight: ((CanonicalEvent) -> Unit)? = null) {
     val e = a.event; val gift = e.type == EventType.GIFT; val phone = LocalHost.current.isPhone; val tile = if (phone) 34 else 30
     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = if (phone) 10.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -313,9 +313,10 @@ fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { va
         Text(e.sentence(), Modifier.weight(1f), color = if (gift || e.type == EventType.SUPER_FAN) C.text else C.muted, style = MaterialTheme.typography.bodyMedium, fontWeight = if (gift || e.type == EventType.SUPER_FAN) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (gift) e.gift?.coins?.let { Text(Fmt.n(it.toLong() * e.gift!!.repeatCount * e.gift!!.sendSize), style = MaterialTheme.typography.bodyMedium) }
         if (a.provenance != "LOCAL") RecoveredDot()
-        if (marked) Badge(Icons.Highlight, "Highlighted", C.link)
-        else if (highlight != null && Highlights.usable(e)) { if (phone) IconButton({ highlight(e) }, Modifier.size(40.dp)) { Icon(Icons.Highlight, "Highlight this comment", Modifier.size(18.dp), tint = C.link) }
-            else Row(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { highlight(e) }.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(Icons.Highlight, null, Modifier.size(15.dp), tint = C.link); Text("Highlight", color = C.link, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
+        if (highlight == null) { if (marked) Badge(Icons.Highlight, "Highlighted", C.link) }
+        else if (Highlights.usable(e)) { val back = if (marked) C.selected else Color.Transparent; val label = if (marked) "Highlight this comment again" else "Highlight this comment"
+            if (phone) IconButton({ highlight(e) }, Modifier.size(40.dp).background(back, CircleShape)) { Icon(Icons.Highlight, label, Modifier.size(18.dp), tint = C.link) }
+            else Row(Modifier.clip(MaterialTheme.shapes.small).background(back).clickable(onClickLabel = label, role = Role.Button) { highlight(e) }.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(Icons.Highlight, null, Modifier.size(15.dp), tint = C.link); Text(if (marked) "Highlighted" else "Highlight", color = C.link, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
         Text(Fmt.time(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp))
     }
     Line(Modifier.padding(horizontal = side))
