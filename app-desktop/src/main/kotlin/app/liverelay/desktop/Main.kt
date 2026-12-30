@@ -75,7 +75,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
     scope.launch { app.production.monitor.state.map { it.phase.active }.distinctUntilChanged().collect { Awake.set(it) } }
     scope.launch(Dispatchers.IO) { var old = PeerManager.localAddresses().toSet(); while (true) { delay(2_000); val now = PeerManager.localAddresses().toSet(); if ((now - old).isNotEmpty()) app.networkBack(); old = now } }
     application(exitProcessOnExit = true) {
-        PopupWindow(app)
+        PopupWindow(app); CommentWindow(app)
         var closing by remember { mutableStateOf(false) }; val state by app.production.monitor.state.collectAsState(); var palette by remember { mutableStateOf(false) }
         val win = rememberWindowState(size = DpSize(1280.dp, 780.dp), position = WindowPosition(Alignment.Center)); val icon = remember { Tab::class.java.getResourceAsStream("/icon.png")?.use { BitmapPainter(loadImageBitmap(it)) } }
         fun quit() { runBlocking { withTimeoutOrNull(4000) { app.production.monitor.stop() } }; app.peers.stop(); exitApplication() }

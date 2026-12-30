@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.liverelay.core.app.*
+import app.liverelay.core.highlight.Highlights
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
 import app.liverelay.core.store.*
@@ -93,6 +94,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
 @OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openPeople: (Gifter) -> Unit) {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val peers by app.peers.peers.collectAsState(); val state by app.monitorState.collectAsState(); val viewing by app.viewing.collectAsState()
     val font = LocalDensity.current.fontScale; val side = edge; val session = snap.session; val card = MaterialTheme.shapes.large
+    val marked = app.highlighted.collectAsState().value?.comment?.key; val highlight: ((CanonicalEvent) -> Unit)? = if (session?.status == LiveStore.ACTIVE) { e -> app.highlighting.value = e } else null; HighlightSheet()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp; val six = maxWidth >= 980.dp; val width = maxWidth; val short = maxHeight < 600.dp
         val account: @Composable (Modifier) -> Unit = { m -> if (viewing == null) ConnectBar(m, wide) else Panel(m) { Text("@${session?.streamer_handle ?: ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted(session?.let { Fmt.date(it.live_started_at ?: it.first_monitored) } ?: "") } }
@@ -107,7 +109,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
                 Figures(figures(snap, six), if (six) 6 else 4)
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { counts(snap, !six).forEach { (l, v) -> Count(l, v) } }
                 Row(if (short) Modifier.height(340.dp) else Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Column(Modifier.weight(0.58f).fillMaxHeight().clip(card).border(1.dp, C.border, card)) { Section("Recent activity", Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp), trailing = { TextBtn("Full log", openActivity, more = true) }) {}; if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize(), feedState(list.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(list.take(100), key = { it.seq }) { ActivityRow(it, 16.dp) } } }
+                    Column(Modifier.weight(0.58f).fillMaxHeight().clip(card).border(1.dp, C.border, card)) { Section("Recent activity", Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp), trailing = { TextBtn("Full log", openActivity, more = true) }) {}; if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize(), feedState(list.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(list.take(100), key = { it.seq }) { ActivityRow(it, 16.dp, it.event.key == marked, highlight) } } }
                     Column(Modifier.weight(0.42f).fillMaxHeight().clip(card).border(1.dp, C.border, card)) { Section("Top 10 gifters", Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp), trailing = { TextBtn("All ${Fmt.n(snap.gifters.size)}", openGifters, more = true) }) {}; if (snap.gifters.isEmpty()) Muted("No gifts yet", Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 8.dp)) { itemsIndexed(snap.gifters.take(10)) { i, g -> GifterRow(i + 1, g, side = 16.dp) { openPeople(g) } } } }
                 }
             }
@@ -121,7 +123,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
             if (session == null) item { none() } else {
                 if (snap.gifters.isNotEmpty()) { item { Section("Top gifters", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("See Top 10", openTop, more = true) }) {} }; itemsIndexed(snap.gifters.take(3), key = { _, g -> "g" + g.user_id }) { i, g -> GifterRow(i + 1, g) { openPeople(g) } } }
                 item { Section("Recent activity", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("Full log", openActivity, more = true) }) {} }
-                if (list.isEmpty()) item { none() } else items(list.take(50), key = { it.seq }) { ActivityRow(it) }
+                if (list.isEmpty()) item { none() } else items(list.take(50), key = { it.seq }) { ActivityRow(it, marked = it.event.key == marked, highlight = highlight) }
             }
         }
     }
@@ -177,10 +179,23 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
     }
 }
 
+/** How to bring one comment onto the streamer's screen. LiveRelay cannot write in the chat, so the moderator does. */
+@Composable fun HighlightSheet() { val app = LocalApp.current; val host = LocalHost.current; val e = app.highlighting.collectAsState().value ?: return; fun close() { app.highlighting.value = null }
+    val code by produceState<String?>(null, e.key) { value = withContext(Dispatchers.IO) { app.highlightCode(e) } }; var copied by remember(e.key) { mutableStateOf(false) }
+    Sheet("Highlight this comment", ::close, { Btn("Close", ::close) }, { Btn("Show it here", { close(); app.showComment(e) }, icon = Icons.Visibility) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Panel { Text(e.user?.nickname ?: e.user?.handle ?: "", color = C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(e.text.orEmpty(), Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+        Text("Write this in the chat of the LIVE:", style = MaterialTheme.typography.titleSmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Text(code ?: "…", Modifier.weight(1f), color = C.link, style = MaterialTheme.typography.headlineSmall, maxLines = 1); Btn(if (copied) "Copied" else "Copy", { code?.let { host.copy(it); copied = true } }, primary = true, enabled = code != null, icon = if (copied) Icons.Check else Icons.ContentCopy) }
+        Muted("It appears in the middle of the streamer's screen when LiveRelay is recording this LIVE there. Only moderators and the owner of the LIVE can do this.")
+        Line(); Text("Without a code", style = MaterialTheme.typography.titleSmall)
+        Muted("Answer the person in TikTok and add ${Highlights.SHOW}: their newest comment appears. For an older one add a word from it, like “${Highlights.SHOW} mvp”. ${Highlights.HIDE} takes the comment away.")
+    } } }
+
 @Composable fun ActivityScreen() {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val lane by app.lane.collectAsState(); val id = snap.session?.id; val side = edge; val all = listOf(EventType.GIFT, EventType.FOLLOW, EventType.SHARE, EventType.SUBSCRIBE, EventType.SUPER_FAN, EventType.CHAT, EventType.CONTROL)
     var type by remember { mutableStateOf<String?>(null) }; var q by remember { mutableStateOf("") }; var paused by remember { mutableStateOf(false) }; var list by remember { mutableStateOf(emptyList<LiveStore.Activity>()) }
     LaunchedEffect(snap.takenAt, type, paused, id) { if (!paused && id != null) list = withContext(Dispatchers.IO) { lane.store.activity(id, 2000, type?.let { listOf(it) } ?: all) } else if (id == null) list = emptyList() }
+    val last by app.highlighted.collectAsState(); val highlight: ((CanonicalEvent) -> Unit)? = if (snap.session?.status == LiveStore.ACTIVE) { e -> app.highlighting.value = e } else null; HighlightSheet()
     val shown = remember(list, q) { val n = q.trim().removePrefix("@").lowercase(); if (n.isEmpty()) list else list.filter { n in it.event.sentence().lowercase() || it.event.user?.handle?.lowercase()?.contains(n) == true } }
     val kind: @Composable (Modifier) -> Unit = { m -> Choice("Show", type, listOf<String?>(null) + all, { t -> t?.let { mapOf("GIFT" to "Gifts", "FOLLOW" to "Follows", "SHARE" to "Shares", "SUBSCRIBE" to "Subscribers", "SUPER_FAN" to "New Super Fans", "CHAT" to "Chat", "CONTROL" to "LIVE status")[it] } ?: "Everything" }, m) { type = it } }
     val hold: @Composable () -> Unit = { Btn(if (paused) "Continue" else "Pause", { paused = !paused }, Modifier.heightIn(min = 50.dp), icon = if (paused) Icons.PlayArrow else Icons.Pause) }
@@ -188,8 +203,9 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.padding(start = side, end = side, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) { val g = Arrangement.spacedBy(9.dp)
                 if (wide) Row(horizontalArrangement = g, verticalAlignment = Alignment.CenterVertically) { kind(Modifier.width(190.dp)); SearchField(q, "Search", Modifier.weight(1f)) { q = it }; hold() } else { Row(horizontalArrangement = g) { kind(Modifier.weight(1f)); hold() }; SearchField(q, "Search", Modifier.fillMaxWidth()) { q = it } }
-                Muted("Newest first. Gift streaks appear tap by tap here. The newest 2,000 are listed; all are stored.") }
-            if (shown.isEmpty()) Empty("Nothing to show", if (id == null) "Connect to a LIVE first." else "No event matches.", icon = Icons.ListAlt) else Listing(Modifier.fillMaxSize(), feedState(shown.firstOrNull()?.seq)) { items(shown, key = { it.seq }) { ActivityRow(it) } }
+                Muted("Newest first. Gift streaks appear tap by tap here. The newest 2,000 are listed; all are stored.")
+                last?.takeIf { it.comment == null && it.roomId == snap.session?.room_id && snap.takenAt > 0 && System.currentTimeMillis() - it.at < 30_000 }?.let { Banner("“${it.said.trim().take(80)}” from ${it.by.nickname ?: it.by.handle ?: "a moderator"}: no comment like this was found, so nothing is shown.", Tone.WARN, icon = Icons.Warning) } }
+            if (shown.isEmpty()) Empty("Nothing to show", if (id == null) "Connect to a LIVE first." else "No event matches.", icon = Icons.ListAlt) else Listing(Modifier.fillMaxSize(), feedState(shown.firstOrNull()?.seq)) { items(shown, key = { it.seq }) { ActivityRow(it, marked = it.event.key == last?.comment?.key, highlight = highlight) } }
         } }
 }
 

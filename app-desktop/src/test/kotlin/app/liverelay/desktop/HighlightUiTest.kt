@@ -1,0 +1,71 @@
+package app.liverelay.desktop
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import app.liverelay.core.alerts.*
+import app.liverelay.core.app.*
+import app.liverelay.core.highlight.CommentCard
+import app.liverelay.core.monitor.*
+import app.liverelay.core.sim.SimConnector
+import app.liverelay.core.update.*
+import app.liverelay.ui.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.*
+
+/** The comment in the middle of the screen, its button, and the update page during a LIVE: pictures and real presses. */
+class HighlightUiTest {
+    private val out = File(System.getProperty("renders") + "-highlight").apply { mkdirs() }
+    private class Desk(val app: AppCore, val live: SimConnector, val dir: File, val installs: List<String>, val out: File) {
+        fun open(w: Int, h: Int, phone: Boolean = true, d: Float = 1.5f, font: Float = 1f, content: @Composable () -> Unit) = Screen(this, w, d, ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, object : UiHost by DesktopHost({ null }, dir) { override val isPhone = phone; override fun copy(text: String) {} }) { content() } })
+    }
+    private class Screen(val desk: Desk, val w: Int, val d: Float, val scene: ImageComposeScene) {
+        private var t = 0L
+        suspend fun run(ms: Int) { repeat(ms / 25) { scene.render(t); t += 25_000_000; delay(25) } }
+        private fun at(x: Float, y: Float) = Offset((if (x < 0) w + x else x) * d, y * d)
+        suspend fun tap(x: Float, y: Float) { val p = at(x, y); scene.sendPointerEvent(PointerEventType.Move, p); scene.sendPointerEvent(PointerEventType.Press, p, button = PointerButton.Primary); run(50); scene.sendPointerEvent(PointerEventType.Release, p, button = PointerButton.Primary); run(400) }
+        suspend fun push(x: Float, y: Float, by: Float, steps: Int = 12, picture: String? = null) { scene.sendPointerEvent(PointerEventType.Move, at(x, y)); scene.sendPointerEvent(PointerEventType.Press, at(x, y), button = PointerButton.Primary); run(25); for (i in 1..steps) { scene.sendPointerEvent(PointerEventType.Move, at(x + by * i / steps, y)); run(25) }; picture?.let { shot(it) }; run(150); scene.sendPointerEvent(PointerEventType.Move, at(x + by, y)); scene.sendPointerEvent(PointerEventType.Release, at(x + by, y), button = PointerButton.Primary); run(400) }
+        /** A flick so quick that nothing is drawn between the first touch and the last. */
+        suspend fun flick(x: Float, y: Float, by: Float) { scene.sendPointerEvent(PointerEventType.Move, at(x, y), timeMillis = 1_000_000); scene.sendPointerEvent(PointerEventType.Press, at(x, y), timeMillis = 1_000_000, button = PointerButton.Primary); for (i in 1..4) scene.sendPointerEvent(PointerEventType.Move, at(x + by * i / 4, y), timeMillis = 1_000_000L + i * 20); scene.sendPointerEvent(PointerEventType.Release, at(x + by, y), timeMillis = 1_000_085, button = PointerButton.Primary); run(500) }
+        fun shot(name: String) = File(desk.out, "$name.png").writeBytes(scene.render(t).encodeToData()!!.bytes)
+        fun close() = scene.close()
+    }
+    private fun desk(block: suspend Desk.() -> Unit) = runBlocking {
+        val dir = Files.createTempDirectory("lr-highlight").toFile(); val live = SimConnector(0.0, seed = 5); val installs = CopyOnWriteArrayList<String>(); val real = DesktopPlatform(dir) {}
+        val p = object : Platform by real { override val connector: (() -> String?) -> LiveConnector = { live }; override suspend fun play(job: SoundJob) {}; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }; override fun asset(m: Manifest) = m.android }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val app = AppCore(p, scope).also { it.start() }
+        try { Desk(app, live, dir, installs, out).block() } finally { scope.cancel() }
+    }
+    private suspend fun Desk.record() { app.connect("streamer.demo"); app.monitorState.first { it.phase == Phase.CONNECTED }
+        live.make { listOf(chat(users[31], "nak join boleh"), chat(users[30], "bang kalau mvp dapat main lagi kan bang"), chat(users[32], "Assalamualaikum abang, saya dari Kelantan, boleh tak kalau lepas ni saya nak main satu game dengan abang sebab dah lama tunggu giliran saya ni 😭🙏"), chat(users[7], "@${users[30].nickname} !show piano")) }
+        app.snapshot.first { s -> s.activity.any { it.event.user?.nickname == "x" } || s.activity.count { it.event.type == "CHAT" } >= 4 } }
+
+    @Test fun `a comment is pushed away or closed, and otherwise stays`() = desk { app.inFront.value = true
+        val s = open(360, 640) { Box(Modifier.fillMaxSize().background(Color(0xFF5A6B52))) { InAppPopups() } }; fun up() = app.comments.card.value?.id
+        try { app.comments.seconds = 600; fun show(id: String) = app.comments.show(CommentCard(id, "razlan putra jaya", null, "bang kalau mvp dapat main lagi kan bang"))
+            show("1"); s.run(500); s.shot("comment-360"); s.push(180f, 320f, 45f, picture = "comment-pushed"); assertEquals("1", up(), "a small push brings it back"); s.push(180f, 320f, 150f); assertNull(up()); show("2"); s.run(300); s.push(180f, 320f, -150f); assertNull(up())
+            show("3"); s.run(300); s.push(120f, 320f, 90f, steps = 2); assertNull(up(), "quick and short"); show("4"); s.run(300); s.tap(180f, 330f); assertEquals("4", up(), "a tap on the text does nothing"); s.tap(-32f, 288f); s.shot("comment-closed"); assertNull(up(), "the cross")
+            show("5"); s.run(300); s.flick(150f, 320f, 110f); assertNull(up(), "a flick to the right"); show("6"); s.run(300); s.flick(200f, 320f, -110f); assertNull(up(), "and to the left"); show("7"); s.run(300); s.flick(180f, 320f, 14f); assertEquals("7", up(), "too short"); s.push(180f, 320f, 60f); s.push(180f, 320f, -60f); assertEquals("7", up(), "there and back"); s.shot("comment-back") } finally { s.close() } }
+    @Test fun `comments of every length on phones and sideways`() = desk { val long = "Assalamualaikum abang, saya dari Kelantan, boleh tak kalau lepas ni saya nak main satu game dengan abang sebab dah lama tunggu giliran saya ni 😭🙏"
+        for ((name, w, h) in listOf(Triple("all-360", 360, 640), Triple("all-320", 320, 640), Triple("all-sideways", 740, 360))) { val wide = w > h; val s = open(w, h, font = if (w == 320) 1.3f else 1f) { Column(Modifier.fillMaxSize().background(Color(0xFF5A6B52)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { for ((i, c) in listOf("K I R A✓" to "ok", "𝕾𝖎𝖗 Nama yang memang panjang sekali" to long).withIndex()) CommentPopup(CommentCard("$i", c.first, null, c.second, i == 0), PopupSize.MEDIUM, wide, {}, Modifier.width(PopupGeometry.comment(w.toFloat(), wide, PopupSize.MEDIUM).dp)) } }; try { s.run(400); s.shot(name) } finally { s.close() } } }
+    @Test fun `the Highlight button gives a code`() = desk { record()
+        val pc = open(1280, 720, phone = false, d = 1f) { DesktopUi(start = Tab.Activity) }; try { pc.run(900); pc.shot("activity-pc") } finally { pc.close() }; val home = open(1280, 720, phone = false, d = 1f) { DesktopUi() }; try { home.run(900); home.shot("dashboard-pc") } finally { home.close() }
+        val s = open(360, 760) { ActivityScreen() }; try { s.run(900); s.shot("activity-360"); app.highlighting.value = app.snapshot.first { it.activity.isNotEmpty() }.activity.first { it.event.text?.startsWith("bang kalau") == true }.event; s.run(700); s.shot("sheet-360") } finally { s.close() }
+        val big = open(320, 760, font = 1.3f) { ActivityScreen() }; try { big.run(900); big.shot("sheet-320-large-text") } finally { big.close() } }
+    @Test fun `settings of the comment`() = desk { val s = open(360, 1500) { AlertsScreen() }; try { s.run(600); s.shot("settings-360") } finally { s.close() } }
+    @Test fun `updating during a LIVE`() = desk { record(); val f = File(dir, "u.msi").apply { writeText("app") }; app.updater.set(UpdateState.Ready(Manifest("9.0.0", notes = "x", android = Asset("https://x/u.msi", Updater.hash(f), 3)), f))
+        val s = open(1000, 520, phone = false, d = 1f) { UpdatesScreen() }; try { s.run(500); s.shot("update-live"); s.tap(150f, 137f); s.shot("update-later"); assertTrue(app.installLater.value); assertTrue(installs.isEmpty()) } finally { s.close() }
+        val t = open(360, 640) { UpdatesScreen() }; try { t.run(500); t.shot("update-later-360"); app.installLater(false); t.run(300); t.shot("update-live-360"); assertTrue(installs.isEmpty()) } finally { t.close() } }
+}

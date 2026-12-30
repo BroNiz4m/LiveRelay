@@ -35,6 +35,10 @@ data class PopupConfig(
     fun with(wide: Boolean, p: PopupPlace) = if (wide) copy(sideways = p) else copy(upright = p)
 }
 
+/** The comment a moderator highlights. Its place is how far down it stands: 0 is the top, 1 the bottom. */
+@Serializable
+data class CommentConfig(val enabled: Boolean = true, val seconds: Int = 8, val upright: Float = 0.5f, val sideways: Float = 0.5f) { fun place(wide: Boolean) = if (wide) sideways else upright }
+
 @Serializable
 data class AlertConfig(
     val enabled: Boolean = true,
@@ -45,6 +49,7 @@ data class AlertConfig(
     val follow: AlertRule = AlertRule(), val gift: AlertRule = AlertRule(), val bigGift: AlertRule = AlertRule(),
     val subscribe: AlertRule = AlertRule(enabled = false), val superFan: AlertRule = AlertRule(enabled = false),
     val player: AlertRule = AlertRule(), val giftRules: List<GiftRule> = emptyList(), val popup: PopupConfig = PopupConfig(),
+    val comment: CommentConfig = CommentConfig(),
 ) {
     fun rule(k: AlertKind) = when (k) { AlertKind.FOLLOW -> follow; AlertKind.GIFT -> gift; AlertKind.BIG_GIFT -> bigGift; AlertKind.SUBSCRIBE -> subscribe; AlertKind.SUPER_FAN -> superFan; AlertKind.PLAYER -> player }
     fun with(k: AlertKind, r: AlertRule) = when (k) { AlertKind.FOLLOW -> copy(follow = r); AlertKind.GIFT -> copy(gift = r); AlertKind.BIG_GIFT -> copy(bigGift = r); AlertKind.SUBSCRIBE -> copy(subscribe = r); AlertKind.SUPER_FAN -> copy(superFan = r); AlertKind.PLAYER -> copy(player = r) }

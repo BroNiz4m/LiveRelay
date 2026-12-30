@@ -1,9 +1,13 @@
 package app.liverelay.ui
 
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -15,13 +19,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.liverelay.core.alerts.*
+import app.liverelay.core.highlight.CommentCard
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
 
 /**
  * Sizes and places of the pop-ups, in density-independent pixels. The same numbers are used for the window above the
@@ -30,6 +39,11 @@ import java.io.File
 object PopupGeometry {
     const val MARGIN = 8f; const val GAP = 6f
     fun width(screen: Float, wide: Boolean, size: PopupSize) = ((if (wide) (screen / 3).coerceIn(230f, 300f) else 330f) * size.scale).coerceAtMost(screen - 2 * MARGIN)
+    fun comment(screen: Float, wide: Boolean, size: PopupSize) = ((if (wide) 400f else 350f) * size.scale).coerceAtMost(if (wide) screen * 0.6f else screen - 2 * MARGIN)
+    /** How far the comment is moved down from the middle. */
+    fun commentShift(place: Float, areaHeight: Float) = (place.coerceIn(0f, 1f) - 0.5f) * (areaHeight - COMMENT - 2 * MARGIN).coerceAtLeast(0f)
+    /** About as high as a comment of two lines. */
+    private const val COMMENT = 120f
     fun card(wide: Boolean, size: PopupSize) = (if (wide) 44f else 62f) * size.scale
     /** In the lower half the pop-ups grow upwards, so that they never leave the screen. */
     fun fromBottom(p: PopupPlace) = p.y > 0.5f
@@ -37,7 +51,7 @@ object PopupGeometry {
     fun offset(p: PopupPlace, areaWidth: Float, areaHeight: Float, width: Float, card: Float): Pair<Float, Float> = Pair(
         MARGIN + p.x.coerceIn(0f, 1f) * (areaWidth - width - 2 * MARGIN).coerceAtLeast(0f), MARGIN + (if (fromBottom(p)) 1 - p.y.coerceIn(0f, 1f) else p.y.coerceIn(0f, 1f)) * (areaHeight - card - 2 * MARGIN).coerceAtLeast(0f))
     /** The other way round, for a pop-up that was dragged. Close to the middle or an edge it snaps there. */
-    fun placeAt(x: Float, y: Float, areaWidth: Float, areaHeight: Float, width: Float, card: Float): PopupPlace { fun f(v: Float, room: Float) = if (room <= 0) 0.5f else ((v - MARGIN) / room).coerceIn(0f, 1f).let { s -> listOf(0f, 0.5f, 1f).firstOrNull { kotlin.math.abs(it - s) < 0.03f } ?: s }
+    fun placeAt(x: Float, y: Float, areaWidth: Float, areaHeight: Float, width: Float, card: Float): PopupPlace { fun f(v: Float, room: Float) = if (room <= 0) 0.5f else ((v - MARGIN) / room).coerceIn(0f, 1f).let { s -> listOf(0f, 0.5f, 1f).firstOrNull { abs(it - s) < 0.03f } ?: s }
         return PopupPlace(f(x, areaWidth - width - 2 * MARGIN), f(y, areaHeight - card - 2 * MARGIN)) }
 }
 
@@ -85,6 +99,26 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
     } }
 }
 
+/** The comment a moderator highlighted. Unlike the other pop-ups it can be touched: pushed to either side, or closed with its cross. */
+@Composable fun CommentPopup(c: CommentCard, size: PopupSize, wide: Boolean, close: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { key(c.id) {
+    val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(180)) }
+    // The finger moves it directly, not through a coroutine: a quick flick is over before one would have run, and would count as no movement at all.
+    val scope = rememberCoroutineScope(); var x by remember { mutableFloatStateOf(0f) }; var width by remember { mutableFloatStateOf(1f) }; var moving by remember { mutableStateOf<Job?>(null) }; val density = LocalDensity.current; val fast = with(density) { 400.dp.toPx() }; val short = with(density) { 24.dp.toPx() }; val shape = RoundedCornerShape(22.dp)
+    val drag = rememberDraggableState { d -> x += d }
+    Column(modifier.onSizeChanged { width = it.width.coerceAtLeast(1).toFloat() }
+        .draggable(drag, Orientation.Horizontal, onDragStarted = { moving?.cancel() }, onDragStopped = { v -> val away = abs(x) > width * 0.25f && v * x > -fast * abs(x) || abs(x) > short && abs(v) > fast && v * x > 0; val to = if (!away) 0f else if (x < 0) -width else width
+            moving?.cancel(); moving = scope.launch { animate(x, to, animationSpec = tween(150)) { now, _ -> x = now }; if (away) close() } })
+        .graphicsLayer { translationX = x; alpha = seen.value * (1f - abs(x) / width).coerceIn(0f, 1f); val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }
+        .clip(shape).background(C.raised).border(2.dp, C.accent, shape).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Avatar(c.name, c.avatar, 36)
+            Text(c.name, Modifier.weight(1f), color = C.muted, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+            if (c.simulated) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall)
+            IconButton(close, Modifier.size(44.dp)) { Icon(Icons.Close, "Close", Modifier.size(20.dp), tint = C.muted) } }
+        // TikTok allows 150 characters. A long comment gets smaller letters rather than an end nobody can read.
+        Text(c.text, Modifier.padding(top = 2.dp, end = 8.dp), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = if (wide) 4 else 6, overflow = TextOverflow.Ellipsis, style = if (c.text.length <= 80) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+    }
+} }
+
 /** What is dragged to choose the place. As large as a real pop-up, so that it shows exactly what will be covered. */
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun PlacingCard(size: PopupSize, wide: Boolean, done: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { Box(modifier) { Frame(false, wide) {
     Tile(Icons.OpenWith, if (wide) 30 else 42)
@@ -97,9 +131,10 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
  * Android makes a window above other apps see-through whatever it asks for, and here the words of the page would show through.
  */
 @Composable fun InAppPopups() {
-    val app = LocalApp.current; val cards by app.popups.collectAsState(); val s by app.settings.collectAsState(); val now by rememberTick(cards.isNotEmpty()); val host = LocalHost.current
+    val app = LocalApp.current; val cards by app.popups.collectAsState(); val comment by app.comments.card.collectAsState(); val s by app.settings.collectAsState(); val now by rememberTick(cards.isNotEmpty() || comment != null); val host = LocalHost.current
     val front by app.inFront.collectAsState()
-    if (cards.isEmpty() || !front && remember(now) { host.popups.allowed }) return
+    if (cards.isEmpty() && comment == null || !front && remember(now) { host.popups.allowed }) return
     BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) { val wide = maxWidth > maxHeight; val p = s.alerts.popup; val at = p.place(wide)
-        PopupStack(cards, p.size, wide, PopupGeometry.fromBottom(at), Modifier.align(BiasAlignment(at.x * 2 - 1, at.y * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.width(maxWidth.value, wide, p.size) / p.size.scale).dp)) }
+        PopupStack(cards, p.size, wide, PopupGeometry.fromBottom(at), Modifier.align(BiasAlignment(at.x * 2 - 1, at.y * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.width(maxWidth.value, wide, p.size) / p.size.scale).dp))
+        comment?.let { c -> CommentPopup(c, p.size, wide, { app.comments.close(c.id) }, Modifier.align(BiasAlignment(0f, s.alerts.comment.place(wide) * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.comment(maxWidth.value, wide, p.size) / p.size.scale).dp)) } }
 }

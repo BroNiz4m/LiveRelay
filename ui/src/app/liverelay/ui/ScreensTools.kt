@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import app.liverelay.core.alerts.*
 import app.liverelay.core.app.*
 import app.liverelay.core.diag.Level
+import app.liverelay.core.highlight.Highlights
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.Phase
 import app.liverelay.core.players.PlayerCommands
@@ -54,7 +55,7 @@ private val chips = Arrangement.spacedBy(8.dp)
                     Btn("Rose × 10", { app.inject { streak(users[rnd.nextInt(50)], SimFactory.ROSE, 10, stepMs = 50) } }); Btn("Lion", { app.inject { listOf(gift(users[rnd.nextInt(50)], SimFactory.LION)) } })
                     Btn("Follow", { app.inject { listOf(follow(users[rnd.nextInt(4000)])) } }); Btn("Subscribe", { app.inject { listOf(subscribe(users[rnd.nextInt(4000)])) } }); Btn("Super Fan", { app.inject { listOf(superFan(users[rnd.nextInt(4000)])) } })
                     fun main() = "${PlayerCommands.ADD} ${listOf("Akim", "Siti", "Raj", "Mei Ling", "Hafiz", "Farah").random()} ${(100_000_000..999_999_999).random()} (${(1000..9999).random()})"
-                    Btn("Moderator writes ${PlayerCommands.ADD}", { app.inject { listOf(chat(users[7], main())) } }); Btn("Viewer writes ${PlayerCommands.ADD}", { app.inject { listOf(chat(users[rnd.nextInt(8, 4000)], main())) } })
+                    Btn("Moderator highlights a comment", { app.inject { val u = users[rnd.nextInt(8, 4000)]; listOf(chat(u, "bang kalau mvp dapat main lagi kan bang"), chat(users[7], "@${u.nickname} ${Highlights.SHOW}")) } }); Btn("Moderator writes ${PlayerCommands.ADD}", { app.inject { listOf(chat(users[7], main())) } }); Btn("Viewer writes ${PlayerCommands.ADD}", { app.inject { listOf(chat(users[rnd.nextInt(8, 4000)], main())) } })
                     Btn("Pause LIVE", { app.inject { listOf(control(ControlAction.PAUSED)) } }); Btn("Continue LIVE", { app.inject { listOf(control(ControlAction.UNPAUSED)) } }); Btn("End LIVE", { app.inject { listOf(control(ControlAction.ENDED)) } })
                 }
             }
@@ -153,7 +154,7 @@ private val chips = Arrangement.spacedBy(8.dp)
                 if (d.ignoredTypes.isNotEmpty()) Fact("Types not used", d.ignoredTypes.entries.sortedByDescending { it.value }.take(6).joinToString { "${it.key.removePrefix("Webcast").removeSuffix("Message")} ${it.value}" }) else null)) }
             Section("Database", trailing = { TextBtn("Check", { scope.launch { check = "Checking…"; check = withContext(Dispatchers.IO) { app.production.store.integrityCheck() }.let { if (it == "ok") "No errors found" else it } } }) }) { Facts(listOf(Fact("Size", db.getOrNull(3)?.let { Fmt.bytes(it) } ?: "—"), Fact("Events", Fmt.n(db.getOrNull(0))), Fact("Raw messages kept", Fmt.n(db.getOrNull(1))), Fact("Rejected from other apps", Fmt.n(db.getOrNull(2))), check?.let { Fact("Check", it, if (it.startsWith("No")) C.link else C.text) })) }
             others.forEach { p -> p.health?.let { h -> h.beat.report?.let { r -> Section("Reported by ${p.name} at ${Fmt.time(h.receivedAt)}") { Facts(r.entries.take(12).map { (k, v) -> Fact(k.take(40), v.take(60)) }) } } } }
-            if (alerts.isNotEmpty()) Section("Last alerts") { Facts(alerts.map { a -> Fact("${Fmt.time(a.at)} · ${runCatching { AlertKind.valueOf(a.kind).label }.getOrDefault(a.kind)}", mapOf("PLAYED" to "played", "SHOWN" to "shown, no sound", "SUPPRESSED_DISABLED" to "off", "SUPPRESSED_COOLDOWN" to "repeated, left out", "MERGED" to "shown with others", "SKIPPED_LATE" to "sound left out, too many at once", "DROPPED_OVERFLOW" to "left out, too many at once", "SKIPPED_RECOVERED" to "recovered, not played", "FAILED" to "failed")[a.outcome] ?: a.outcome) }) }
+            if (alerts.isNotEmpty()) Section("Last alerts") { Facts(alerts.map { a -> Fact("${Fmt.time(a.at)} · ${runCatching { AlertKind.valueOf(a.kind).label }.getOrDefault(if (a.kind == "COMMENT") "Highlighted comment" else a.kind)}", mapOf("PLAYED" to "played", "SHOWN" to "shown, no sound", "SUPPRESSED_DISABLED" to "off", "SUPPRESSED_COOLDOWN" to "repeated, left out", "MERGED" to "shown with others", "SKIPPED_LATE" to "sound left out, too many at once", "DROPPED_OVERFLOW" to "left out, too many at once", "SKIPPED_RECOVERED" to "recovered, not played", "FAILED" to "failed")[a.outcome] ?: a.outcome) }) }
         }
         val logHead: @Composable () -> Unit = { Section("Log", trailing = { TextBtn("Export report", { scope.launch { val r = runCatching { host.saveFile("liverelay-report-${java.time.LocalDate.now()}.txt", withContext(Dispatchers.IO) { app.debugReport() }.toByteArray()) }; app.notice.value = r.fold({ it?.let { p -> Notice("Saved to $p. Keys, addresses and folder names are removed.") } }, { Notice("Not saved: ${it.message}", true) }) } }) }) {
             Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = chips, verticalAlignment = Alignment.CenterVertically) { Choice("", level, Level.entries, { mapOf(Level.INFO to "All", Level.WARN to "Warnings", Level.ERROR to "Errors")[it]!! }, Modifier.width(130.dp)) { level = it }; SearchField(q, "Search the log", Modifier.weight(1f)) { q = it } } } }
@@ -163,9 +164,10 @@ private val chips = Arrangement.spacedBy(8.dp)
     }
 }
 
-@Composable fun UpdatesScreen() = Box(Modifier.widthIn(max = 720.dp)) {
-    val app = LocalApp.current; val scope = rememberCoroutineScope(); val s by app.updater.state.collectAsState(); val st by app.production.monitor.state.collectAsState(); val settings by app.settings.collectAsState(); val peers by app.peers.peers.collectAsState(); var ask by remember { mutableStateOf<String?>(null) }; var msg by remember { mutableStateOf<String?>(null) }
+@OptIn(ExperimentalLayoutApi::class) @Composable fun UpdatesScreen() = Box(Modifier.widthIn(max = 720.dp)) {
+    val app = LocalApp.current; val scope = rememberCoroutineScope(); val s by app.updater.state.collectAsState(); val st by app.production.monitor.state.collectAsState(); val settings by app.settings.collectAsState(); val peers by app.peers.peers.collectAsState(); var ask by remember { mutableStateOf<String?>(null) }; var msg by remember { mutableStateOf<String?>(null) }; var now by remember { mutableStateOf(false) }
     fun install(alone: Boolean) { scope.launch { when (val a = app.install(alone)) { is AppCore.InstallAnswer.NoBackup -> ask = a.reason; is AppCore.InstallAnswer.Failed -> msg = a.reason; AppCore.InstallAnswer.Started -> msg = null } } }
+    if (now) Ask("Install now?", "Recording stops for a moment. Comments and gifts during that time may be missing from this LIVE. LiveRelay then opens again and goes on recording by itself. The LIVE on TikTok is not affected.", "Install now", true, { now = false }) { app.installLater(false); install(peers.none { it.online }) }
     ask?.let { r -> Ask("Update without a backup?", "$r Everything that happens while LiveRelay restarts will be missing from this LIVE.", "Update anyway", true, { ask = null }) { install(true) } }
     Page {
         Panel(gap = 10.dp) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) { Image(rememberVectorPainter(Icons.Mark), null, Modifier.size(38.dp)); Text("LiveRelay ${app.platform.version}", style = MaterialTheme.typography.titleMedium) }; when (val x = s) {
@@ -174,9 +176,10 @@ private val chips = Arrangement.spacedBy(8.dp)
             is UpdateState.UpToDate -> Badge(Icons.CheckCircle, "This is the newest version. Checked ${Fmt.ago(x.at)}.", C.link)
             is UpdateState.Available -> { if (x.m.critical) Banner("Version ${x.m.version} is available and fixes a serious problem.", Tone.WARN, icon = Icons.Warning) else Text("Version ${x.m.version} is available.", style = MaterialTheme.typography.titleSmall); if (x.m.notes.isNotBlank()) Muted(x.m.notes.take(2000)); Btn("Download", { scope.launch { app.updater.download(x.m) } }, primary = true, icon = Icons.FileDownload) }
             is UpdateState.Downloading -> { Text("Downloading ${x.m.version}: ${x.percent}%", style = MaterialTheme.typography.titleSmall); LinearProgressIndicator({ x.percent / 100f }, Modifier.fillMaxWidth().height(8.dp), trackColor = C.selected, gapSize = 0.dp, drawStopIndicator = {}) }
-            is UpdateState.Ready -> { val live = st.phase.active; Badge(Icons.CheckCircle, "Version ${x.m.version} is downloaded and verified.", C.link)
-                if (live && !x.m.critical) Muted("A LIVE is being recorded. This update can wait until it ends.") else if (live) BackupBadge(peers, st.roomId)
-                Btn("Install and restart", { install(false) }, primary = true, enabled = !live || x.m.critical, icon = Icons.SystemUpdate) }
+            is UpdateState.Ready -> { val later by app.installLater.collectAsState(); Badge(Icons.CheckCircle, "Version ${x.m.version} is downloaded and verified.", C.link); if (x.m.critical) Muted("It fixes a serious problem.")
+                if (!st.recording) Btn("Install and restart", { app.installLater(false); install(false) }, primary = true, icon = Icons.SystemUpdate)
+                else { if (later) Banner("Version ${x.m.version} is installed when this LIVE has ended. Recording goes on until then." + if (app.platform.installerAsksFirst) " Your phone then asks you to confirm." else "", Tone.INFO, icon = Icons.CheckCircle) else Muted("A LIVE is being recorded.")
+                    FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { if (later) Btn("Do not install yet", { app.installLater(false) }) else Btn("Install when the LIVE ends", { app.installLater(true) }, primary = true, icon = Icons.SystemUpdate); Btn("Install now", { now = true }) } } }
             is UpdateState.Installing -> Text(if (app.platform.installerAsksFirst) "Confirm the installation of ${x.m.version}. Recording continues until then and again after the restart." else "Installing ${x.m.version}. Recording continues after the restart.", style = MaterialTheme.typography.bodyMedium)
             is UpdateState.Failed -> { Banner(x.reason, Tone.WARN, icon = Icons.Warning); x.m?.let { m -> Btn("Try again", { scope.launch { app.updater.download(m) } }) } }
         }; msg?.let { Banner(it, Tone.WARN, icon = Icons.Warning) } }
@@ -212,7 +215,7 @@ private val chips = Arrangement.spacedBy(8.dp)
                     ends(k, r.sound.isNotEmpty() || !k.needsSound) { v -> if (v && k.needsSound && r.sound.isEmpty()) add(k) else app.saveAlerts { it.with(k, r.copy(enabled = v)) } } }; Line() }
                 Row(Modifier.fillMaxWidth().heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) { val k = AlertKind.PLAYER; Column(Modifier.weight(1f).padding(vertical = 9.dp)) { Text(k.label, style = MaterialTheme.typography.titleSmall); Muted("Pop-up without a sound when a moderator chooses a player") }; ends(k, true) { v -> app.saveAlerts { it.with(k, it.player.copy(enabled = v)) } } }; Line()
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        }, { PopupSettings() }, {
+        }, { PopupSettings(); CommentSettings() }, {
             Section("One gift with its own sound") { val snap by app.snapshot.collectAsState(); var name by remember { mutableStateOf("") }; val known = remember(snap.giftTypes, a.giftRules) { snap.giftTypes.mapNotNull { it.gift_name }.filter { n -> a.giftRules.none { it.giftName.equals(n, true) } }.distinct().take(6) }
                 fun new(n: String) { if (n.isBlank() || a.giftRules.any { it.giftName.equals(n.trim(), true) }) return; val at = a.giftRules.size; app.saveAlerts { it.copy(giftRules = it.giftRules + GiftRule(n.trim(), it.gift.copy(enabled = true))) }; name = ""; gift = at }
                 a.giftRules.forEachIndexed { i, g -> Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { gift = i }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(g.giftName, style = MaterialTheme.typography.titleSmall); Muted(if (g.rule.sound.isEmpty()) "No sound" else "Sound: ${SoundLibrary.name(g.rule.sound)}") }; Icon(Icons.ChevronRight, null, Modifier.padding(end = 8.dp).size(18.dp), tint = C.link) }; Line() }
@@ -261,6 +264,21 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
             Btn("Back to default", { set { PopupConfig() } }, enabled = p != PopupConfig())
         } } }
 }
+
+/** Where and how long a highlighted comment is shown. */
+@OptIn(ExperimentalLayoutApi::class) @Composable private fun CommentSettings() { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val c = s.alerts.comment
+    fun set(f: (CommentConfig) -> CommentConfig) = app.saveAlerts { it.copy(comment = f(it.comment)) }
+    @Composable fun place(label: String, v: Float, m: Modifier, change: (Float) -> Unit) = Choice(label, v, HEIGHTS.map { it.second }, { x -> HEIGHTS.firstOrNull { it.second == x }?.first ?: "Middle" }, m, change)
+    Section("Highlighted comments") { Panel(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (c.enabled) 16.dp else 8.dp)) {
+        Toggle("Show highlighted comments", "A moderator answers a comment with !\u2060show, and it appears large on this ${if (host.isPhone) "phone" else "computer"}. No sound.", c.enabled, enabled = s.alerts.popup.enabled) { v -> set { it.copy(enabled = v) }; if (!v) app.comments.clear() }
+        if (c.enabled && s.alerts.popup.enabled) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Line()
+            Btn("Show an example", { app.previewComment() }, icon = Icons.PlayArrow)
+            if (host.popups.turns) Row(horizontalArrangement = chips) { place("Upright", c.upright, Modifier.weight(1f)) { v -> set { it.copy(upright = v) } }; place("Sideways", c.sideways, Modifier.weight(1f)) { v -> set { it.copy(sideways = v) } } } else place("Place", c.upright, Modifier.fillMaxWidth()) { v -> set { it.copy(upright = v) } }
+            Column { Text("Stays for ${c.seconds} seconds", style = MaterialTheme.typography.bodyMedium); Slide(c.seconds.toFloat(), { v -> set { it.copy(seconds = Math.round(v)) } }, 4f..20f, steps = 15, about = "Seconds for a comment") }
+            Muted("Push it to the left or right to remove it, or press its cross. The size is that of the other pop-ups.") }
+    } }
+}
+private val HEIGHTS = listOf("Top" to 0f, "Above the middle" to 0.25f, "Middle" to 0.5f, "Below the middle" to 0.75f, "Bottom" to 1f)
 
 /** Light is the design LiveRelay was made for; dark is easier on the eyes in a dark room. */
 @Composable fun LookSection() { val app = LocalApp.current; val s by app.settings.collectAsState(); val phone = LocalHost.current.isPhone

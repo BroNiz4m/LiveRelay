@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.liverelay.core.highlight.Highlights
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
 import app.liverelay.core.recovery.PeerStatus
@@ -303,7 +304,8 @@ fun CanonicalEvent.sentence(): String { val who = user?.nickname ?: user?.handle
 /** While a streak is running TikTok sends one message per tap; the list shows only the newest of each streak. */
 fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { val seen = HashSet<String>(); return filter { a -> a.event.streakKey?.let { seen.add(it) } ?: true } }
 
-@Composable fun ActivityRow(a: LiveStore.Activity, side: Dp = edge) {
+/** [highlight]: what the button on a comment does; without it there is no button. [marked]: this comment is the highlighted one. */
+@Composable fun ActivityRow(a: LiveStore.Activity, side: Dp = edge, marked: Boolean = false, highlight: ((CanonicalEvent) -> Unit)? = null) {
     val e = a.event; val gift = e.type == EventType.GIFT; val phone = LocalHost.current.isPhone; val tile = if (phone) 34 else 30
     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = if (phone) 10.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         if (gift) Tiled(tile) { GiftPicture(e.gift?.icon, tile * 3 / 4) } else { val fan = e.type == EventType.SUPER_FAN; Tile(when (e.type) { EventType.FOLLOW -> Icons.PersonAdd; EventType.SHARE -> Icons.Share; EventType.SUBSCRIBE -> Icons.Star; EventType.SUPER_FAN -> Icons.StarFull; EventType.CHAT -> Icons.Chat; EventType.LIKE -> Icons.Favorite; else -> Icons.Info }, tile, if (fan) C.warn else C.link, if (fan) C.warnBg else C.surface2) }
@@ -311,6 +313,9 @@ fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { va
         Text(e.sentence(), Modifier.weight(1f), color = if (gift || e.type == EventType.SUPER_FAN) C.text else C.muted, style = MaterialTheme.typography.bodyMedium, fontWeight = if (gift || e.type == EventType.SUPER_FAN) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (gift) e.gift?.coins?.let { Text(Fmt.n(it.toLong() * e.gift!!.repeatCount * e.gift!!.sendSize), style = MaterialTheme.typography.bodyMedium) }
         if (a.provenance != "LOCAL") RecoveredDot()
+        if (marked) Badge(Icons.Highlight, "Highlighted", C.link)
+        else if (highlight != null && Highlights.usable(e)) { if (phone) IconButton({ highlight(e) }, Modifier.size(40.dp)) { Icon(Icons.Highlight, "Highlight this comment", Modifier.size(18.dp), tint = C.link) }
+            else Row(Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { highlight(e) }.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(Icons.Highlight, null, Modifier.size(15.dp), tint = C.link); Text("Highlight", color = C.link, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
         Text(Fmt.time(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp))
     }
     Line(Modifier.padding(horizontal = side))

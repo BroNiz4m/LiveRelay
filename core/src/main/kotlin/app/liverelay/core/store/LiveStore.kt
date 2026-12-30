@@ -306,6 +306,11 @@ class LiveStore(
         else q.putPlayer(sessionId, old?.game_id ?: c.gameId, name, server, PlayerState.WAITING, (q.lastPlayerPos(sessionId).executeAsOne().MAX ?: 0) + 1, by, at, null, maxOf(commandAt, old?.command_at ?: 0), comment)
     }
 
+    /** May the writer of this comment use the commands? */
+    fun mayCommand(e: CanonicalEvent): Boolean = lock.withLock { q.sessionById(sessionId(e.roomId)).executeAsOneOrNull() }?.let { s -> e.user?.let { mayCommand(it, s) } } == true
+    /** What people wrote in this LIVE, newest first. */
+    fun comments(roomId: String, limit: Long): List<CanonicalEvent> = activity(sessionId(roomId), limit, listOf(EventType.CHAT)).map { it.event }
+
     fun players(sessionId: String): List<Player> = lock.withLock { q.players(sessionId).executeAsList() }
     /** Who was put on the list by this comment and still waits. */
     fun playersFrom(e: CanonicalEvent): List<Player> = lock.withLock { q.playersFromComment(sessionId(e.roomId), e.key).executeAsList() }

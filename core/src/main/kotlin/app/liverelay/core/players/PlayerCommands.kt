@@ -83,7 +83,7 @@ object PlayerCommands {
     private val EDGES = " ()[]{}<>:;,|/\\-=@#\"'".toCharArray()
 
     /** Digits of every script become 0-9; marks nobody sees go, except the one that joins emoji. */
-    private fun clean(s: String) = buildString(s.length) {
+    internal fun clean(s: String) = buildString(s.length) {
         for (c in s) when {
             c == '\uFF01' -> append('!')
             c.isDigit() -> append('0' + Character.digit(c, 10))

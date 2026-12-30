@@ -35,7 +35,9 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import app.liverelay.core.alerts.CommentConfig
 import app.liverelay.core.alerts.PopupConfig
+import app.liverelay.core.alerts.PopupSize
 import app.liverelay.core.app.AppCore
 import app.liverelay.ui.*
 import kotlinx.coroutines.*
@@ -65,7 +67,7 @@ class PhonePopups(private val context: Context) : PopupHost {
 
 /**
  * Draws the pop-ups in a window above every other app. The window exists only while there is something to show, takes no
- * touches, and never reaches under the camera cut-out. All methods run on the main thread.
+ * touches (only a highlighted comment, in its own window, does), and never reaches under the camera cut-out. All methods run on the main thread.
  */
 class PopupOverlay(private val app: App, private val core: AppCore) {
     private val context: Context = if (Build.VERSION.SDK_INT >= 30) app.createDisplayContext(app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null) else app
@@ -82,6 +84,11 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
 
     fun start(scope: CoroutineScope) {
         app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener { override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}; override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) turned.value++ } }, Handler(Looper.getMainLooper()))
+        scope.launch(Dispatchers.Main) {
+            combine(core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts.comment to it.alerts.popup.size }.distinctUntilChanged(), turned, core.inFront) { any, (comment, size), _, own -> Triple(any && !own, comment, size) }.collect { (any, comment, size) ->
+                try { comment(any, comment, size) } catch (e: Exception) { core.diag.warn("popup", "A comment cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeComment() }
+            }
+        }
         scope.launch(Dispatchers.Main) {
             combine(core.popups.map { it.isNotEmpty() }.distinctUntilChanged(), core.placing, core.settings.map { it.alerts.popup }.distinctUntilChanged(), turned, core.inFront) { any, placing, popup, _, own -> Triple(any && !own, placing, popup) }.collect { (any, placing, popup) ->
                 try { val area = area(); core.popupPlaces = if (area.wide) 2 else 3; show(any || placing, placing, popup, area) } catch (e: Exception) { core.diag.warn("popup", "Pop-ups cannot be shown: ${e.javaClass.simpleName} ${e.message}"); remove(); if (placing) core.placing.value = false }
@@ -115,6 +122,21 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         f.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { Drawn() } } })
         windows.addView(f, p); o.start(); view = f; params = p; owner = o
     }
+
+    private var commentView: FrameLayout? = null; private var commentParams: WindowManager.LayoutParams? = null; private var commentOwner: Owner? = null; private val commentLook = mutableStateOf(PopupSize.MEDIUM to false)
+    /** A highlighted comment has a window of its own, exactly as large as the comment: it can be touched, and everywhere else touches still reach the app below. */
+    private fun comment(on: Boolean, config: CommentConfig, size: PopupSize) {
+        if (!on || !Settings.canDrawOverlays(app)) return removeComment()
+        val d = density; val area = area(); val wide = area.wide
+        val p = commentParams ?: WindowManager.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { title = "LiveRelay comment"; gravity = Gravity.CENTER }
+        p.width = (PopupGeometry.comment(area.w / d, wide, size) * d).toInt(); p.y = (PopupGeometry.commentShift(config.place(wide), area.h / d) * d).toInt(); commentLook.value = size to wide
+        val v = commentView; if (v != null) { windows.updateViewLayout(v, p); return }
+        val o = Owner(); val f = FrameLayout(context); f.setViewTreeLifecycleOwner(o); f.setViewTreeSavedStateRegistryOwner(o)
+        f.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { DrawnComment() } } })
+        windows.addView(f, p); o.start(); commentView = f; commentParams = p; commentOwner = o
+    }
+    @Composable private fun DrawnComment() { val c = core.comments.card.collectAsState().value ?: return; val (size, wide) = commentLook.value; CommentPopup(c, size, wide, { core.comments.close(c.id) }, Modifier.fillMaxWidth()) }
+    private fun removeComment() { commentView?.let { v -> runCatching { windows.removeViewImmediate(v) } }; commentOwner?.stop(); commentView = null; commentParams = null; commentOwner = null }
 
     /** Not called Content: inside a ComposeView that name means the view's own content, which would then draw itself without end. */
     @Composable private fun Drawn() { val l = look.value; val cards by core.popups.collectAsState()

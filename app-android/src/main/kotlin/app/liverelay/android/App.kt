@@ -30,6 +30,7 @@ class App : Application() {
         getSystemService(NotificationManager::class.java).apply {
             createNotificationChannel(NotificationChannel(RECORDING, "Recording", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
             createNotificationChannel(NotificationChannel(ATTENTION, "Recording was interrupted", NotificationManager.IMPORTANCE_HIGH))
+            createNotificationChannel(NotificationChannel(UPDATES, "Updates", NotificationManager.IMPORTANCE_DEFAULT))
         }
     }
 
@@ -52,10 +53,13 @@ class App : Application() {
             attention("Recording needs you", "Tap to continue recording.")
         }
     }
+    /** True while the main screen is visible. */
+    @Volatile var onScreen = false
+    fun updateReady(version: String) { runCatching { getSystemService(NotificationManager::class.java).notify(3, NotificationCompat.Builder(this, UPDATES).setSmallIcon(R.drawable.ic_stat).setContentTitle("The LIVE has ended").setContentText("Tap to install LiveRelay $version.").setContentIntent(open(this)).setAutoCancel(true).build()) } }
     fun attention(title: String, text: String) { runCatching { getSystemService(NotificationManager::class.java).notify(2, NotificationCompat.Builder(this, ATTENTION).setSmallIcon(R.drawable.ic_stat).setContentTitle(title).setContentText(text).setContentIntent(open(this)).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build()) } }
 
     companion object {
-        const val RECORDING = "recording"; const val ATTENTION = "attention"
+        const val RECORDING = "recording"; const val ATTENTION = "attention"; const val UPDATES = "updates"
         fun open(c: Context): PendingIntent = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }

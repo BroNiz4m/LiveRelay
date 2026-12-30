@@ -4,6 +4,7 @@ import app.liverelay.core.alerts.*
 import app.liverelay.core.diag.Diagnostics
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
+import app.liverelay.core.highlight.*
 import app.liverelay.core.players.*
 import app.liverelay.core.recovery.*
 import app.liverelay.core.proto.Normalizer
@@ -46,6 +47,8 @@ interface Platform {
     suspend fun decode(file: File): Pcm = Pcm.fromWav(file.readBytes())
     /** Sounds packed into a build made for one person. The public builds have none. */
     fun starterSounds(): Map<AlertKind, ByteArray> = emptyMap()
+    /** An update waited for the end of the LIVE. True when the system lets the user begin it instead, for example with a notification. */
+    fun announceUpdate(m: Manifest): Boolean = false
     /** Starts the system installer. Returns an error text, or null when it was started. */
     suspend fun install(file: File, m: Manifest): String?
 }
@@ -144,6 +147,32 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val popups: StateFlow<List<AlertCard>> = combine(production.alerts.cards, trial.cards, simState.flatMapLatest { it?.alerts?.cards ?: flowOf(emptyList()) }, popupsInTheWay) { real, test, sim, hide ->
         if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(popupPlaces) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
 
+    // ------------------------------------------------------------------ highlighted comments
+
+    /** The comment in the middle of the screen. */
+    val comments = CommentBoard()
+    private val _highlighted = MutableStateFlow<Highlighted?>(null)
+    /** What the last "!show" meant, also on a device that shows no pop-ups itself. */
+    val highlighted: StateFlow<Highlighted?> = _highlighted
+    /** The comment whose code is on screen, chosen with its Highlight button. */
+    val highlighting = MutableStateFlow<CanonicalEvent?>(null)
+
+    private fun highlight(l: Lane, e: CanonicalEvent, c: HighlightCommand) {
+        if (!l.store.mayCommand(e)) return
+        if (c !is HighlightCommand.Show) { comments.close(); _highlighted.value = null; return }
+        val found = Highlights.find(c, l.store.comments(e.roomId, Highlights.LOOK_BACK).filter { it.serverTime <= e.serverTime })
+        _highlighted.value = Highlighted(e.roomId, e.user!!, e.text.orEmpty(), found, System.currentTimeMillis())
+        if (found == null) return
+        val s = settings.value; val on = s.alerts.comment.enabled && s.alerts.popup.enabled && if (l.mode == Mode.SIMULATION) s.simulationAlerts else s.alertsOnThisDevice && s.alerts.enabled
+        l.store.update { it.insertDelivery(l.monitor.state.value.sessionId, e.key, "COMMENT", (if (on) AlertOutcome.SHOWN else AlertOutcome.SUPPRESSED_DISABLED).name, l.store.clock(), null) }
+        if (on) showComment(found, l.mode == Mode.SIMULATION)
+    }
+    /** Shows a comment on this device, whoever asked for it. */
+    fun showComment(e: CanonicalEvent, simulated: Boolean = false) { comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard(e.key, e.user?.nickname?.takeIf { it.isNotBlank() } ?: e.user?.handle ?: "Someone", e.user?.avatar, e.text.orEmpty().trim(), simulated)) }
+    fun previewComment() { val u = sample.users[samples++ % 12]; comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard("example$samples", u.nickname, null, "Bang, kalau MVP dapat main lagi kan?", true)) }
+    /** What to write in the chat for exactly this comment. */
+    fun highlightCode(e: CanonicalEvent): String = "${Highlights.SHOW} ${Highlights.shortCode(e, lane.value.store.comments(e.roomId, Highlights.LOOK_BACK))}"
+
     val updater = Updater(platform.updateUrl, platform.updateKey, platform.version, File(platform.dataDir, "updates"), platform::asset, platform.plainHttpUpdates)
 
     val snapshot: StateFlow<Snapshot> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
@@ -202,6 +231,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         update?.let { (p, ok) -> notice.value = if (ok) Notice("Updated to ${platform.version}") else Notice("The update to ${p.to} was not installed. Version ${platform.version} is still running.", true); diag.info("update", "Update ${p.from} -> ${p.to}: ${if (ok) "installed" else "not installed"}") }
         attachAlerts(production); bg.launch { perform(trial, null) }
         bg.launch { settings.collect { s -> production.alerts.configure(s.alerts.copy(enabled = s.alerts.enabled && s.alertsOnThisDevice)); simLane?.alerts?.configure(s.alerts.copy(enabled = s.simulationAlerts)) } }
+        bg.launch { while (true) { comments.card.first { it != null }; delay(200); comments.tick() } }
+        bg.launch { _installLater.collectLatest { on -> while (on) { awaitEnd(); bg.launch { installDue() }.join(); production.monitor.state.first { it.recording } } } }
         bg.launch(Dispatchers.IO) { addStarterSounds() }
         bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() } }
@@ -242,7 +273,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     /** Called by the platform when a network appears. */
     fun networkBack() { production.monitor.networkBack(); peers.networkBack() }
-    fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear() } }
+    fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); comments.clear() } }
     fun saveSettings(f: (AppSettings) -> AppSettings) { settings.update(f)
         // Always the newest state: a slider saves many times in a row, and the writes may overtake each other.
         bg.launch(Dispatchers.IO) { synchronized(settings) { production.store.putSetting(SETTINGS, LiveJson.encodeToString(AppSettings.serializer(), settings.value)) } } }
@@ -255,7 +286,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         laneFlow.value = when (m) { Mode.PRODUCTION -> production; Mode.OBSERVER -> observer; Mode.SIMULATION -> simLane ?: newSim(5.0, null) }
     }
 
-    private fun attachAlerts(l: Lane): Job = bg.launch { perform(l.alerts, l); l.monitor.live.collect { e -> l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) } } }
+    private fun attachAlerts(l: Lane): Job = bg.launch { perform(l.alerts, l); l.monitor.live.collect { e -> l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
+        if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> withContext(Dispatchers.IO) { runCatching { highlight(l, e, c) }.onFailure { diag.warn("alerts", "Highlight: ${it.javaClass.simpleName} ${it.message}") } } } } }
 
     /** Moves the pop-ups and plays the sounds of one engine. Sleeps while nothing happens. */
     private fun CoroutineScope.perform(e: AlertEngine, l: Lane?) {
@@ -352,6 +384,23 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val problem = platform.install(ready.file, ready.m) ?: return InstallAnswer.Started
         installAborted(problem)
         return InstallAnswer.Failed(problem)
+    }
+
+    private val _installLater = MutableStateFlow(false)
+    /** The downloaded update is installed as soon as the LIVE being recorded has ended. */
+    val installLater: StateFlow<Boolean> = _installLater
+    fun installLater(on: Boolean) { _installLater.value = on }
+    /** What came last has to be stored first, and a LIVE that starts again at once is more important than the update. */
+    internal var settleMs = 8_000L
+    private suspend fun awaitEnd() { val s = production.monitor.state; do { s.first { !it.recording }; delay(settleMs) } while (s.value.recording) }
+    private val due = Mutex()
+    /** Installs the update that waited, unless a LIVE is being recorded again. Also called when the user comes back to the app. */
+    suspend fun installDue() = due.withLock {
+        if (!_installLater.value || production.monitor.state.value.recording) return@withLock
+        val ready = updater.state.value as? UpdateState.Ready
+        if (ready != null && platform.announceUpdate(ready.m)) return@withLock
+        _installLater.value = false
+        if (ready != null) (install(withoutBackup = true) as? InstallAnswer.Failed)?.let { notice.value = Notice("Version ${ready.m.version} was not installed: ${it.reason}", true) }
     }
 
     /** The user cancelled the installer or it failed: carry on as if nothing had happened. */

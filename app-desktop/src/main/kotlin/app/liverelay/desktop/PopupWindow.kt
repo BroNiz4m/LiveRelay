@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
@@ -41,6 +43,16 @@ fun workArea(): Rectangle { val g = GraphicsEnvironment.getLocalGraphicsEnvironm
                 val b = window.bounds; val to = PopupGeometry.placeAt((b.x - area.x).toFloat(), (b.y - area.y).toFloat(), area.width.toFloat(), area.height.toFloat(), w, card); app.saveAlerts { it.copy(popup = it.popup.with(false, to)) }; app.placing.value = false }) }
             else Box(Modifier.fillMaxSize().alpha(if (solid) 1f else popup.opacity / 100f), contentAlignment = if (up) Alignment.BottomStart else Alignment.TopStart) { PopupStack(cards, popup.size, false, up, Modifier.fillMaxWidth()) }
         } } }
+}
+
+/** The comment a moderator highlighted. It can be clicked, so it is a window of its own and only as large as the comment. */
+@Composable fun ApplicationScope.CommentWindow(app: AppCore) {
+    val c = app.comments.card.collectAsState().value ?: return; val alerts = app.settings.collectAsState().value.alerts; val size = alerts.popup.size
+    val host = remember { object : DrawOnlyHost(false) { override fun decodeImage(bytes: ByteArray) = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull() } }
+    key(c.id) { val state = rememberWindowState(position = WindowPosition(BiasAlignment(0f, alerts.comment.place(false) * 2 - 1)), size = DpSize(PopupGeometry.comment(workArea().width.toFloat(), false, size).dp, Dp.Unspecified))
+        Window({ app.comments.close(c.id) }, state, title = "LiveRelay comment", undecorated = true, transparent = true, resizable = false, focusable = false, alwaysOnTop = true) {
+            LaunchedEffect(Unit) { ClickThrough.set(window, false) }
+            LrTheme(app, host, background = false) { CommentPopup(c, size, false, { app.comments.close(c.id) }, Modifier.fillMaxWidth()) } } }
 }
 
 /** Clicks on the pop-up reach the window under it, and the pop-up has no button in the taskbar. */

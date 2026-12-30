@@ -101,6 +101,9 @@ class AndroidPlatform(private val context: Context) : Platform {
 
     // ------------------------------------------------------------------ updates
 
+    /** Nothing may open by itself above TikTok when a LIVE has just ended. Unless LiveRelay is on screen, a notification asks. */
+    override fun announceUpdate(m: Manifest): Boolean = !context.app.onScreen.also { if (!it) context.app.updateReady(m.version) }
+
     /** Android itself refuses an update that is not signed with the same key as this installation. */
     override suspend fun install(file: File, m: Manifest): String? = withContext(Dispatchers.IO) {
         val pm = context.packageManager

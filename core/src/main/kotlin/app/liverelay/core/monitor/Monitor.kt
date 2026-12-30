@@ -22,7 +22,10 @@ data class MonitorState(
     val detail: String? = null, val attempt: Int = 0, val retryAt: Long? = null, val connectedSince: Long? = null, val paused: Boolean = false,
     /** Estimated TikTok clock minus this device's clock. */
     val serverOffset: Long = 0,
-)
+) {
+    /** A LIVE is being recorded, or was until a moment ago and is being reached again. Waiting for one to start is not that. */
+    val recording get() = sessionId != null && phase in setOf(Phase.CONNECTING, Phase.CONNECTED, Phase.RECONNECTING)
+}
 
 data class MonitorConfig(
     val backoffMs: List<Long> = listOf(2_000, 4_000, 8_000, 16_000, 32_000, 60_000),

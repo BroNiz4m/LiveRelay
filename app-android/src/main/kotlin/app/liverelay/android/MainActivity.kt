@@ -90,6 +90,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 28) window.decorView.apply { isFocusableInTouchMode = true; requestFocus() }
         setContent { LrTheme(core, host) { val dark = C.dark; LaunchedEffect(dark) { bars(dark); window.setBackgroundDrawable(ColorDrawable(C.bg.toArgb())) }; Box { PhoneUi(); InAppPopups() } } }
     }
+    override fun onStart() { super.onStart(); app.onScreen = true; app.core?.let { c -> app.scope.launch { c.installDue() } } }
+    override fun onStop() { app.onScreen = false; super.onStop() }
     /** Clock and battery have to be readable on the colour LiveRelay draws behind them. */
     private fun bars(dark: Boolean) { val clear = android.graphics.Color.TRANSPARENT; val s = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)); enableEdgeToEdge(s, s) }
 }

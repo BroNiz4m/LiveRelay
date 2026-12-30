@@ -21,7 +21,8 @@ class AppCoreTest {
         override val name = "android"; override val deviceName = "Test"; override val relay: RelayDialer? = null; override val isHost = false; override val updateUrl = ""; override val updateKey = ""
         override val connector = { _: () -> String? -> live }
         override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, "dev", version).also { open += it }
-        override fun asset(m: Manifest) = m.android; var packed: Map<AlertKind, ByteArray> = emptyMap(); override fun starterSounds() = packed; override suspend fun play(job: SoundJob) { played += job; delay(20) }; override suspend fun install(file: File, m: Manifest): String? = null
+        override fun asset(m: Manifest) = m.android; var packed: Map<AlertKind, ByteArray> = emptyMap(); override fun starterSounds() = packed; override suspend fun play(job: SoundJob) { played += job; delay(20) }; val installs = CopyOnWriteArrayList<String>(); val announced = CopyOnWriteArrayList<String>(); @Volatile var announces = false
+        override fun announceUpdate(m: Manifest) = announces.also { if (it) announced += m.version }; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }
     }
     private fun app(p: FakePlatform = FakePlatform(), block: suspend CoroutineScope.(AppCore, FakePlatform) -> Unit) = runBlocking<Unit> { withTimeout(40_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try { block(AppCore(p, s).also { it.start() }, p) } finally { s.cancel() } } }
 
@@ -82,6 +83,33 @@ class AppCoreTest {
         app(p) { a, _ -> a.saveSettings { it.copy(apiKey = "k", rawDays = 3) }; a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; delay(300); assertTrue("k=" !in a.debugReport()) }
         p.open.forEach { it.close() }
         app(FakePlatform("1.0.1", dir)) { a, _ -> assertEquals(3, a.settings.value.rawDays); assertEquals("streamer", a.monitorState.first { it.phase == Phase.CONNECTED }.username); assertEquals("INTERRUPTED", a.production.store.sessions().last().let { s -> a.production.store.spans(s.id).first().end_reason }); a.disconnect(); a.monitorState.first { it.phase == Phase.IDLE } }
+    }
+    @Test fun `a moderator brings a comment onto the screen, a viewer does not`() = app { a, _ ->
+        a.startSimulation(0.5); a.monitorState.first { it.phase == Phase.CONNECTED }; fun name(n: Int) = app.liverelay.core.sim.SimFactory(1).users[n].nickname
+        val card = a.comments.card
+        a.inject { listOf(chat(users[20], "bang kalau mvp dapat main lagi kan bang"), chat(users[20], "haha"), chat(users[21], "@${name(20)} !show")) }; delay(900); assertNull(card.value); assertNull(a.highlighted.value)
+        a.inject { listOf(chat(users[7], "@${name(20)} !show")) }; val c = card.first { it != null }!!; assertEquals("haha", c.text); assertEquals(name(20), c.name); assertTrue(c.simulated)
+        a.inject { listOf(chat(users[7], "!hide")) }; card.first { it == null }; a.inject { listOf(chat(users[7], "@${name(20)} !show mvp")) }; val e = a.highlighted.first { it?.comment != null }!!.comment!!; assertEquals("bang kalau mvp dapat main lagi kan bang", card.first { it != null }!!.text)
+        a.comments.close(); a.inject { listOf(chat(users[7], "@${name(20)} !show piano")) }; a.highlighted.first { it != null && it.comment == null }; assertNull(card.value)
+        val code = a.highlightCode(e); assertTrue(Regex("!show \\d{4,8}").matches(code), code); a.inject { listOf(chat(users[7], code)) }; assertEquals(e.text, card.first { it != null }!!.text); a.comments.clear()
+        a.saveAlerts { it.copy(comment = it.comment.copy(enabled = false)) }; a.inject { listOf(chat(users[7], "@${name(20)} !show")) }; assertEquals("haha", a.highlighted.first { it?.comment?.text == "haha" }!!.comment!!.text); assertNull(card.value)
+        assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() })
+    }
+    private fun ready(a: AppCore, p: FakePlatform) { val f = File(p.dataDir, "u.apk").apply { writeText("app") }; a.settleMs = 300; a.updater.set(UpdateState.Ready(Manifest("9.0.0", android = Asset("https://x/u.apk", java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }, 3)), f)) }
+    private fun FakePlatform.end() = (live as SimConnector).make { listOf(control(app.liverelay.core.model.ControlAction.ENDED)) }
+    @Test fun `an update waits for the end of the LIVE`() {
+        app { a, p -> a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; ready(a, p); a.installLater(true); delay(1_000); assertTrue(p.installs.isEmpty()); assertTrue(a.monitorState.value.recording); p.end(); while (p.installs.isEmpty()) delay(20); assertFalse(a.monitorState.value.recording); assertEquals(1, p.installs.size); assertFalse(a.installLater.value); assertEquals("ENDED", a.production.store.sessions().single().status) }
+        // Changed their mind.
+        app { a, p -> a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; ready(a, p); a.installLater(true); delay(300); a.installLater(false); p.end(); a.monitorState.first { !it.recording }; delay(900); assertTrue(p.installs.isEmpty()) }
+        // A lost connection is not the end.
+        app(FakePlatform(live = SimConnector(20.0, dropAfterSec = 1))) { a, p -> a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; ready(a, p); a.installLater(true); a.monitorState.first { it.phase == Phase.RECONNECTING }; assertTrue(a.monitorState.value.recording); delay(1_200); assertTrue(p.installs.isEmpty()) }
+        // The LIVE is back at once: recording it comes first.
+        app { a, p -> a.saveSettings { it.copy(waitForLive = true) }; a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; ready(a, p); a.installLater(true); delay(100); p.end(); delay(1_500); assertTrue(p.installs.isEmpty()); assertTrue(a.installLater.value); assertTrue(a.monitorState.value.recording) }
+    }
+    @Test fun `waiting for the next LIVE does not hold up an update, and the phone asks first`() {
+        val none = object : LiveConnector { override suspend fun lookup(username: String): Lookup = Lookup.NotLive; override suspend fun stream(room: Room, cursor: String?, sink: LiveConnector.Sink) = Unit }
+        app(FakePlatform(live = none)) { a, p -> a.saveSettings { it.copy(waitForLive = true) }; a.connect("@streamer"); val s = a.monitorState.first { it.phase == Phase.WAITING }; assertTrue(s.phase.active); assertFalse(s.recording); ready(a, p); a.installLater(true); while (p.installs.isEmpty()) delay(20) }
+        app(FakePlatform(installerAsksFirst = true).apply { announces = true }) { a, p -> a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; ready(a, p); a.installLater(true); a.installDue(); assertTrue(p.announced.isEmpty()); p.end(); while (p.announced.isEmpty()) delay(20); assertTrue(p.installs.isEmpty()); assertTrue(a.installLater.value); p.announces = false; a.installDue(); a.installDue(); assertEquals(listOf("9.0.0"), p.installs.toList()) }
     }
     @Test fun `recording goes on while the system asks about the update, and is stopped first where the app has to close itself`() {
         for (asks in listOf(true, false)) app(FakePlatform(installerAsksFirst = asks)) { a, p ->
