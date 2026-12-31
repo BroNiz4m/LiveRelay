@@ -456,8 +456,6 @@ class LiveStore(
     fun event(roomId: String, key: String): CanonicalEvent? = lock.withLock { q.eventByKey(sessionId(roomId), key).executeAsOneOrNull() }?.let { LiveJson.decodeFromString(CanonicalEvent.serializer(), it) }
 
     fun players(sessionId: String): List<Player> = lock.withLock { q.players(sessionId).executeAsList() }
-    /** Who was put on the list by this comment and still waits. */
-    fun playersFrom(e: CanonicalEvent): List<Player> = lock.withLock { q.playersFromComment(sessionId(e.roomId), e.key).executeAsList() }
     /** Adds players by hand. Returns how many are new on the list. */
     fun addPlayers(sessionId: String, new: List<PlayerCommand.Add>): Int = write { val now = serverNow()
         new.count { c -> val old = q.playerById(sessionId, c.gameId).executeAsOneOrNull(); choose(sessionId, c, old, null, now, 0, null, maxOf(now * PLACES, (q.lastPlayerPos(sessionId).executeAsOne().MAX ?: 0) + 1)); old?.state != PlayerState.WAITING }
@@ -470,18 +468,16 @@ class LiveStore(
      * Rows of a paired app. The later change counts; two at the same moment are decided the same way on both sides. The time
      * of the last command only ever rises, so a comment that one of the two reads later adds nobody a second time.
      * Without [byHand] only what came from the chat counts, and anything else is answered with our own row, made newer.
-     * Returns who is new among those who wait, and was put there by hand.
      */
-    fun mergePlayers(theirs: List<Player>, byHand: Boolean = true): List<Player> { if (theirs.isEmpty()) return emptyList()
-        val new = ArrayList<Player>()
+    fun mergePlayers(theirs: List<Player>, byHand: Boolean = true) { if (theirs.isEmpty()) return
         write { for (p in theirs) { val old = q.playerById(p.session_id, p.game_id).executeAsOneOrNull()
             fun put(x: Player) = q.putPlayer(x.session_id, x.game_id, x.name, x.server, x.state, x.pos, x.added_by, x.added_at, x.done_at, maxOf(p.command_at, old?.command_at ?: 0), x.comment_key, x.stamp)
             when {
                 old != null && (p.stamp < old.stamp || p.stamp == old.stamp && order(p) <= order(old)) -> if (p.command_at > old.command_at) put(old)
                 !byHand && p.stamp != p.command_at -> if (old != null) put(old.copy(stamp = p.stamp + 1))
-                else -> { put(if (old == null) p else p.copy(game_id = old.game_id)); if (p.state == PlayerState.WAITING && old?.state != PlayerState.WAITING && p.comment_key == null) new += p }
+                else -> put(if (old == null) p else p.copy(game_id = old.game_id))
             } } }
-        _playersRevision.value++; return new
+        _playersRevision.value++
     }
     private fun order(p: Player) = listOf(p.state, p.pos.toString().padStart(20, '0'), p.name, p.server.orEmpty(), p.added_by.orEmpty(), "${p.added_at}", "${p.done_at}", p.comment_key.orEmpty()).joinToString("|")
     fun forgetLostPlayers() = write { q.deleteLostPlayers(clock() - 48 * HOUR) }

@@ -4,6 +4,7 @@ import app.liverelay.core.alerts.*
 import app.liverelay.core.app.*
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
+import app.liverelay.core.players.PlayerQueue
 import app.liverelay.core.recovery.RelayDialer
 import app.liverelay.core.sim.*
 import app.liverelay.core.update.*
@@ -46,7 +47,7 @@ class AppCoreTest {
         assertEquals(setOf("Ali", "Siti", "Farah", "Daniel"), names); assertEquals(4, p.played.size); assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() }); assertEquals(0, a.production.store.read { it.recentDeliveries(10).executeAsList() }.size)
     }
     @Test fun `S23 simulation never reaches the production database`() = app { a, p ->
-        val s = a.addSound("bell.wav", File(p.dataDir, "bell.wav").apply { writeBytes(wav) }); a.saveAlerts { it.withSound(AlertKind.GIFT, s) }; a.startSimulation(60.0); val snap = a.snapshot.first { (it.stats?.giftCount ?: 0) > 5 }; assertEquals(Mode.SIMULATION, snap.mode); assertTrue(snap.session!!.id.startsWith("sim:"))
+        val s = a.addSound("bell.wav", File(p.dataDir, "bell.wav").apply { writeBytes(wav) }); a.saveAlerts { it.withSound(AlertKind.GIFT, s).withSound(AlertKind.BIG_GIFT, s) }; a.startSimulation(60.0); val snap = a.snapshot.first { (it.stats?.giftCount ?: 0) > 5 }; assertEquals(Mode.SIMULATION, snap.mode); assertTrue(snap.session!!.id.startsWith("sim:"))
         while (p.played.isEmpty()) delay(20); assertTrue(a.popups.first { it.isNotEmpty() }.all { it.simulated })
         a.inject { listOf(gift(users[0], SimFactory.LION)) }; a.snapshot.first { s -> s.gifters.any { it.total_coins >= 29_999 } }
         assertEquals(0, a.production.store.sessions().size); assertEquals(0, a.production.store.read { it.eventCount().executeAsOne() })
@@ -70,8 +71,13 @@ class AppCoreTest {
     @Test fun `a moderator's comment fills the player list and shows a silent pop-up, for that LIVE only`() = app { a, p ->
         a.startSimulation(2.0); a.monitorState.first { it.phase == Phase.CONNECTED }; a.players.first { it.sessionId != null }; assertTrue(a.players.value.waiting.isEmpty())
         a.inject { listOf(chat(users[1], "!main Viewer 111111111"), chat(users[7], "!main Akim 737373737")) }
-        assertEquals("Akim", a.popups.first { l -> l.any { it.kind == AlertKind.PLAYER } }.single { it.kind == AlertKind.PLAYER }.name); assertEquals(listOf("737373737"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id })
-        a.setPlayer("737373737", app.liverelay.core.players.PlayerState.DONE); a.players.first { it.done.size == 1 && it.waiting.isEmpty() }
+        fun queue(l: List<AlertCard>) = l.firstOrNull { it.kind == AlertKind.PLAYER }?.queue
+        suspend fun shown(f: (PlayerQueue) -> Boolean) = queue(a.popups.first { l -> queue(l)?.let(f) == true })!!
+        // A fight may have pushed the queue aside before it could be read. It comes back by itself then, and a question in between is not answered twice.
+        suspend fun ask(): PlayerQueue { while (true) { a.inject { listOf(chat(users[20], "lepas ni sape bang")) }; withTimeoutOrNull(2_000) { shown { it.asked } }?.let { return it } } }
+        assertEquals("Akim" to "is next", shown { true }.news); assertEquals(listOf("737373737"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id })
+        a.inject { listOf(chat(users[7], "!main Raj 939393939")) }; assertEquals("Raj" to "is number 2", shown { it.now.size == 2 }.news); a.popups.first { queue(it) == null }; assertEquals(listOf("Akim", "Raj"), ask().now.map { it.name })
+        a.setPlayer("737373737", app.liverelay.core.players.PlayerState.DONE); assertEquals("Raj" to "is next", shown { it.now.size == 1 }.news); a.setPlayer("939393939", app.liverelay.core.players.PlayerState.DONE); a.popups.first { queue(it) == null }; a.players.first { it.done.size == 2 && it.waiting.isEmpty() }
         assertTrue(a.allowHelper("@Sim_User_1")); assertEquals(listOf("111111111"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id }); assertFalse(a.allowHelper("not a name")); a.addPlayers(app.liverelay.core.players.PlayerCommands.read("Mei 515151515")); a.players.first { it.waiting.size == 2 }
         a.switchMode(Mode.PRODUCTION); assertNull(a.players.first { it.sessionId == null }.sessionId); assertEquals(0, a.production.store.sessions().size); assertTrue(p.played.isEmpty())
         a.saveAlerts { it.copy(player = AlertRule(enabled = false)) }; a.previewAlert(AlertKind.PLAYER); assertEquals(AlertKind.PLAYER, a.popups.first { l -> l.any { it.kind == AlertKind.PLAYER && !it.simulated } }.first { !it.simulated }.kind)

@@ -103,16 +103,61 @@ class PlayersTest {
         }
     }
 
-    @Test fun `a new player is a pop-up without a sound and never pushes out a gift or a follow`() {
+    private fun who(names: String) = names.split(' ').filter { it.isNotEmpty() }.map { Waiting(it.trimStart('*'), it.trimStart('*'), it.startsWith('*')) }
+    private fun PlayerQueue.words() = news.let { (n, t) -> listOfNotNull(n, t).joinToString(" ") }
+    @Test fun `the pop-up says in a few words what has changed`() {
+        fun q(before: String, now: String, vararg done: String) = PlayerQueue(who(now), who(before), done.toSet())
+        assertEquals("Raj is number 3", q("Akim Mira", "Akim Mira Raj").words()); assertEquals("Akim is next", q("", "Akim").words()); assertEquals("Mira is next", q("Akim Mira Raj", "Mira Raj", "Akim").words()); assertEquals("VIP goes first", q("Mira Raj", "*Aina Mira Raj").words())
+        assertEquals("Aina is next", q("", "*Aina").words(), "nobody else is there"); assertEquals("Aina is number 2", q("*Farah Raj", "*Farah *Aina Raj").words()); assertEquals("2 new players", q("Akim", "Akim Mira Raj").words()); assertEquals("2 waiting", PlayerQueue(who("Akim Mira"), asked = true).words()); assertEquals("2 waiting", q("Akim Mira Raj", "Akim Raj").words(), "taken off the list")
+        val both = q("Akim Mira", "Akim Mira Raj").then(q("Akim Mira Raj", "Mira Raj", "Akim")); assertEquals("Mira is next", both.words()); assertEquals(who("Akim Mira"), both.before); assertTrue(both.changed); assertFalse(q("Akim", "Akim Raj").then(q("Akim Raj", "Akim")).changed, "taken back before anybody saw it")
+    }
+    @Test fun `only what has just happened on the list is news, whoever did it`() {
+        val s = memoryStore(); val id = s.open(); val w = QueueWatch(); var now = T0 + 10
+        fun look(): Pair<PlayerQueue, Boolean>? { val all = s.players(id); return w.look(id, all, all.filter { it.state == PlayerState.WAITING }.map { Waiting(it.game_id, it.displayName) }, now) }
+        s.say(id, mod, "!main Old 100000001"); now += 120_000; t = now; assertNull(look(), "there before the app was"); assertNull(look())
+        s.say(id, mod, "!main Akim 737373737"); look()!!.let { (q, tell) -> assertTrue(tell); assertEquals("Akim is number 2", q.words()) }; assertNull(look(), "once")
+        s.say(id, mod, "!main Hakim 737373737"); assertFalse(look()!!.second, "only a better name"); s.say(id, mod, "!buang 737373737"); look()!!.let { (q, tell) -> assertFalse(tell); assertEquals("1 waiting", q.words()) }
+        // A paired app that was away tells of things from long ago.
+        val then = now - 600_000; fun row(g: String, n: String, state: String, at: Long, done: Long? = null, pos: Long = at * 1_000) = app.liverelay.db.Player(id, g, n, null, state, pos, null, at, done, 0, null, at + 1)
+        s.mergePlayers(listOf(row("200000002", "Siti", PlayerState.WAITING, then))); assertFalse(look()!!.second)
+        s.mergePlayers(listOf(row("300000003", "Raj", PlayerState.WAITING, now), row("400000004", "Mei", PlayerState.WAITING, then + 5))); look()!!.let { (q, tell) -> assertTrue(tell); assertEquals("Raj is number 4", q.words(), "Mei is there already, the news is Raj") }
+        fun done(g: String, at: Long) = s.players(id).first { it.game_id == g }.let { s.mergePlayers(listOf(it.copy(state = PlayerState.DONE, done_at = at, stamp = it.stamp + 1_000_000))) }
+        done("200000002", now); look()!!.let { (q, tell) -> assertTrue(tell); assertEquals(setOf("200000002"), q.done); assertTrue(q.words().endsWith("is next"), q.words()) }; done("400000004", then); assertFalse(look()!!.second, "played long ago")
+        assertNull(w.look(null, emptyList(), emptyList(), now)); assertNull(look(), "nothing new after a break")
+    }
+    @Test fun `viewers ask for the turn in many ways`() {
+        for (q in listOf("lepas ni sape", "lps ni sapa", "pas ni siapa main", "next siapa", "siapa nextt", "sape next bang", "saya nombor berapa", "sy no brp", "aku number berapa bang", "Saya nombor apa", "saye nombor berapa", "bangggg saya bila", "bila turn saya", "bile giliran aku", "aku bila bang", "giliran?", "GILIRAN", "giliran siapa skrg", "turn sape ni", "berapa org lagi", "brp orang tunggu", "lama lagi ke",
+            "bila saya boleh main", "my turn when", "who next", "siapa lepas dia", "no brape sy bang", "sape main lepas ni", "@Tuan LIVE lepas ni sape", "Saya dah no brp", "𝐥𝐞𝐩𝐚𝐬 𝐧𝐢 𝐬𝐚𝐩𝐞")) assertTrue(QueueQuestions.asks(q), q)
+        for (q in listOf(null, "", "🔥🔥", "lepas ni tournament", "lepas ni nak makan bang", "lepas ni saya nak main", "nak main", "free ke bang", "siapa mvp", "bila live lagi", "turn on noti gais", "nombor whatsapp", "next kita custom", "apa khabar", "berapa coin", "main apa ni", "siapa nama abang", "sejak bila aku cakap", "sape X masuk gruop bang", "!main siapa next 737373737", "qq", "siapa ".repeat(40) + "next", "abang jom kita main sama sama malam ni siapa nak ikut next game")) assertFalse(QueueQuestions.asks(q), "$q")
+        val r = kotlin.random.Random(4); val began = System.nanoTime(); repeat(20_000) { QueueQuestions.asks(buildString { repeat(r.nextInt(150)) { append(listOf('a', 'a', ' ', '!', '@', 'k', 'e', '\uD83D', '\u200B', '7').random(r)) } }) }; assertTrue(System.nanoTime() - began < 10_000_000_000, "a fast chat is read at once")
+    }
+    @Test fun `there is one pop-up for the whole queue, without a sound, and it never pushes out a gift or a follow`() {
         var now = 1_000_000L; val c = AlertConfig(follow = AlertRule(sound = "file:f"), gift = AlertRule(sound = "file:g")); val e = AlertEngine(c, { now })
-        e.player("Akim", "737373737", ROOM, "m:1"); assertEquals(AlertKind.PLAYER to "Akim", e.cards.value.single().let { it.kind to it.name }); assertNull(e.nextSound())
-        now += 3_100; e.tick(); assertTrue(e.cards.value.isEmpty())
-        val n = app.liverelay.core.proto.Normalizer("x"); fun offer(m: RawMessage) = e.offer((n.normalize(m, ROOM) as app.liverelay.core.proto.Normalizer.Result.Event).event)
-        val one = AlertEngine(c, { now }, { 1 })
-        fun kind() = one.cards.value.single().kind
-        one.player("Akim", "737373737", ROOM, "m:1"); one.player("Siti", "848484848", ROOM, "m:2")
-        one.offer((n.normalize(f.follow(f.users[30]), ROOM) as app.liverelay.core.proto.Normalizer.Result.Event).event); assertEquals(AlertKind.PLAYER, kind()); now += 3_100; one.tick(); assertEquals(AlertKind.FOLLOW, kind(), "the follow that came later is first"); now += 3_100; one.tick(); assertEquals("Siti", one.cards.value.single().name)
-        repeat(3) { offer(f.follow(f.users[20 + it])) }; e.player("Siti", "848484848", ROOM, "m:2"); assertTrue(e.cards.value.none { it.kind == AlertKind.PLAYER }); assertEquals(3, e.cards.value.size)
-        e.configure(c.copy(player = AlertRule(enabled = false))); e.clear(); e.player("Raj", "939393939", ROOM, "m:3"); assertTrue(e.cards.value.isEmpty())
+        fun card() = e.cards.value.singleOrNull()?.queue
+        fun q(before: String, after: String, vararg done: String) = PlayerQueue(who(after), who(before), done.toSet())
+        fun wait(ms: Long) { now += ms; e.tick() }
+        e.queue(q("Akim", "Akim Mira"), ROOM); assertEquals(AlertKind.PLAYER, e.cards.value.single().kind); assertNull(e.nextSound()); wait(3_000); e.queue(q("Akim Mira", "Mira", "Akim"), ROOM); assertEquals("Mira is next", card()!!.words()); wait(5_100); assertNotNull(card(), "counted from the last news"); wait(200); assertNull(card()); assertFalse(e.active.value)
+        // Undo and taking somebody off: what is up follows, nothing comes up for it and it does not stay longer.
+        e.queue(q("Mira", "Mira Raj"), ROOM); wait(4_000); e.queue(q("Mira Raj", "Mira"), ROOM, tell = false); assertEquals("1 waiting", card()!!.words()); wait(1_300); assertNull(card()); e.queue(q("Mira", "Mira Siti"), ROOM, tell = false); assertNull(card())
+        e.queue(q("Mira", "Mira Raj"), ROOM); e.queue(q("Mira", "", "Mira"), ROOM); assertNull(card(), "nobody waits"); e.queue(q("Mira", "", "Mira"), ROOM); assertFalse(e.active.value)
+        // Viewers may ask as often as they like.
+        val l = PlayerQueue(who("Mira Raj")); e.queueAsked(PlayerQueue(emptyList()), ROOM, "m:0"); assertNull(card()); e.queueAsked(l, ROOM, "m:1"); assertTrue(card()!!.asked); wait(5_300); assertNull(card()); wait(20_000); e.queueAsked(l, ROOM, "m:2"); assertNull(card()); e.queue(q("Mira Raj", "Raj", "Mira"), ROOM); assertNotNull(card(), "a change is always shown"); e.queueAsked(l, ROOM, "m:3"); assertFalse(card()!!.asked); wait(40_000); e.queueAsked(l, ROOM, "m:4"); assertNotNull(card())
+        e.clear()
+        val n = app.liverelay.core.proto.Normalizer("x"); var calm = true
+        fun event(m: RawMessage) = (n.normalize(m, ROOM) as app.liverelay.core.proto.Normalizer.Result.Event).event
+        val one = AlertEngine(c, { now }, { 1 }, quiet = { calm })
+        fun kind() = one.cards.value.singleOrNull()?.kind
+        fun later(ms: Long) { now += ms; one.tick() }
+        one.offer(event(f.follow(f.users[30]))); one.queue(q("Akim", "Akim Mira"), ROOM); one.offer(event(f.follow(f.users[31]))); assertEquals(AlertKind.FOLLOW, kind()); later(3_100); assertEquals(AlertKind.FOLLOW, kind(), "the follow that came later is first"); one.queue(q("Akim Mira", "Mira", "Akim"), ROOM); later(3_100)
+        assertEquals("Mira is next", one.cards.value.single().queue!!.words()); assertEquals(who("Akim"), one.cards.value.single().queue!!.before, "both at once: nobody has seen the first yet")
+        later(1_000); calm = false; later(100); assertNull(kind(), "a donation"); one.queueAsked(l, ROOM, "m:5"); later(20_000); assertNull(kind()); calm = true; later(100); assertEquals(AlertKind.PLAYER, kind()); later(5_300); assertNull(kind())
+        one.queue(q("Mira", "Mira Raj"), ROOM); later(1_000); one.duel(Duel(3, Place("1", "Ali", 5), null, 0), ROOM); assertEquals(AlertKind.TOP, kind()); one.duelOver(one.cards.value.single().duel!!); assertEquals(AlertKind.PLAYER, kind(), "back after the fight")
+        later(4_000); one.duel(Duel(3, Place("2", "Siti", 9), null, 0), ROOM); assertEquals(AlertKind.TOP, kind()); one.queueAsked(PlayerQueue(who("Mira Raj")), ROOM, "m:7"); one.duelOver(one.cards.value.single().duel!!); assertTrue(one.cards.value.single().queue!!.asked, "it was read already, but somebody asks")
+        // So many follow that somebody always waits: the queue has its turn all the same, and keeps the time it has waited when more changes.
+        one.clear(); later(10_000); var next = 32
+        fun more() { one.offer(event(f.follow(f.users[next++]))) }
+        repeat(3) { more() }; one.queue(q("Akim", "Akim Mira"), ROOM); var came = 0L; while (kind() != AlertKind.PLAYER && came < 30_000) { later(500); came += 500; if (came % 1_500 == 0L) more(); if (came == 4_000L) one.queue(q("Akim Mira", "Mira", "Akim"), ROOM) }; assertTrue(came in 6_000..9_500, "after $came ms"); assertEquals("Mira is next", one.cards.value.single().queue!!.words())
+        repeat(3) { e.offer(event(f.follow(f.users[20 + it]))) }; e.queue(q("Mira", "Mira Raj"), ROOM); assertTrue(e.cards.value.none { it.kind == AlertKind.PLAYER }); assertEquals(3, e.cards.value.size)
+        e.configure(c.copy(player = AlertRule(enabled = false))); e.clear(); e.queue(q("Mira", "Mira Raj"), ROOM); e.queueAsked(l, ROOM, "m:6"); assertTrue(e.cards.value.isEmpty())
     }
 }

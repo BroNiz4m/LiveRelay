@@ -15,6 +15,8 @@ import app.liverelay.core.alerts.*
 import app.liverelay.core.app.*
 import app.liverelay.core.highlight.CommentCard
 import app.liverelay.core.monitor.*
+import app.liverelay.core.players.PlayerQueue
+import app.liverelay.core.players.Waiting
 import app.liverelay.core.sim.SimConnector
 import app.liverelay.core.proto.Normalizer
 import app.liverelay.core.sim.SimFactory
@@ -90,6 +92,25 @@ class HighlightUiTest {
         for ((name, state) in listOf("new" to UpdateState.Available(m), "loading" to UpdateState.Downloading(m, 43), "ready" to UpdateState.Ready(m, File(dir, "u.msi")), "installing" to UpdateState.Installing(m), "failed" to UpdateState.Failed("Could not reach the update server (UnknownHostException)", m))) { app.updater.set(state); app.updateCard.first { it == state }
             for ((size, w, h) in listOf(Triple("pc", 1000, 520), Triple("360", 360, 640))) { val s = open(w, h, phone = w < 500, d = if (w < 500) 1.5f else 1f, content = board); try { s.run(400); s.shot("card-$name-$size") } finally { s.close() } } }
         app.updater.set(UpdateState.Available(m)); val l = open(320, 640, font = 1.3f, content = board); try { l.run(400); l.shot("card-new-320-large-text") } finally { l.close() } }
+    /** Five kinds of news at five moments, upright and sideways, and what happens when more news comes in the middle of it. */
+    @Test fun `the player queue moves up`() = desk(100_000) {
+        fun w(names: String) = names.split(' ').filter { it.isNotEmpty() }.map { Waiting(it.trimStart('*'), it.trimStart('*'), it.startsWith('*')) }
+        fun q(before: String, now: String, vararg done: String, asked: Boolean = false) = PlayerQueue(w(now), w(before), done.toSet(), asked)
+        fun card(q: PlayerQueue, id: Int = 0) = AlertCard("queue$id", AlertKind.PLAYER, "", null, queue = q)
+        val all = listOf(q("Akim Mira", "Akim Mira Raj"), q("Akim Mira Raj", "Mira Raj", "Akim"), q("Mira Raj", "Mira Raj", asked = true), q("Mira Raj", "*Aina Mira Raj"), q("*Aina Mira Raj Danial Sofea Hakim Jun", "Mira Raj Danial Sofea Hakim Jun", "Aina"), q("", "Seseorang_dengan_nama_yang_panjang"), q("*Farah Raj", "*Farah *Kakak_yang_VIP Raj Mei"))
+        for (wide in listOf(false, true)) for (dark in listOf(false, true)) { app.saveSettings { it.copy(look = if (dark) Look.DARK else Look.LIGHT) }; val pw = if (wide) 286 else 330; val high = PopupGeometry.height(AlertKind.PLAYER, wide).toInt() + 12
+            val s = open(pw + 20, high * all.size + 12, d = 1.5f) { Column(Modifier.fillMaxSize().background(Color(0xFF2C5A4C)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { all.forEachIndexed { i, c -> PopupStack(listOf(card(c, i)), PopupSize.MEDIUM, wide, false, Modifier.width(pw.dp), true) } } }
+            try { var at = 0; for (ms in if (dark) listOf(4_000) else listOf(600, 1_150, 1_450, 1_700, 4_000)) { s.run(ms - at); at = ms; s.shot("queue-${if (wide) "sideways" else "upright"}${if (dark) "-dark" else ""}-$ms") }; assertFalse(s.scene.hasInvalidations(), "it goes on drawing") } finally { s.close() } }
+        app.saveSettings { it.copy(look = Look.LIGHT) }
+        val now = androidx.compose.runtime.mutableStateOf(q("Akim Mira Raj Siti", "Mira Raj Siti", "Akim")); val s = open(350, 220, d = 1.5f) { Box(Modifier.fillMaxSize().background(Color.White).padding(10.dp)) { PopupStack(listOf(card(now.value)), PopupSize.MEDIUM, false, false, Modifier.width(330.dp), true) } }
+        val still = open(350, 220, d = 1.5f) { Box(Modifier.fillMaxSize().background(Color.White).padding(10.dp)) { PopupStack(listOf(card(q("Raj Siti Mei", "Raj Siti Mei").copy(done = setOf("x")))), PopupSize.MEDIUM, false, false, Modifier.width(330.dp), true) } }
+        try { s.run(1_450); now.value = q("Mira Raj Siti", "Raj Siti", "Mira"); s.run(200); now.value = q("Raj Siti", "Akim Raj Siti Mei"); s.run(150); now.value = q("Akim Raj Siti Mei", "Raj Siti Mei", "Akim"); s.run(250); s.shot("queue-quick"); s.run(3_000); s.shot("queue-quick-over"); still.run(3_000); still.shot("queue-still")
+            val a = org.jetbrains.skia.Bitmap.makeFromImage(s.scene.render(9_000_000_000)); val b = org.jetbrains.skia.Bitmap.makeFromImage(still.scene.render(9_000_000_000)); var differ = 0; for (y in 0 until a.height) for (x in 0 until a.width) if (a.getColor(x, y) != b.getColor(x, y)) differ++; assertTrue(differ < 40, "after a rush everybody stands where they belong: $differ") } finally { s.close(); still.close() }
+        val small = open(320, 330, d = 1.5f, font = 1.3f) { Column(Modifier.fillMaxSize().background(Color(0xFF2C5A4C)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { PopupStack(listOf(card(all[3], 1)), PopupSize.LARGE, false, false, Modifier.width((304 / PopupSize.LARGE.scale).dp), true); PopupStack(listOf(card(all[4], 2)), PopupSize.MEDIUM, true, false, Modifier.width(230.dp), true); PopupStack(listOf(card(all[5], 3)), PopupSize.SMALL, true, false, Modifier.width(230.dp), true) } }
+        try { small.run(4_000); small.shot("queue-small-large-text") } finally { small.close() }
+        // What the button in the settings does.
+        app.inFront.value = true; app.previewAlert(AlertKind.PLAYER); assertEquals("is number 3", app.popups.first { it.isNotEmpty() }.single().queue?.news?.second)
+    }
     /** With the pictures from TikTok's server; without internet a plain gift stands for them. */
     @Test fun `a gift with an animation comes up large and then takes its place`() = desk {
         val sample = SimFactory(4); val norm = Normalizer("t"); fun gift(g: SimGift) = (norm.normalize(sample.gift(sample.users[1], g), "1") as Normalizer.Result.Event).event.gift!!

@@ -52,10 +52,10 @@ object PopupGeometry {
     fun guest(wide: Boolean) = if (wide) 40f else 52f
     /** Under a fight sideways: there the title stands on the lower edge, so that it needs less room above. */
     const val TITLE_BELOW = 15f
-    /** Without the size the streamer chose. Sideways nothing is higher than one line of a gift, except the knights who stand on theirs for a moment. */
-    fun height(k: AlertKind, wide: Boolean) = if (k == AlertKind.TOP) (if (wide) 94f + 44f + TITLE_BELOW else 160f + 62f) else if (k.isArrival || k == AlertKind.GOAL) guest(wide) else if (wide) 44f else when (k) { AlertKind.TAPPER -> 108f; AlertKind.COMBO -> 68f; else -> 62f }
+    /** Without the size the streamer chose. Sideways nothing is higher than one line of a gift, except the player list and the knights, who stand there for a moment. */
+    fun height(k: AlertKind, wide: Boolean) = if (k == AlertKind.TOP) (if (wide) 94f + 44f + TITLE_BELOW else 160f + 62f) else if (k.isArrival || k == AlertKind.GOAL) guest(wide) else if (k == AlertKind.PLAYER) (if (wide) 64f else 86f) else if (wide) 44f else when (k) { AlertKind.TAPPER -> 108f; AlertKind.COMBO -> 68f; else -> 62f }
     /** The highest three that can stand below each other, and what flies from the last of them. */
-    const val TALLEST = 108f + 68f + 62f + 2 * GAP + 130f
+    const val TALLEST = 108f + 86f + 68f + 2 * GAP + 130f
     /** How large the picture of a gift comes up. With its glow it stays within what confetti needs. */
     fun gift(tier: Int, wide: Boolean) = if (wide) 48f + 9 * tier else 74f + 19 * tier
     /** How far the confetti flies from it. A window with a guest is so much taller, also when nothing else is up. */
@@ -90,7 +90,7 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
     Box(if (room && need > 0) modifier.heightIn(min = need.dp) else modifier, contentAlignment = if (fromBottom) Alignment.BottomStart else Alignment.TopStart) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { val n = papers(c, wide); val play = giftPlay(c, still)
             Box(Modifier.zIndex(if (play != null) 50f else n.toFloat())) {
-                when { c.kind.isArrival -> GuestBar(c, wide, fromBottom); c.kind == AlertKind.TOP -> ThroneShow(c, wide, still); c.kind == AlertKind.TAPPER -> RankingCard(c, wide, fromBottom); c.kind == AlertKind.GOAL -> key(c.likes >= c.goal) { GoalBar(c, wide, fromBottom) }; c.kind == AlertKind.COMBO -> ComboCard(c, wide, still); else -> PopupCard(c, wide, play) }
+                when { c.kind.isArrival -> GuestBar(c, wide, fromBottom); c.kind == AlertKind.TOP -> ThroneShow(c, wide, still); c.kind == AlertKind.TAPPER -> RankingCard(c, wide, fromBottom); c.kind == AlertKind.GOAL -> key(c.likes >= c.goal) { GoalBar(c, wide, fromBottom) }; c.kind == AlertKind.COMBO -> ComboCard(c, wide, still); c.queue != null -> QueueCard(c, c.queue!!, wide); else -> PopupCard(c, wide, play) }
                 if (play != null) GiftShow(play, c.kind, wide, fromBottom, Modifier.align(if (fromBottom) Alignment.BottomStart else Alignment.TopStart).over(fly, fromBottom))
                 // Once for everybody who comes; for a long combo again with every ten gifts.
                 if (n > 0) key(if (c.kind == AlertKind.COMBO) c.count / 10 else c.goal) { Confetti(wide, fromBottom, Modifier.align(if (fromBottom) Alignment.BottomStart else Alignment.TopStart).over(fly, fromBottom), still, n) } } } } } } }
@@ -110,11 +110,11 @@ private fun Modifier.over(height: Float, fromBottom: Boolean) = fillMaxWidth().l
     val number = top?.takeIf { c.gifts.size == 1 }?.let { "× ${Fmt.n(it.count)}" }
     val about = when { c.gifts.size > 1 -> c.gifts.take(3).joinToString(" + ") { "${Fmt.n(it.count)} × ${it.name}" } + if (c.gifts.size > 3) " …" else ""
         top != null -> if (large && !wide && top.value != null) "${top.name} · ${Fmt.n(top.value)} coins" else top.name
-        c.kind == AlertKind.SUBSCRIBE -> "subscribed"; c.kind == AlertKind.SUPER_FAN -> if (wide) "Super Fan" else "is now a Super Fan"; c.kind == AlertKind.PLAYER -> if (wide) "new player" else "is on the player list"; else -> "followed" }
+        c.kind == AlertKind.SUBSCRIBE -> "subscribed"; c.kind == AlertKind.SUPER_FAN -> if (wide) "Super Fan" else "is now a Super Fan"; else -> "followed" }
     // A gift with an animation colours its pop-up, and its picture and the words come when it has landed.
     val tone = play?.tone; val words = if (play == null) Modifier else Modifier.graphicsLayer { alpha = play.words }
     Box(Modifier.graphicsLayer { alpha = seen.value; val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }) { Frame(big, wide, tone) {
-        if (top != null) Tiled(if (wide) 32 else 44, if (tone != null) tone.copy(alpha = 0.16f) else if (big) C.warnBg else C.surface2) { GiftPicture(top.icon, if (wide) 26 else 36, if (play == null) Modifier else Modifier.graphicsLayer { alpha = if (play.landed < 1f) 0f else 1f }) } else if (c.kind == AlertKind.PLAYER) Tile(Icons.SportsEsports, if (wide) 30 else 42) else Avatar(c.name, c.avatar, if (wide) 30 else 42)
+        if (top != null) Tiled(if (wide) 32 else 44, if (tone != null) tone.copy(alpha = 0.16f) else if (big) C.warnBg else C.surface2) { GiftPicture(top.icon, if (wide) 26 else 36, if (play == null) Modifier else Modifier.graphicsLayer { alpha = if (play.landed < 1f) 0f else 1f }) } else Avatar(c.name, c.avatar, if (wide) 30 else 42)
         val name: @Composable (Modifier) -> Unit = { m -> Row(m, verticalAlignment = Alignment.CenterVertically) { Text(c.name, Modifier.weight(1f, false), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
             if (c.others > 0) Text(" +${Fmt.n(c.others)} more", color = C.link, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge) } }
         val ink = if (c.kind == AlertKind.SUPER_FAN) C.warn else C.muted

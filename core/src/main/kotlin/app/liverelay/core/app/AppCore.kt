@@ -190,10 +190,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     @Volatile private var updating = false
 
     val peers: PeerManager = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom,
-        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, ::listsFrom), showGuest = ::guestFrom, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
-    /** The paired app has changed something. A player who was put on the list there by hand pops up here as if a moderator had written it. */
-    private fun listsFrom(name: String, records: List<Shared>) { val m = production.monitor.state.value
-        team.take(records, !platform.isHost && settings.value.listsLocked).forEach { p -> if (m.recording && p.session_id == m.sessionId && System.currentTimeMillis() + m.serverOffset - p.added_at < 60_000) production.alerts.player(p.displayName, p.game_id, m.roomId!!, null) } }
+        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, { _, records -> team.take(records, !platform.isHost && settings.value.listsLocked) }), showGuest = ::guestFrom, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
 
     // ------------------------------------------------------------------ while this app was away
 
@@ -452,13 +449,17 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** The player list of the LIVE on screen. Read only when it changed. */
     val players: StateFlow<PlayerList> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) ->
         combine(l.store.playersRevision, l.current(), team.vips) { _, _, vips ->
-            val id = shown(l, v) ?: return@combine PlayerList(earlier = l.store.lastWaiting())
-            val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
-            val since = l.store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.first_monitored; val at = since ?: System.currentTimeMillis()
-            val left = vips.filter { it.active(at) }; val here = if (left.isEmpty()) emptyMap() else buildMap { for (p in all) Vips.find(left, p.game_id, p.name)?.let { put(p.game_id, it) } }
-            PlayerList(id, Vips.first(waiting) { it.game_id in here }, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList(), here, since)
+            shown(l, v)?.let { roster(l, it, vips) } ?: PlayerList(earlier = l.store.lastWaiting())
         }
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.Eagerly, PlayerList())
+    /** The player list of one LIVE, VIPs in front. */
+    private fun roster(l: Lane, id: String, vips: List<Vip>): PlayerList {
+        val all = l.store.players(id); val (waiting, rest) = all.partition { it.state == PlayerState.WAITING }
+        val since = l.store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.first_monitored; val at = since ?: System.currentTimeMillis()
+        val left = vips.filter { it.active(at) }; val here = if (left.isEmpty()) emptyMap() else buildMap { for (p in all) Vips.find(left, p.game_id, p.name)?.let { put(p.game_id, it) } }
+        return PlayerList(id, Vips.first(waiting) { it.game_id in here }, rest.sortedByDescending { it.done_at ?: 0 }, if (all.isEmpty()) l.store.earlierWaiting(id) else emptyList(), here, since)
+    }
+    private fun PlayerList.queue() = waiting.map { Waiting(it.game_id, it.displayName, it.game_id in vips) }
     /** What moderators wrote in the LIVE on screen, newest first, without commands. Followed only while somebody looks. */
     val moderators: StateFlow<List<LiveStore.Activity>> = combine(laneFlow, viewing, settings.map { it.playerHelpers }.distinctUntilChanged()) { l, v, _ -> l to v }.flatMapLatest { (l, v) -> flow {
         var id: String? = null; var seq = 0L; val found = ArrayDeque<LiveStore.Activity>(); emit(emptyList())
@@ -582,7 +583,13 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         launch(Dispatchers.IO) { while (true) { val at = l.firsts.next(); if (at == null) soon.receive() else withTimeoutOrNull((at - System.currentTimeMillis()).coerceAtLeast(1)) { soon.receive() }
             runCatching { val room = l.monitor.state.value.roomId; for (n in l.firsts.look(System.currentTimeMillis())) if (room != null) when (n) { is News.Top -> l.alerts.ranking(n.kind, n.rows, room); is News.Throne -> l.alerts.duel(n.duel, room); is News.Goal -> l.alerts.goal(n.likes, n.goal, room) } }.onFailure { diag.warn("alerts", "First places: ${it.javaClass.simpleName} ${it.message}") }
             delay(500) } }
-        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
+        // The player list as a pop-up: after every change, whoever made it on whichever device, and when a viewer asks for the turn.
+        launch(Dispatchers.IO) { val watch = QueueWatch(); combine(l.store.playersRevision, l.current(), team.vips) { _, now, vips -> now to vips }.conflate().collect { (now, vips) -> val (id, recording) = now; runCatching {
+            val p = if (id != null && recording) roster(l, id, vips) else null; val m = l.monitor.state.value
+            watch.look(id.takeIf { p != null }, p?.let { it.waiting + it.done }.orEmpty(), p?.queue().orEmpty(), System.currentTimeMillis() + m.serverOffset)?.let { (q, tell) -> m.roomId?.let { l.alerts.queue(q, it, tell = tell) } } }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } } }
+        val questions = kotlinx.coroutines.channels.Channel<CanonicalEvent>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        launch(Dispatchers.IO) { for (e in questions) runCatching { l.alerts.queueAsked(PlayerQueue(roster(l, l.store.sessionId(e.roomId), team.vips.value).queue()), e.roomId, e.key) }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } }
+        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && QueueQuestions.asks(e.text)) questions.trySend(e)
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
 
     /** Real LIVEs only are remembered: a guest in a simulation has not come. */
@@ -656,7 +663,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null, instead: Boolean = false) = bg.launch {
         if (instead) endTest(); if (kind == AlertKind.DONATION) { previewDonation(); return@launch }; if (kind.isArrival) { arrivalExample(kind).let { (n, a) -> showArrival(kind, n, a, LEVELS[kind]) }; return@launch }
         test(::trialBusy) {
-            if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@test }
+            if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.queue(queues[turnsShown++ % queues.size], "0"); return@test }
             val on = settings.value.alerts.let { it.with(kind, rule.copy(enabled = true)) }; val room = "${samples++}"
             when (kind) {
                 AlertKind.TOP -> { trial.configure(on); trial.duel(fights[fight++ % fights.size], room); return@test }
@@ -676,6 +683,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     private val fights = run { val p = { id: Int, name: String, coins: Long -> Place("$id", name, coins) }; val heart = SimFactory.HAND_HEART.icon; val rose = SimFactory.ROSE.icon
         listOf(Duel(1, p(1, "Ali", 140), p(2, "Farah", 110), 40, heart, needs = 31, id = 1), Duel(1, p(2, "Farah", 210), p(1, "Ali", 140), 110, heart, true, needs = 71, id = 2), Duel(2, p(1, "Ali", 40), p(3, "Daniel", 30), 12, rose, needs = 11, id = 3), Duel(3, p(1, "Ali", 12), p(4, "Siti", 10), 0, rose, needs = 3, id = 4), Duel(1, p(2, "Farah", 5), null, 0, rose, first = true, needs = 0, id = 5)) }
     private var fight = 0
+    /** Another one each time: somebody new, somebody has played, a viewer asks, a VIP, and more than there is room for. */
+    private val queues = run { val all = listOf("Akim", "Mira", "Raj", "Danial", "Sofea", "Hakim", "Jun", "Farid").map { Waiting(it, it) }; val (akim, mira, raj) = all; val vip = Waiting("Aina", "Aina", true)
+        listOf(PlayerQueue(listOf(akim, mira, raj), listOf(akim, mira)), PlayerQueue(listOf(mira, raj), listOf(akim, mira, raj), setOf("Akim")), PlayerQueue(listOf(mira, raj), asked = true), PlayerQueue(listOf(vip, mira, raj), listOf(mira, raj)), PlayerQueue(all.drop(1), listOf(vip) + all.drop(1), setOf("Aina"))) }
+    private var turnsShown = 0
     private var animations = 0
     /** A gift with an animation, another one each time: from the smallest to the largest. */
     fun previewAnimation() = test(::trialBusy) { val g = listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)[animations++ % 3]

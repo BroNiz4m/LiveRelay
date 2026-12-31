@@ -112,10 +112,9 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
 
     /**
      * Takes over what is newer. When the streamer has [locked] the lists, only what comes from the LIVE itself counts;
-     * a change of something we have is answered with ours, made newer, so the other app goes back to it. Returns the
-     * players that somebody has just put on a list by hand.
+     * a change of something we have is answered with ours, made newer, so the other app goes back to it.
      */
-    fun take(records: List<Shared>, locked: Boolean): List<Player> {
+    fun take(records: List<Shared>, locked: Boolean) {
         val until = store.clock() + 400L * 86_400_000; val good = records.filter { it.stamp in 1..until && it.id.length in 1..80 && (it.body?.length ?: 0) <= 4_000 }
         val changed = ArrayList<String>()
         synchronized(this) {
@@ -126,7 +125,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
             if (changed.isNotEmpty()) { changed += tidy(); publish() }
         }
         save(changed)
-        return store.mergePlayers(good.filter { it.kind == PLAYER }.mapNotNull(::player), !locked)
+        store.mergePlayers(good.filter { it.kind == PLAYER }.mapNotNull(::player), !locked)
     }
     private fun readable(r: Shared) = when (r.kind) { VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); else -> decode(Came.serializer(), r.body)?.at == r.stamp }
     private fun player(r: Shared): Player? { val s = decode(Seat.serializer(), r.body) ?: return null; val room = r.id.substringBefore(':')

@@ -3,6 +3,7 @@ package app.liverelay.core.alerts
 import app.liverelay.core.donations.DonationLook
 import app.liverelay.core.model.CanonicalEvent
 import app.liverelay.core.model.EventType
+import app.liverelay.core.players.PlayerQueue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,7 +11,7 @@ import kotlinx.serialization.Serializable
 
 /** [needsSound]: stays off until the streamer adds a sound of their own. [silent]: a pop-up, without a sound until one is added; these have a place of their own in the settings. */
 enum class AlertKind(val label: String, val needsSound: Boolean = false, val silent: Boolean = false) {
-    FOLLOW("Follows"), GIFT("Gifts"), BIG_GIFT("Big gifts"), SUBSCRIBE("Subscribers", true), SUPER_FAN("Super Fans", true), PLAYER("Players", silent = true), DONATION("Donations", silent = true),
+    FOLLOW("Follows"), GIFT("Gifts"), BIG_GIFT("Big gifts"), SUBSCRIBE("Subscribers", true), SUPER_FAN("Super Fans", true), /** Who plays next. */ PLAYER("Player queue", silent = true), DONATION("Donations", silent = true),
     /** Somebody from the list of special guests is here. */
     GUEST("Special guests", silent = true),
     /** The same for everybody whom TikTok marks with a badge. */
@@ -113,7 +114,9 @@ data class AlertCard(val id: String, val kind: AlertKind, val name: String, val 
     /** Of a gift with an animation. */
     val scene: GiftScene? = null,
     /** Of a [AlertKind.TOP]. */
-    val duel: Duel? = null)
+    val duel: Duel? = null,
+    /** Of a [AlertKind.PLAYER]. */
+    val queue: PlayerQueue? = null)
 
 /** One line of a ranking: coins or taps. */
 data class Place(val id: String, val name: String, val value: Long, val avatar: String? = null)
@@ -150,14 +153,14 @@ class AlertEngine(
     private val onOutcome: (AlertKind, String?, AlertOutcome, String) -> Unit = { _, _, _, _ -> },
 ) {
     private class Streak(var count: Long = 0, var told: Long = 0, var ended: Boolean = false, var logged: Boolean = false, val played: MutableSet<String> = HashSet())
-    private class Entry(val id: String, var kind: AlertKind, var name: String, var avatar: String?, var eventKey: String?, var popup: Boolean, val arrived: Long, val order: Long) {
+    private class Entry(val id: String, var kind: AlertKind, var name: String, var avatar: String?, var eventKey: String?, var popup: Boolean, var arrived: Long, val order: Long) {
         val gifts = LinkedHashMap<String, GiftLine>(); val played = HashSet<String>(); val pending = ArrayList<SoundJob>()
         var shownAt = 0L; var lastAt = arrived; var seen = false; var others = 0; var logged = false; var joined = true
         var level: Int? = null; var reached = false; var count = 0L; var until = 0L; var lasts = 0L; var rows = emptyList<Place>(); var likes = 0L; var goal = 0L
         /** Holds a single gift that is big by itself: that is not hidden behind a combo. */
         var huge = false
         /** The animation that waits for its turn or is on the screen until [sceneEnds], and when each gift had one. */
-        var duel: Duel? = null
+        var duel: Duel? = null; var queue: PlayerQueue? = null
         var scene: GiftScene? = null; var sceneEnds = 0L; val scenes = HashMap<String, Long>()
         /** Who sent it can only be read after the animation, so that is when the time of a pop-up begins. */
         val from get() = maxOf(shownAt, sceneEnds)
@@ -165,7 +168,7 @@ class AlertEngine(
         fun down() { shownAt = 0; scene = null; sceneEnds = 0 }
         val up get() = shownAt > 0; val value get() = gifts.values.sumOf { it.value ?: 0L }
         fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others, joined = joined, level = level, reached = reached,
-            count = if (kind == AlertKind.COMBO) count else 0, until = if (kind == AlertKind.COMBO) until else 0, lasts = if (kind == AlertKind.COMBO) lasts else 0, rows = rows, likes = likes, goal = goal, scene = scene, duel = duel)
+            count = if (kind == AlertKind.COMBO) count else 0, until = if (kind == AlertKind.COMBO) until else 0, lasts = if (kind == AlertKind.COMBO) lasts else 0, rows = rows, likes = likes, goal = goal, scene = scene, duel = duel, queue = queue)
     }
     /** Gifts of one person in a row, whether or not anything of it is on the screen. */
     private class Run { var count = 0L; var value = 0L; var last = 0L }
@@ -179,6 +182,8 @@ class AlertEngine(
     private var order = 0L
     /** No fight for a place before this moment. */
     private var rested = 0L
+    /** When a viewer was last shown the player list. */
+    private var answered = 0L
 
     private val _cards = MutableStateFlow<List<AlertCard>>(emptyList())
     val cards: StateFlow<List<AlertCard>> = _cards.asStateFlow()
@@ -202,13 +207,24 @@ class AlertEngine(
         publish()
     }
 
-    /** A moderator put somebody on the player list: a pop-up without a sound. */
-    @Synchronized fun player(name: String, gameId: String, roomId: String, eventKey: String?) {
-        if (roomId != room) { if (room != null) forget(); room = roomId }
-        if (!config.enabled || !config.player.enabled) return onOutcome(AlertKind.PLAYER, eventKey, AlertOutcome.SUPPRESSED_DISABLED, "")
-        Entry("p:$gameId", AlertKind.PLAYER, name, null, eventKey, true, clock(), order++).let { entries[it.id] = it }
-        arrange(clock()); publish()
+    /**
+     * News about the player list, without a sound. There is one pop-up for all of it, and nothing while nobody waits.
+     * Without [tell] it only follows what has changed while it is up.
+     */
+    @Synchronized fun queue(q: PlayerQueue, roomId: String, eventKey: String? = null, tell: Boolean = true) {
+        val old = entries[QUEUE]?.takeIf { room == null || roomId == room }
+        if (q.now.isEmpty()) { if (entries.remove(QUEUE) != null) { arrange(clock()); publish() }; return }
+        // Still waiting for its turn: what happened first has not been seen by anybody.
+        val both = old?.queue?.takeIf { !old.up && !old.seen }?.then(q) ?: q
+        // What was to be told has been taken back in the meantime.
+        if (!tell) { if (old != null) { if (!old.up && !both.changed && !both.asked) entries.remove(QUEUE) else old.queue = both; publish() }; return }
+        special(AlertKind.PLAYER, QUEUE, both.now.first().name, null, roomId, eventKey) { it.queue = both; if (old != null && !old.up && !old.seen) it.arrived = old.arrived }
     }
+    /** A viewer asks whose turn it is. Once a minute is enough, and not while the answer is up. */
+    @Synchronized fun queueAsked(q: PlayerQueue, roomId: String, eventKey: String?) { val now = clock()
+        if (q.now.isEmpty() || roomId == room && entries[QUEUE]?.let { it.up || !it.seen } == true) return
+        if (answered > 0 && now - answered < ASKED_AGAIN) return onOutcome(AlertKind.PLAYER, eventKey, AlertOutcome.SUPPRESSED_COOLDOWN, "asked a moment ago")
+        answered = now; queue(q.copy(before = q.now, done = emptySet(), asked = true), roomId, eventKey) }
 
     /** A special guest has come. One after the other, ahead of everything that waits, and longer than the rest. */
     fun guest(name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean) = arrival(AlertKind.GUEST, name, avatar, userId, roomId, eventKey, joined)
@@ -257,7 +273,7 @@ class AlertEngine(
     }
 
     @Synchronized fun clear() { forget(); room = null; publish() }
-    private fun forget() { entries.clear(); queue.clear(); streaks.clear(); followed.clear(); thanked.clear(); runs.clear(); rested = 0 }
+    private fun forget() { entries.clear(); queue.clear(); streaks.clear(); followed.clear(); thanked.clear(); runs.clear(); rested = 0; answered = 0 }
 
     // ------------------------------------------------------------------ what happened
 
@@ -327,7 +343,7 @@ class AlertEngine(
         val hold = config.popup.seconds.coerceIn(1, 30) * 1000L
         entries[DUEL]?.let { if (it.up && now >= it.shownAt + (it.duel?.length ?: 0) + Duel.SLACK) { entries.remove(DUEL); rested = now + Duel.REST } }
         // Gone some seconds after the last gift. Someone who already had a turn and has stopped does not come back.
-        entries.values.removeAll { it.duel == null && (it.up || it.seen) && now >= if (it.kind == AlertKind.COMBO) maxOf(it.until, it.from + 3_000) else maxOf(it.from, it.lastAt) + if (it.kind in LONGER) maxOf(hold, GUEST_STAYS) else hold }
+        entries.values.removeAll { it.duel == null && (it.up || it.seen) && now >= if (it.kind == AlertKind.COMBO) maxOf(it.until, it.from + 3_000) else maxOf(it.from, it.lastAt) + if (it.kind in LONGER) maxOf(hold, GUEST_STAYS) else if (it.kind == AlertKind.PLAYER) maxOf(hold, QUEUE_STAYS) else hold }
         // A combo that ended before there was room for it is a gift like any other.
         entries.values.filter { it.kind == AlertKind.COMBO && !it.up && !it.seen && now >= it.until }.forEach { it.kind = if (config.bigGift.enabled && it.value >= config.bigGiftCoins) AlertKind.BIG_GIFT else AlertKind.GIFT }
         entries.values.filter { !it.up && (!it.popup || !config.popup.enabled) }.forEach { show(it, now) }
@@ -337,16 +353,18 @@ class AlertEngine(
         entries[DUEL]?.takeIf { it.popup }?.let { d -> if (places == 0 || !quiet()) { if (d.up) d.down() } else {
             entries.values.filter { it !== d && it.up && it.popup }.forEach { it.seen = now - it.from >= if (it.id.endsWith(":${d.duel?.winner?.id}")) 1_000 else hold * 2 / 3; it.down() }
             if (!d.up) show(d, now); return } }
+        // The player list is never beside a donation.
+        val calm = quiet(); if (!calm) entries[QUEUE]?.takeIf { it.up && it.popup }?.let { it.seen = now - it.from >= hold; it.down() }
         // A donation or a turned phone needs the room: the last ones give way, wait, and get the rest of their turn afterwards.
         entries.values.filter { it.up && it.popup }.sortedWith(FIRST).drop(places).forEach { it.seen = now - it.from >= hold; it.down() }
         if (places == 0) return
         while (true) {
-            val up = entries.values.filter { it.up && it.popup }; val guest = up.any { it.kind == AlertKind.GUEST }; val waiting = entries.values.filter { !it.up && it.duel == null && !(guest && it.kind == AlertKind.GUEST) }
+            val up = entries.values.filter { it.up && it.popup }; val guest = up.any { it.kind == AlertKind.GUEST }; val waiting = entries.values.filter { !it.up && it.duel == null && !(guest && it.kind == AlertKind.GUEST) && (calm || it.kind != AlertKind.PLAYER) }
             if (waiting.isEmpty()) return
             val new = waiting.filter { !it.seen }; val free = up.size < places
             // Gifts must not crowd out follows, nor the other way round: the side with fewer pop-ups goes first.
             val others = up.count { !it.kind.isGift && it.kind != AlertKind.GUEST }; val giftsFirst = up.count { it.kind.isGift } <= others
-            val turn = new.sortedWith(compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.kind.isGift != giftsFirst }.thenBy { when (it.kind) { AlertKind.PLAYER, AlertKind.FAN_HERE -> 2; AlertKind.GIFT, AlertKind.FOLLOW, AlertKind.MOD_HERE, AlertKind.SUPER_HERE -> 1; else -> 0 } }.thenByDescending { if (it.kind.isGift) it.value else 0L }.thenBy { it.order })
+            val turn = new.sortedWith(compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.kind != AlertKind.PLAYER || now - it.arrived < QUEUE_WAITS }.thenBy { it.kind.isGift != giftsFirst }.thenBy { when (it.kind) { AlertKind.PLAYER, AlertKind.FAN_HERE -> 2; AlertKind.GIFT, AlertKind.FOLLOW, AlertKind.MOD_HERE, AlertKind.SUPER_HERE -> 1; else -> 0 } }.thenByDescending { if (it.kind.isGift) it.value else 0L }.thenBy { it.order })
             val pick = if (free) turn.firstOrNull() ?: waiting.minByOrNull { it.order }!! else {
                 // A big gift does not wait: it takes the place of the smallest gift, whose turn is made up for afterwards. A guest takes any place.
                 val big = turn.firstOrNull { it.kind == AlertKind.GUEST } ?: turn.firstOrNull { it.kind == AlertKind.BIG_GIFT }; val small = up.filter { it.kind == AlertKind.GIFT }.minByOrNull { it.value } ?: if (big?.kind == AlertKind.GUEST) up.minByOrNull { it.shownAt } else null
@@ -381,9 +399,13 @@ class AlertEngine(
     companion object { const val MAX_SOUND_WAIT = 5_000L; const val MAX_CARD_WAIT = 10_000L; const val GUEST_STAYS = 8_000L; const val COMBO_MS = 20_000L; const val COMBO_FROM = 5
         /** There is more to read on these. */
         private val LONGER = setOf(AlertKind.GUEST, AlertKind.TAPPER, AlertKind.GOAL)
-        private const val DUEL = "duel"
+        private const val DUEL = "duel"; private const val QUEUE = "queue"
+        /** The player list: first who waited, then what is new. */
+        const val QUEUE_STAYS = 5_200L; const val ASKED_AGAIN = 60_000L
+        /** It is the last to have its turn, but in a busy LIVE it would never come: after this it gets the next free place. */
+        const val QUEUE_WAITS = 6_000L
         /** Never "and 3 others". */
-        private val ALONE = LONGER + setOf(AlertKind.TOP, AlertKind.BIG_GIFT, AlertKind.COMBO)
+        private val ALONE = LONGER + setOf(AlertKind.TOP, AlertKind.BIG_GIFT, AlertKind.COMBO, AlertKind.PLAYER)
         /** From the top down: a guest above the others, who stand in the order in which they came. */
         private val FIRST = compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.shownAt }.thenBy { it.order } }
 }

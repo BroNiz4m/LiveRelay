@@ -464,8 +464,6 @@ playersSince:
 SELECT * FROM player WHERE stamp > ? ORDER BY pos;
 playerById:
 SELECT * FROM player WHERE session_id = ? AND game_id = ?;
-playersFromComment:
-SELECT * FROM player WHERE session_id = ? AND comment_key = ? AND state = 'WAITING' ORDER BY pos;
 lastPlayerPos:
 SELECT MAX(pos) FROM player WHERE session_id = ?;
 putPlayer:
