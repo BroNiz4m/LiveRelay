@@ -16,13 +16,15 @@ import kotlin.test.*
 
 /** Real sockets on this machine; no other network. */
 class PeerNetworkTest {
-    private val ports = AtomicInteger(42_000 + (System.nanoTime() % 5000).toInt())
+    /** One counter for all tests: each of them has its own object, and a port that is still in use would lead to the computer of an earlier test. */
+    private companion object { val ports = AtomicInteger(42_000 + (System.nanoTime() / 100 % 5000).toInt()) }
+    private val started = java.util.concurrent.ConcurrentLinkedQueue<PeerManager>()
     private inner class Node(val store: LiveStore, host: Boolean, val tcp: Int, val udp: Int, scope: CoroutineScope, var room: String? = null, protocol: IntRange = 1..1, var connected: Boolean = true) {
         val diag = Diagnostics(null)
         val m = PeerManager(store, host, if (host) "PC" else "Phone", if (host) "windows" else "android", diag, scope, { Beat("CONNECTED", room, connected && room != null, T0, 100) }, { room },
-            tcpPort = tcp, udpPort = udp, retryMs = listOf(150), beatMs = 100, syncMs = 400, protocol = protocol)
+            tcpPort = tcp, udpPort = udp, retryMs = listOf(150), beatMs = 100, syncMs = 400, protocol = protocol).also { started += it }
     }
-    private fun net(block: suspend CoroutineScope.(CoroutineScope, Int, Int) -> Unit) = runBlocking<Unit> { withTimeout(25_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try { block(s, ports.incrementAndGet(), ports.incrementAndGet()) } finally { s.cancel() } } }
+    private fun net(block: suspend CoroutineScope.(CoroutineScope, Int, Int) -> Unit) = runBlocking<Unit> { withTimeout(25_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try { block(s, ports.incrementAndGet(), ports.incrementAndGet()) } finally { started.forEach { it.stop() }; s.cancel() } } }
     /** The code lists this machine's LAN addresses; tests stay on loopback. */
     private fun PeerManager.localCode() = offer().copy(hosts = listOf("127.0.0.1")).code()
     private suspend fun PeerManager.online() = peers.first { it.any { p -> p.online && p.health != null } }.first()
@@ -69,7 +71,8 @@ class PeerNetworkTest {
             val buf = ByteArray(8192); while (true) { val n = c.getInputStream().read(buf); if (n < 0) break; synchronized(tape) { tape.write(buf, 0, n) }; up.getOutputStream().write(buf, 0, n) } } }
         val phone = Node(memoryStore("A"), false, 0, d, s, ROOM); assertEquals("PC", phone.m.accept(pc.m.localCode())); val p = phone.store.read { it.activePeers().executeAsOne() }
         val session = PeerSession(SecureLink.asClient(TcpLink.connect("127.0.0.1", proxy.localPort), p.peer_id, Crypto.unb64(p.secret))) { null }; val j = launch { runCatching { session.run() } }
-        session.request(Msg("HELLO", hello = Hello("A", "Phone", "android", "1", listOf(1, 1), listOf(1, 1), "e"))); session.close(); j.join()
+        // The computer asks who is there as well, gets no answer here and may hang up first. What counts is what was sent.
+        runCatching { session.request(Msg("HELLO", hello = Hello("A", "Phone", "android", "1", listOf(1, 1), listOf(1, 1), "e"))) }; session.close(); j.join()
         val before = pc.diag.recent().size
         Socket("127.0.0.1", t).use { k -> val bytes = synchronized(tape) { tape.toByteArray() }; k.getOutputStream().write(bytes); k.soTimeout = 5_000; val i = DataInputStream(k.getInputStream()); assertEquals(16, i.readInt()); i.readFully(ByteArray(16)); assertTrue(runCatching { i.readInt() }.isFailure || true) }
         while (pc.diag.recent().drop(before).none { "UNAUTHORIZED_PEER" in it.message }) delay(20)

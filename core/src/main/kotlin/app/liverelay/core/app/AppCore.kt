@@ -126,10 +126,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         init { store.helpers = { settings.value.playerHelpers }; store.serverOffset = { monitor.state.value.serverOffset } }
         val monitor: Monitor = Monitor(store, connector, bg, diag)
         internal val watch = if (mode != Mode.PRODUCTION) GuestWatch() else GuestWatch(store.setting(GUESTS_TOLD)?.let { runCatching { LiveJson.decodeFromString(TOLD_AT, it) }.getOrNull() }.orEmpty()) { store.putSetting(GUESTS_TOLD, LiveJson.encodeToString(TOLD_AT, it)) }
-        val alerts = AlertEngine(AlertConfig(), slots = ::places, followedBefore = store::followedBefore) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
+        val alerts = AlertEngine(AlertConfig(), slots = ::places, followedBefore = store::followedBefore, quiet = { _donation.value == null }) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
         internal val firsts = LiveWatch({ places(AlertKind.TOP) }, { places(AlertKind.TAPPER) }, { team.goal(it.takeIf { mode == Mode.PRODUCTION }) },
-            if (mode != Mode.PRODUCTION) Led() else store.setting(LED)?.let { runCatching { LiveJson.decodeFromString(Led.serializer(), it) }.getOrNull() } ?: Led()) { if (mode == Mode.PRODUCTION) store.putSetting(LED, LiveJson.encodeToString(Led.serializer(), it)) }
-        private fun places(k: AlertKind): List<Place> { val id = monitor.state.value.sessionId ?: return emptyList(); return if (k == AlertKind.TOP) store.top(id, 2).map { Place(it.user_id, it.displayName, it.total_coins) } else store.topTappers(id, 3).map { Place(it.user_id, it.displayName, it.taps) } }
+            if (mode != Mode.PRODUCTION) Led() else store.setting(LED)?.let { runCatching { LiveJson.decodeFromString(Led.serializer(), it) }.getOrNull() } ?: Led(), alerts::mayFight, { monitor.state.value.sessionId?.let(store::session)?.let { s -> s.live_started_at != null && s.first_monitored <= s.live_started_at + 3 * 60_000 } == true }) { if (mode == Mode.PRODUCTION) store.putSetting(LED, LiveJson.encodeToString(Led.serializer(), it)) }
+        private fun places(k: AlertKind): List<Place> { val id = monitor.state.value.sessionId ?: return emptyList(); return if (k == AlertKind.TOP) store.top(id, 50).map { Place(it.user_id, it.displayName, it.total_coins, it.avatar_url) } else store.topTappers(id, 3).map { Place(it.user_id, it.displayName, it.taps) } }
         internal fun log(key: String?, kind: AlertKind, outcome: AlertOutcome, detail: String?) = store.update { it.insertDelivery(monitor.state.value.sessionId, key, kind.name, outcome.name, store.clock(), detail) }
     }
     /** How many pop-ups fit on the screen at once. Set by the platform: three upright, two sideways. */
@@ -218,7 +218,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** Every sound the streamer added, as used in [AlertRule.sound]. */
     val sounds = MutableStateFlow(library.list())
     /** Tries out settings: same rules, same pop-ups, same sounds, nothing stored. */
-    private val trial = AlertEngine(AlertConfig(), slots = ::places, comboMs = 5_000)
+    private val trial = AlertEngine(AlertConfig(), slots = ::places, comboMs = 5_000, quiet = { _donation.value == null })
     /** Two sounds never play over each other, whatever they belong to. */
     private val speaker = Mutex()
     /** True while the streamer drags the pop-up to where it should be. */
@@ -580,7 +580,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         // Reading the first places takes a moment too, and in a rush of likes twice a second is enough.
         val soon = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
         launch(Dispatchers.IO) { while (true) { val at = l.firsts.next(); if (at == null) soon.receive() else withTimeoutOrNull((at - System.currentTimeMillis()).coerceAtLeast(1)) { soon.receive() }
-            runCatching { val room = l.monitor.state.value.roomId; for (n in l.firsts.look(System.currentTimeMillis())) if (room != null) when (n) { is News.Top -> l.alerts.ranking(n.kind, n.rows, room); is News.Goal -> l.alerts.goal(n.likes, n.goal, room) } }.onFailure { diag.warn("alerts", "First places: ${it.javaClass.simpleName} ${it.message}") }
+            runCatching { val room = l.monitor.state.value.roomId; for (n in l.firsts.look(System.currentTimeMillis())) if (room != null) when (n) { is News.Top -> l.alerts.ranking(n.kind, n.rows, room); is News.Throne -> l.alerts.duel(n.duel, room); is News.Goal -> l.alerts.goal(n.likes, n.goal, room) } }.onFailure { diag.warn("alerts", "First places: ${it.javaClass.simpleName} ${it.message}") }
             delay(500) } }
         l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
@@ -659,7 +659,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@test }
             val on = settings.value.alerts.let { it.with(kind, rule.copy(enabled = true)) }; val room = "${samples++}"
             when (kind) {
-                AlertKind.TOP -> { trial.configure(on); trial.ranking(kind, listOf(Place("1", "Ali", 520), Place("2", "Farah", 500)), room); return@test }
+                AlertKind.TOP -> { trial.configure(on); trial.duel(fights[fight++ % fights.size], room); return@test }
                 AlertKind.TAPPER -> { trial.configure(on); trial.ranking(kind, listOf(Place("1", "Farah", 3_761), Place("2", "Danish", 3_540), Place("3", "Ali", 842)), room); return@test }
                 AlertKind.GOAL -> { trial.configure(on); val g = team.goal(null).first.takeIf { it > 0 } ?: LikeGoal.DEFAULT; trial.goal(g * 92 / 100, g, room); for (n in 93..99) { delay(400); trial.likes(g * n / 100, room) }; delay(400); trial.goal(g, g, room); return@test }
                 AlertKind.COMBO -> { val a = on.copy(minGiftCoins = 0, giftRules = emptyList()); val who = SimUser(6_800_000_000_000_000_001L, "ali", "Ali"); val id = sample.nextGroup(); for (n in 1..50) { trySettings(a, sample.gift(who, SimFactory.ROSE, n, n == 50, id)); delay(if (n < 8) 330 else 130) }; return@test }
@@ -670,6 +670,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); else -> chat(u, "") } })
         }
     }
+    /** The screen has shown the whole fight: now it is the turn of the others. */
+    fun duelOver(d: Duel) { production.alerts.duelOver(d); simLane?.alerts?.duelOver(d); trial.duelOver(d) }
+    /** Another one each time: Ali climbs to the first place, Farah takes it back, and how a LIVE begins. */
+    private val fights = run { val p = { id: Int, name: String, coins: Long -> Place("$id", name, coins) }; val heart = SimFactory.HAND_HEART.icon; val rose = SimFactory.ROSE.icon
+        listOf(Duel(1, p(1, "Ali", 140), p(2, "Farah", 110), 40, heart, needs = 31, id = 1), Duel(1, p(2, "Farah", 210), p(1, "Ali", 140), 110, heart, true, needs = 71, id = 2), Duel(2, p(1, "Ali", 40), p(3, "Daniel", 30), 12, rose, needs = 11, id = 3), Duel(3, p(1, "Ali", 12), p(4, "Siti", 10), 0, rose, needs = 3, id = 4), Duel(1, p(2, "Farah", 5), null, 0, rose, first = true, needs = 0, id = 5)) }
+    private var fight = 0
     private var animations = 0
     /** A gift with an animation, another one each time: from the smallest to the largest. */
     fun previewAnimation() = test(::trialBusy) { val g = listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)[animations++ % 3]

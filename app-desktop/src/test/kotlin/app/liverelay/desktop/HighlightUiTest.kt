@@ -48,11 +48,11 @@ class HighlightUiTest {
         fun ink(x: IntRange, y: IntRange): Int { val p = scene.render(t).let { i -> org.jetbrains.skia.Bitmap.makeFromImage(i) }; return y.sumOf { b -> x.count { a -> val c = p.getColor(a, b); (c shr 16 and 255) + (c shr 8 and 255) + (c and 255) < 200 } } }
         fun close() = scene.close()
     }
-    private fun desk(block: suspend Desk.() -> Unit) = runBlocking {
+    private fun desk(limit: Long = 60_000, block: suspend Desk.() -> Unit) = runBlocking {
         val dir = Files.createTempDirectory("lr-highlight").toFile(); val live = SimConnector(0.0, seed = 5); val installs = CopyOnWriteArrayList<String>(); val real = DesktopPlatform(dir) {}
         val p = object : Platform by real { override val connector: (() -> String?) -> LiveConnector = { live }; override suspend fun play(job: SoundJob) {}; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }; override fun asset(m: Manifest) = m.android; override val plainHttpUpdates = true }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val app = AppCore(p, scope).also { it.start() }
-        try { withTimeout(60_000) { Desk(app, live, dir, installs, out).block() } } finally { scope.cancel() }
+        try { withTimeout(limit) { Desk(app, live, dir, installs, out).block() } } finally { scope.cancel() }
     }
     private suspend fun Desk.record() { app.connect("streamer.demo"); app.monitorState.first { it.phase == Phase.CONNECTED }
         live.make { listOf(chat(users[31], "nak join boleh"), chat(users[30], "bang kalau mvp dapat main lagi kan bang"), chat(users[32], "Assalamualaikum abang, saya dari Kelantan, boleh tak kalau lepas ni saya nak main satu game dengan abang sebab dah lama tunggu giliran saya ni 😭🙏"), chat(users[7], "@${users[30].nickname} !show piano")) }
@@ -107,6 +107,25 @@ class HighlightUiTest {
         try { s.run(300 + 700); val during = ink(); s.run(2_600); val after = ink(); assertTrue(during < after / 4, "the name shows too early: $during of $after"); assertFalse(s.scene.hasInvalidations(), "it goes on drawing"); s.shot("gift-over") } finally { s.close() }
         // What the button in the settings does.
         app.inFront.value = true; app.previewAnimation(); assertEquals(1, app.popups.first { it.isNotEmpty() }.single().scene?.tier)
+    }
+    @Test fun `knights fight for a place`() = desk(150_000) { val heart = "https://p16-webcast.tiktokcdn.com/img/maliva/webcast-va/6cd022271dc4669d182cad856384870f~tplv-obj.webp"; val gift = SimFactory(4).let { s -> (Normalizer("t").normalize(s.gift(s.users[1], SimFactory.HAND_HEART), "1") as Normalizer.Result.Event).event.gift!!.icon } ?: heart
+        val mira = Place("1", "Mira", 140); val hafiz = Place("2", "Hafiz", 110, gift); val long = Place("3", "Nama yang sangat panjang sekali 🎮", 12_457)
+        val fights = listOf(Duel(1, mira, hafiz, 40, gift, needs = 31), Duel(1, hafiz.copy(value = 210), mira, 110, gift, true, needs = 71), Duel(2, mira, long.copy(value = 90), 12, gift, needs = 51), Duel(3, long, mira, 0, gift, needs = 12_318), Duel(1, hafiz.copy(value = 5), null, 0, gift, first = true), Duel(2, long, null, 0, gift, needs = 1_204))
+        fun card(d: Duel, test: Boolean = false) = AlertCard("duel", AlertKind.TOP, d.winner.name, null, simulated = test, duel = d)
+        val moments = listOf(listOf(0.1f, 0.18f, 0.29f, 0.43f, 0.48f, 0.55f, 0.95f), listOf(0.1f, 0.2f, 0.3f, 0.36f, 0.45f, 0.6f, 0.92f), listOf(0.1f, 0.2f, 0.25f, 0.4f, 0.47f, 0.55f, 0.95f), listOf(0.1f, 0.2f, 0.3f, 0.36f, 0.45f, 0.6f, 0.92f), listOf(0.1f, 0.2f, 0.33f, 0.4f, 0.5f, 0.6f, 0.92f), listOf(0.1f, 0.2f, 0.33f, 0.4f, 0.5f, 0.6f, 0.92f))
+        for (wide in listOf(false, true)) for (dark in listOf(false, true)) { app.saveSettings { it.copy(look = if (dark) Look.DARK else Look.LIGHT) }; val pw = if (wide) 280 else 330; val high = PopupGeometry.height(AlertKind.TOP, wide).toInt() + 10
+            for ((n, rows) in fights.zip(moments).chunked(2).withIndex()) { if (dark && n > 0) continue; val s = open((pw + 10) * 7, high * 2, d = if (wide) 1.6f else 1.3f) { Column(Modifier.fillMaxSize().background(Color(0xFF2C5A4C))) { for ((d, at) in rows) Row { for (m in at) Box(Modifier.padding(5.dp).width(pw.dp)) { PopupStack(listOf(card(d)), PopupSize.MEDIUM, wide, false, Modifier.fillMaxWidth(), true, m) } } } }
+                try { s.run(900); s.shot("knights-${if (wide) "sideways" else "upright"}${if (dark) "-dark" else ""}-$n") } finally { s.close() } } }
+        app.saveSettings { it.copy(look = Look.LIGHT) }
+        // On a small phone with large text, on a narrow one held sideways, and at the lower edge.
+        val small = open(320, 720, d = 1.5f, font = 1.3f) { Box(Modifier.fillMaxSize().background(Color(0xFF2C5A4C))) { PopupStack(listOf(card(fights[2], true)), PopupSize.LARGE, false, false, Modifier.width((304 / PopupSize.LARGE.scale).dp).align(androidx.compose.ui.Alignment.TopCenter), true, 0.95f)
+            PopupStack(listOf(card(fights[1], true)), PopupSize.MEDIUM, true, false, Modifier.width(230.dp).align(androidx.compose.ui.Alignment.Center).padding(top = 90.dp), true, 0.95f); PopupStack(listOf(card(fights[0], true)), PopupSize.SMALL, false, true, Modifier.width(330.dp).align(androidx.compose.ui.Alignment.BottomCenter), true, 0.05f) } }
+        try { small.run(900); small.shot("knights-small") } finally { small.close() }
+        // As it runs: who has won can be read only when it is decided, and when it is over nothing is left and nothing moves.
+        val up = androidx.compose.runtime.mutableStateOf(false); val s = open(346, 240, d = 1f) { Box(Modifier.fillMaxSize().background(Color.White).padding(8.dp)) { if (up.value) PopupStack(listOf(card(fights[3])), PopupSize.MEDIUM, false, false, Modifier.width(330.dp)) } }; fun ink() = s.ink(80..260, 172..226)
+        try { s.run(100); assertEquals(0, ink()); up.value = true; s.run(3_600); s.shot("knights-over"); assertEquals(0, ink()); assertFalse(s.scene.hasInvalidations(), "it goes on drawing") } finally { s.close() }
+        // What the button in the settings does: another fight every time.
+        app.inFront.value = true; app.previewAlert(AlertKind.TOP); assertEquals("Ali", app.popups.first { it.isNotEmpty() }.single().duel?.winner?.name)
     }
     @Test fun `the buttons of the card, and a download goes on when the page is left`() = desk { val file = ByteArray(600_000) { (it % 251).toByte() }; val sum = java.security.MessageDigest.getInstance("SHA-256").digest(file).joinToString("") { "%02x".format(it) }; val board: @Composable () -> Unit = { DashboardScreen({}, {}, {}, {}, {}) }
         val web = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply { executor = java.util.concurrent.Executors.newCachedThreadPool(); createContext("/") { x -> x.sendResponseHeaders(200, file.size.toLong()); x.responseBody.use { o -> file.toList().chunked(60_000).forEach { o.write(it.toByteArray()); o.flush(); Thread.sleep(150) } } }; start() }

@@ -68,16 +68,16 @@ private val strong = FontWeight.SemiBold
     }
 }
 
-/** Somebody else is first: among the gifters in blue and gold, among the tappers in the pink of a like. */
-@Composable internal fun RankingCard(c: AlertCard, wide: Boolean, fromBottom: Boolean) { val taps = c.kind == AlertKind.TAPPER; val t = MaterialTheme.typography; val edge = if (taps) PINK else Color(0xFFE3A92B); val first = if (taps) Color(0xFFFF7C97) else GOLD; val rest = if (taps) Color(0xFFFFD9E0) else Color(0xFFC9D6FF); val shape = RoundedCornerShape(if (wide) 13.dp else 18.dp)
+/** Somebody else is first among the tappers, in the pink of a like. */
+@Composable internal fun RankingCard(c: AlertCard, wide: Boolean, fromBottom: Boolean) { val t = MaterialTheme.typography; val rest = Color(0xFFFFD9E0); val shape = RoundedCornerShape(if (wide) 13.dp else 18.dp)
     @Composable fun row(i: Int, r: Place) { val lead = i == 0; val style = if (wide) t.bodySmall else if (lead) t.bodyLarge else t.bodyMedium; val ink = if (lead) Color.White else rest
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Line("${i + 1}", Modifier.widthIn(min = 11.dp), if (lead) first else rest, style, if (lead) strong else null); Line(r.name, Modifier.weight(1f), ink, style, if (lead) strong else null)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Line("${i + 1}", Modifier.widthIn(min = 11.dp), if (lead) Color(0xFFFF7C97) else rest, style, if (lead) strong else null); Line(r.name, Modifier.weight(1f), ink, style, if (lead) strong else null)
             if (lead && !wide) Icon(Icons.Up, null, Modifier.size(15.dp), tint = Color(0xFF7FD6B0)); Line(Fmt.n(r.value), color = ink, style = style, weight = if (lead) strong else null) } }
-    val box = Modifier.dropping(fromBottom).fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clip(shape).background(if (taps) WINE else NAVY).border(2.dp, edge, shape)
-    @Composable fun mark(size: Int) = if (taps) Image(Icons.TapHeart, null, Modifier.size(size.dp)) else Icon(Icons.Leaderboard, null, Modifier.size(size.dp), tint = GOLD)
+    val box = Modifier.dropping(fromBottom).fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clip(shape).background(WINE).border(2.dp, PINK, shape)
+    @Composable fun mark(size: Int) = Image(Icons.TapHeart, null, Modifier.size(size.dp))
     if (wide) Row(box.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) { mark(22); Column(Modifier.weight(1f)) { c.rows.take(2).forEachIndexed { i, r -> row(i, r) } } }
     else Column(box.padding(horizontal = 14.dp), verticalArrangement = Arrangement.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { mark(17); Line(if (taps) "New Top Tapper" else "New Top 1", Modifier.weight(1f), if (taps) Color(0xFFFFB3C2) else GOLD, t.labelLarge); if (c.simulated) Line("Test", color = rest, style = t.labelSmall) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { mark(17); Line("New Top Tapper", Modifier.weight(1f), Color(0xFFFFB3C2), t.labelLarge); if (c.simulated) Line("Test", color = rest, style = t.labelSmall) }
         c.rows.take(3).forEachIndexed { i, r -> row(i, r) } }
 }
 

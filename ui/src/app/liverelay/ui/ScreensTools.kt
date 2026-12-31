@@ -228,7 +228,7 @@ private val chips = Arrangement.spacedBy(8.dp)
 
 // -------------------------------------------------------------------- settings
 
-private val SPECIAL = listOf(AlertKind.COMBO to "Five or more gifts of one person in a row", AlertKind.TOP to "Somebody else has given the most, from 100 coins", AlertKind.TAPPER to "Somebody else has tapped the most, from 500 taps", AlertKind.GOAL to "Almost there, and reached. The number is in Viewers, Taps",
+private val SPECIAL = listOf(AlertKind.COMBO to "Five or more gifts of one person in a row", AlertKind.TOP to "Two knights fight when somebody takes Top 1, 2 or 3", AlertKind.TAPPER to "Somebody else has tapped the most, from 500 taps", AlertKind.GOAL to "Almost there, and reached. The number is in Viewers, Taps",
     AlertKind.GUEST to "From your own list, with confetti", AlertKind.SUPER_HERE to "With their level", AlertKind.MOD_HERE to "With a shield", AlertKind.FAN_HERE to "With their level", AlertKind.PLAYER to "When a moderator chooses a player")
 /** The sounds and pop-ups of every kind of alert, with large switches: it is mostly used on a phone. */
 @OptIn(ExperimentalLayoutApi::class) @Composable fun AlertsScreen() {
