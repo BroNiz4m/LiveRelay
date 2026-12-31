@@ -382,6 +382,25 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** The version that can be installed, for the mark on "Updates". It stays while the app looks again. */
     val newVersion: StateFlow<String?> = updater.state.runningFold(null as String?) { old, s -> when (s) { is UpdateState.Available -> s.m.version; is UpdateState.Downloading -> s.m.version; is UpdateState.Ready -> s.m.version; is UpdateState.Installing -> s.m.version; is UpdateState.Failed -> s.m?.version ?: old; UpdateState.Checking -> old; else -> null } }.stateIn(bg, SharingStarted.Eagerly, null)
+    /** The version whose card was put off, and until when. */
+    private val putOff = MutableStateFlow(production.store.setting(PUT_OFF)?.split('|')?.takeIf { it.size == 2 }?.let { it[0] to (it[1].toLongOrNull() ?: 0) } ?: ("" to 0L))
+    /**
+     * The card about a new version on the Dashboard. Null when there is none, while a LIVE is recorded, and until the next
+     * morning after [updateLater]. It stays while the app looks again or cannot reach the server.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val updateCard: StateFlow<UpdateState?> = combine(updater.state.runningFold(null as UpdateState?) { old, s -> when (s) { is UpdateState.Available, is UpdateState.Downloading, is UpdateState.Ready, is UpdateState.Installing -> s; is UpdateState.Failed -> if (s.m != null) s else old; UpdateState.Checking -> old; else -> null } },
+        production.monitor.state.map { it.recording }.distinctUntilChanged(), putOff) { s, live, off -> Triple(s, live, off) }.transformLatest { (s, live, off) ->
+        if (s == null || live) return@transformLatest emit(null)
+        val wait = if (off.first == s.manifest?.version && s !is UpdateState.Installing) off.second - System.currentTimeMillis() else 0
+        if (wait > 0) { emit(null); delay(wait) }; emit(s) }.stateIn(bg, SharingStarted.Eagerly, null)
+    /** Hides the card until the next morning. The page Updates goes on showing the version, and a newer one gets a card of its own. */
+    fun updateLater() { val v = updateCard.value?.manifest?.version ?: return; val until = nextMorning(System.currentTimeMillis()); putOff.value = v to until; bg.launch(Dispatchers.IO) { production.store.putSetting(PUT_OFF, "$v|$until") } }
+
+    /** Downloads in the background: leaving the page does not stop it. */
+    fun downloadUpdate(m: Manifest) { if (downloading?.isActive == true) return; updater.set(UpdateState.Downloading(m, 0)); downloading = bg.launch { updater.download(m) } }
+    @Volatile private var downloading: Job? = null
+
     /** A page to open, asked for from outside the screens. */
     val goTo = MutableStateFlow<String?>(null)
     /** The page Updates is open: there is nothing to announce. */
@@ -690,7 +709,9 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
      * Installs a verified update. While a LIVE is being recorded the paired app is first asked to stand in; if there is
      * none, nothing happens until the user accepts the gap ([withoutBackup]).
      */
-    suspend fun install(withoutBackup: Boolean = false): InstallAnswer {
+    suspend fun install(withoutBackup: Boolean = false): InstallAnswer = bg.async { installNow(withoutBackup) }.await()
+    // In the background too: halfway through, with the recording already stopped, nobody may cancel it by opening another page.
+    private suspend fun installNow(withoutBackup: Boolean): InstallAnswer {
         val ready = updater.state.value as? UpdateState.Ready ?: return InstallAnswer.Failed("No update has been downloaded")
         if (!updater.stillValid(ready.m, ready.file)) { updater.set(UpdateState.Failed("The downloaded file was changed. Download it again.", ready.m)); return InstallAnswer.Failed("The downloaded file was changed. Download it again.") }
         if (peers.leases.isGuarding) return InstallAnswer.Failed("The other app is updating and relies on this one. Try again when it is back.")
@@ -754,5 +775,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     companion object { const val UPDATES = "updates"; const val PAIRING = "pairing"; private const val DONATIONS_SEEN = "donations_seen"; private const val ENDED_SEEN = "ended_seen"; private const val LONGEST_VOICE = 60_000L; private const val LONGEST_VIDEO = 90_000L; private const val SETTINGS = "app_settings"; private const val GUESTS_TOLD = "guests_told"; private const val LED = "first_places"; private val LEVELS = mapOf(AlertKind.SUPER_HERE to 11, AlertKind.MOD_HERE to 7, AlertKind.FAN_HERE to 4); private const val GIVEN = "sociabuzz_given:"; const val CLOSED = "The streamer has closed the lists. They can only be changed on the phone."
         private val TOLD_AT = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<Long>())
-        private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
+        private const val STARTER = "starter_sounds"; private const val TOLD = "version_told"; private const val PUT_OFF = "update_later"
+        /** Six o'clock in the morning after [now]: a LIVE often goes on after midnight. */
+        fun nextMorning(now: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long { val t = java.time.Instant.ofEpochMilli(now).atZone(zone); val six = t.toLocalDate().atTime(6, 0).atZone(zone); return (if (six.isAfter(t)) six else t.toLocalDate().plusDays(1).atTime(6, 0).atZone(zone)).toInstant().toEpochMilli() } }
 }

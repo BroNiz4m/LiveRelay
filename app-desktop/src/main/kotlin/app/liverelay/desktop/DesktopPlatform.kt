@@ -80,7 +80,7 @@ class DesktopPlatform(override val dataDir: File, private val exit: () -> Unit) 
         val b = (if (from.matches(to)) i else AudioSystem.getAudioInputStream(to, i)).readNBytes(max); Pcm(ShortArray(b.size / 2) { ((b[2 * it].toInt() and 0xff) or (b[2 * it + 1].toInt() shl 8)).toShort() }, from.sampleRate.toInt(), from.channels) }
     override fun starterSounds(): Map<AlertKind, ByteArray> = AlertKind.entries.mapNotNull { k -> DesktopPlatform::class.java.getResourceAsStream("/sounds/${k.name.lowercase()}.wav")?.use { k to it.readBytes() } }.toMap()
 
-    override fun announceVersion(m: Manifest, open: () -> Unit) = News.show("LiveRelay ${m.version} is ready", "Click to see what is new and to install it.", open)
+    override fun announceVersion(m: Manifest, open: () -> Unit) = News.show("LiveRelay ${m.version} is available", "Click to see what is new and to install it.", open)
     override fun forgetVersion() = News.hide()
 
     /** A small script waits until this process has ended, runs the MSI and starts LiveRelay again. */

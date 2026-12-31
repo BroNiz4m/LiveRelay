@@ -36,6 +36,8 @@ sealed interface UpdateState {
     data class Ready(val m: Manifest, val file: File) : UpdateState
     data class Installing(val m: Manifest) : UpdateState
     data class Failed(val reason: String, val m: Manifest? = null) : UpdateState
+    /** The new version this is about, if there is one. */
+    val manifest: Manifest? get() = when (this) { is Available -> m; is Downloading -> m; is Ready -> m; is Installing -> m; is Failed -> m; else -> null }
 }
 
 class UpdateException(message: String) : Exception(message)

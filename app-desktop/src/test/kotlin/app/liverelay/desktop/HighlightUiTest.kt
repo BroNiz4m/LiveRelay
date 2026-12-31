@@ -45,7 +45,7 @@ class HighlightUiTest {
     }
     private fun desk(block: suspend Desk.() -> Unit) = runBlocking {
         val dir = Files.createTempDirectory("lr-highlight").toFile(); val live = SimConnector(0.0, seed = 5); val installs = CopyOnWriteArrayList<String>(); val real = DesktopPlatform(dir) {}
-        val p = object : Platform by real { override val connector: (() -> String?) -> LiveConnector = { live }; override suspend fun play(job: SoundJob) {}; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }; override fun asset(m: Manifest) = m.android }
+        val p = object : Platform by real { override val connector: (() -> String?) -> LiveConnector = { live }; override suspend fun play(job: SoundJob) {}; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }; override fun asset(m: Manifest) = m.android; override val plainHttpUpdates = true }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val app = AppCore(p, scope).also { it.start() }
         try { withTimeout(60_000) { Desk(app, live, dir, installs, out).block() } } finally { scope.cancel() }
     }
@@ -80,6 +80,18 @@ class HighlightUiTest {
         app.production.store.settle("streamer.demo", null); app.endedLive.first { it != null }; val p = open(360, 760) { Column { EndedBar {}; DashboardScreen({}, {}, {}, {}, {}) } }; try { p.run(900); p.shot("stopped-over-360") } finally { p.close() }
         val l = open(360, 500) { SessionsScreen {} }; try { l.run(700); l.shot("stopped-sessions-360") } finally { l.close() } }
     @Test fun `settings of the comment`() = desk { val s = open(360, 1500) { AlertsScreen() }; try { s.run(600); s.shot("settings-360") } finally { s.close() } }
+    @Test fun `a new version on the Dashboard`() = desk { val m = Manifest("9.0.0", notes = "Something new.", android = Asset("https://x/u.msi", "0".repeat(64), 3)); val board: @Composable () -> Unit = { DashboardScreen({}, {}, {}, {}, {}) }
+        app.updater.set(UpdateState.Available(m)); app.updateCard.first { it != null }
+        for ((name, state) in listOf("new" to UpdateState.Available(m), "loading" to UpdateState.Downloading(m, 43), "ready" to UpdateState.Ready(m, File(dir, "u.msi")), "installing" to UpdateState.Installing(m), "failed" to UpdateState.Failed("Could not reach the update server (UnknownHostException)", m))) { app.updater.set(state); app.updateCard.first { it == state }
+            for ((size, w, h) in listOf(Triple("pc", 1000, 520), Triple("360", 360, 640))) { val s = open(w, h, phone = w < 500, d = if (w < 500) 1.5f else 1f, content = board); try { s.run(400); s.shot("card-$name-$size") } finally { s.close() } } }
+        app.updater.set(UpdateState.Available(m)); val l = open(320, 640, font = 1.3f, content = board); try { l.run(400); l.shot("card-new-320-large-text") } finally { l.close() } }
+    @Test fun `the buttons of the card, and a download goes on when the page is left`() = desk { val file = ByteArray(600_000) { (it % 251).toByte() }; val sum = java.security.MessageDigest.getInstance("SHA-256").digest(file).joinToString("") { "%02x".format(it) }; val board: @Composable () -> Unit = { DashboardScreen({}, {}, {}, {}, {}) }
+        val web = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply { executor = java.util.concurrent.Executors.newCachedThreadPool(); createContext("/") { x -> x.sendResponseHeaders(200, file.size.toLong()); x.responseBody.use { o -> file.toList().chunked(60_000).forEach { o.write(it.toByteArray()); o.flush(); Thread.sleep(150) } } }; start() }
+        try { val m = Manifest("9.0.0", android = Asset("http://127.0.0.1:${web.address.port}/u.msi", sum, file.size.toLong())); app.updater.set(UpdateState.Available(m)); app.updateCard.first { it != null }
+            val s = open(1000, 520, phone = false, d = 1f, content = board); try { s.run(400); s.tap(844f, 30f); assertTrue(app.updater.state.value is UpdateState.Downloading, "Update") } finally { s.close() }
+            withTimeout(20_000) { app.updater.state.first { it is UpdateState.Ready } }; app.updateCard.first { it is UpdateState.Ready }; assertTrue(installs.isEmpty(), "nothing is installed without asking")
+            val t = open(360, 640, content = board); try { t.run(400); t.tap(282f, 69f); app.updateCard.first { it == null }; t.run(300); t.shot("card-later-360"); app.updater.set(UpdateState.Ready(m.copy(version = "9.0.1"), File(dir, "updates/LiveRelay-9.0.0.msi"))); app.updateCard.first { it != null }; t.run(400); t.tap(160f, 69f); t.run(600); assertEquals(listOf("9.0.1"), installs) } finally { t.close() }
+        } finally { web.stop(0) } }
     @Test fun `updating during a LIVE`() = desk { record(); val f = File(dir, "u.msi").apply { writeText("app") }; app.updater.set(UpdateState.Ready(Manifest("9.0.0", notes = "x", android = Asset("https://x/u.msi", Updater.hash(f), 3)), f))
         val s = open(1000, 520, phone = false, d = 1f) { UpdatesScreen() }; try { s.run(500); s.shot("update-live"); s.tap(150f, 137f); s.shot("update-later"); assertTrue(app.installLater.value); assertTrue(installs.isEmpty()) } finally { s.close() }
         val t = open(360, 640) { UpdatesScreen() }; try { t.run(500); t.shot("update-later-360"); app.installLater(false); t.run(300); t.shot("update-live-360"); assertTrue(installs.isEmpty()) } finally { t.close() } }

@@ -177,6 +177,21 @@ class AppCoreTest {
         p.open.forEach { it.close() }
         val q = FakePlatform(dataDir = dir); app(q) { a, _ -> a.updater.set(UpdateState.Available(m)); delay(400); assertTrue(q.told.isEmpty(), "told before the restart"); a.updater.set(UpdateState.Available(Manifest("9.0.1"))); while (q.told.isEmpty()) delay(20); assertEquals(listOf("9.0.1"), q.told.toList()); a.updatesOpen(true); a.updater.set(UpdateState.Available(Manifest("9.0.2"))); delay(400); assertEquals(1, q.told.size, "the page is open"); a.updater.set(UpdateState.UpToDate(1)); assertNull(a.newVersion.first { it == null }) }
     }
+    @Test fun `the card about a new version stays until it is put off, and never disturbs a LIVE`() {
+        val dir = Files.createTempDirectory("lr-app").toFile(); val m = Manifest("9.0.0"); val p = FakePlatform(dataDir = dir); suspend fun AppCore.card(v: String?) = updateCard.first { it?.manifest?.version == v }
+        app(p) { a, _ -> assertNull(a.updateCard.value); a.updater.set(UpdateState.Available(m)); a.card("9.0.0"); a.updater.set(UpdateState.Checking); delay(80); assertTrue(a.updateCard.value is UpdateState.Available, "no blinking"); a.updater.set(UpdateState.Failed("offline")); delay(80); assertTrue(a.updateCard.value is UpdateState.Available, "looking again failed")
+            a.updater.set(UpdateState.Failed("The download answered 500", m)); a.updateCard.first { it is UpdateState.Failed }; a.updater.set(UpdateState.Available(m)); a.updateCard.first { it is UpdateState.Available }
+            a.connect("@streamer"); a.monitorState.first { it.recording }; a.card(null); a.updater.set(UpdateState.Available(m)); delay(100); assertNull(a.updateCard.value, "a LIVE is being recorded"); p.end(); a.card("9.0.0")
+            a.updateLater(); a.card(null); a.updater.set(UpdateState.Checking); a.updater.set(UpdateState.Available(m)); delay(100); assertNull(a.updateCard.value); assertEquals("9.0.0", a.newVersion.value, "the page Updates goes on showing it"); delay(200) }
+        p.open.forEach { it.close() }
+        // Still put off after a restart, but a newer version is news.
+        val q = FakePlatform(dataDir = dir); app(q) { a, _ -> a.updater.set(UpdateState.Available(m)); delay(200); assertNull(a.updateCard.value); a.updater.set(UpdateState.Available(Manifest("9.0.1"))); a.card("9.0.1"); a.updater.set(UpdateState.UpToDate(1)); a.card(null)
+            a.production.store.putSetting("update_later", "9.0.2|${System.currentTimeMillis() + 1_500}"); delay(100) }
+        q.open.forEach { it.close() }
+        val r = FakePlatform(dataDir = dir); app(r) { a, _ -> a.updater.set(UpdateState.Available(Manifest("9.0.2"))); delay(150); assertNull(a.updateCard.value); a.card("9.0.2") }
+        val kl = java.time.ZoneId.of("Asia/Kuala_Lumpur"); fun next(t: String) = java.time.Instant.ofEpochMilli(AppCore.nextMorning(java.time.LocalDateTime.parse(t).atZone(kl).toInstant().toEpochMilli(), kl)).atZone(kl).toLocalDateTime().toString()
+        assertEquals(listOf("2027-01-01T06:00", "2027-01-01T06:00", "2027-01-02T06:00"), listOf("2026-12-31T14:00", "2027-01-01T00:46", "2027-01-01T06:00").map(::next))
+    }
     /** Stands in for the receiver at Cloudflare; the real one is tested in the connector module. */
     class FakeSociabuzz : app.liverelay.core.donations.DonationSource { @Volatile var take: ((String) -> Unit)? = null; @Volatile var refuse: Exception? = null; val opened = CopyOnWriteArrayList<String>(); @Volatile var end = kotlinx.coroutines.CompletableDeferred<Unit>(); var token: String? = null; var forgotten = false; var seq = 0
         override suspend fun listen(address: String, key: String, take: (String) -> Unit) { refuse?.let { throw it }; opened += address; end = kotlinx.coroutines.CompletableDeferred(); this.take = take; take("""{"t":"hello","now":5,"box":"b1","token":${token != null},"last":null}"""); try { end.await() } finally { this.take = null } }

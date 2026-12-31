@@ -200,18 +200,31 @@ private val chips = Arrangement.spacedBy(8.dp)
             UpdateState.NotConfigured -> Text("This build has no update source. New versions have to be installed by hand.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
             UpdateState.Idle, UpdateState.Checking -> Text(if (x == UpdateState.Checking) "Checking…" else "Not checked yet", color = C.muted, style = MaterialTheme.typography.bodyMedium)
             is UpdateState.UpToDate -> Badge(Icons.CheckCircle, "This is the newest version. Checked ${Fmt.ago(x.at)}.", C.link)
-            is UpdateState.Available -> { if (x.m.critical) Banner("Version ${x.m.version} is available and fixes a serious problem.", Tone.WARN, icon = Icons.Warning) else Text("Version ${x.m.version} is available.", style = MaterialTheme.typography.titleSmall); if (x.m.notes.isNotBlank()) Muted(x.m.notes.take(2000)); Btn("Download", { scope.launch { app.updater.download(x.m) } }, primary = true, icon = Icons.FileDownload) }
+            is UpdateState.Available -> { if (x.m.critical) Banner("Version ${x.m.version} is available and fixes a serious problem.", Tone.WARN, icon = Icons.Warning) else Text("Version ${x.m.version} is available.", style = MaterialTheme.typography.titleSmall); if (x.m.notes.isNotBlank()) Muted(x.m.notes.take(2000)); Btn("Download", { app.downloadUpdate(x.m) }, primary = true, icon = Icons.FileDownload) }
             is UpdateState.Downloading -> { Text("Downloading ${x.m.version}: ${x.percent}%", style = MaterialTheme.typography.titleSmall); LinearProgressIndicator({ x.percent / 100f }, Modifier.fillMaxWidth().height(8.dp), trackColor = C.selected, gapSize = 0.dp, drawStopIndicator = {}) }
             is UpdateState.Ready -> { val later by app.installLater.collectAsState(); Badge(Icons.CheckCircle, "Version ${x.m.version} is downloaded and verified.", C.link); if (x.m.critical) Muted("It fixes a serious problem.")
                 if (!st.recording) Btn("Install and restart", { app.installLater(false); install(false) }, primary = true, icon = Icons.SystemUpdate)
                 else { if (later) Banner("Version ${x.m.version} is installed when this LIVE has ended. Recording goes on until then." + if (app.platform.installerAsksFirst) " Your phone then asks you to confirm." else "", Tone.INFO, icon = Icons.CheckCircle) else Muted("A LIVE is being recorded.")
                     FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { if (later) Btn("Do not install yet", { app.installLater(false) }) else Btn("Install when the LIVE ends", { app.installLater(true) }, primary = true, icon = Icons.SystemUpdate); Btn("Install now", { now = true }) } } }
             is UpdateState.Installing -> Text(if (app.platform.installerAsksFirst) "Confirm the installation of ${x.m.version}. Recording continues until then and again after the restart." else "Installing ${x.m.version}. Recording continues after the restart.", style = MaterialTheme.typography.bodyMedium)
-            is UpdateState.Failed -> { Banner(x.reason, Tone.WARN, icon = Icons.Warning); x.m?.let { m -> Btn("Try again", { scope.launch { app.updater.download(m) } }) } }
+            is UpdateState.Failed -> { Banner(x.reason, Tone.WARN, icon = Icons.Warning); x.m?.let { m -> Btn("Try again", { app.downloadUpdate(m) }) } }
         }; msg?.let { Banner(it, Tone.WARN, icon = Icons.Warning) } }
         if (s != UpdateState.NotConfigured) { Btn("Check now", { scope.launch { app.updater.check() } }, enabled = s !is UpdateState.Checking && s !is UpdateState.Downloading && s !is UpdateState.Installing, icon = Icons.Sync); Toggle("Look for updates automatically", "A notification tells you about a new version. Nothing is installed without asking.", settings.autoCheckUpdates) { v -> app.saveSettings { it.copy(autoCheckUpdates = v) } } }
     }
 }
+
+/** A new version, at the top of the Dashboard. What is new in it stands on the page Updates. */
+@OptIn(ExperimentalLayoutApi::class) @Composable fun UpdateCard(wide: Boolean, modifier: Modifier = Modifier) { val app = LocalApp.current; val s = app.updateCard.collectAsState().value ?: return; val v = s.manifest?.version ?: return; val scope = rememberCoroutineScope(); var ask by remember { mutableStateOf<String?>(null) }
+    fun install(alone: Boolean) { scope.launch { when (val a = app.install(alone)) { is AppCore.InstallAnswer.NoBackup -> ask = a.reason; is AppCore.InstallAnswer.Failed -> if (app.updater.state.value !is UpdateState.Failed) app.notice.value = Notice(a.reason, true); AppCore.InstallAnswer.Started -> {} } } }
+    ask?.let { r -> Ask("Update without a backup?", "$r Everything that happens while LiveRelay restarts will be missing from this LIVE.", "Update anyway", true, { ask = null }) { install(true) } }
+    val buttons: @Composable () -> Unit = { if (s !is UpdateState.Downloading && s !is UpdateState.Installing) FlowRow(horizontalArrangement = chips, verticalArrangement = chips, itemVerticalAlignment = Alignment.CenterVertically) {
+        if (s is UpdateState.Ready) Btn("Install and restart", { install(false) }, primary = true, icon = Icons.SystemUpdate) else Btn(if (s is UpdateState.Failed) "Try again" else "Update", { s.manifest?.let { m -> app.downloadUpdate(m) } }, primary = true, icon = Icons.FileDownload); TextBtn("Later", app::updateLater) } }
+    Panel(modifier, C.infoBg, padding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.SystemUpdate, 38, color = C.raised)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text(when (s) { is UpdateState.Downloading -> "Downloading version $v: ${s.percent}%"; is UpdateState.Ready -> "Version $v is ready"; is UpdateState.Installing -> "Installing version $v…"; else -> "Version $v is available" }, style = MaterialTheme.typography.titleSmall)
+            if (s is UpdateState.Downloading) LinearProgressIndicator({ s.percent / 100f }, Modifier.fillMaxWidth().height(8.dp), trackColor = C.selected, gapSize = 0.dp, drawStopIndicator = {})
+            if (s is UpdateState.Failed) Text(s.reason, color = C.error, style = MaterialTheme.typography.bodySmall); if (!wide) buttons() }
+        if (wide) buttons() } } }
 
 // -------------------------------------------------------------------- settings
 

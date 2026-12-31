@@ -109,7 +109,7 @@ private const val NO_MODS = "What moderators write appears here."
         if (wide) { val s = rememberScrollState()
             // On a low screen the page scrolls, so that the lists keep a useful height.
             Column((if (short) Modifier.verticalScroll(s) else Modifier.fillMaxHeight()).fillMaxWidth().padding(start = side, end = side, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                AwayCard(open = openGifters); if (session == null) { account(Modifier); none(); return@Column }
+                if (viewing == null) UpdateCard(true); AwayCard(open = openGifters); if (session == null) { account(Modifier); none(); return@Column }
                 if (viewing != null || state.phase.active) Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(14.dp)) { account(Modifier.weight(0.42f).fillMaxHeight()); coverage(Modifier.weight(0.58f).fillMaxHeight()) } else { account(Modifier); coverage(Modifier) }
                 Figures(figures(snap, six), if (six) 6 else 4)
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { counts(snap, !six).forEach { (l, v) -> Count(l, v) } }
@@ -124,7 +124,7 @@ private const val NO_MODS = "What moderators write appears here."
             }
         } else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 20.dp)) {
             item { Column(Modifier.padding(start = side, end = side, top = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                AwayCard(open = openGifters); account(Modifier); if (session != null) {
+                if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); account(Modifier); if (session != null) {
                     Figures(figures(snap, false), if (width >= 560.dp && font < 1.3f) 4 else if (font >= 1.3f && width < 420.dp) 1 else 2)
                     val all = counts(snap, true); val room = (width - side * 2 - 12.dp * 3) / 4
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), maxItemsInEachRow = if (width >= 560.dp) 7 else 4) { all.forEach { (l, v) -> Count(l, v, Modifier.widthIn(min = if (width >= 560.dp) 70.dp else room - 1.dp)) } }
