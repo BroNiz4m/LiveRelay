@@ -13,6 +13,7 @@ import kotlin.concurrent.withLock
 
 data class SessionStats(
     val uniqueGifters: Long, val giftCount: Long, val giftCoins: Long, val unknownValueGifts: Long, val guestGifts: Long,
+    /** New followers, each counted once. Null while nobody has pressed Follow. */
     val follows: Long?, val shares: Long?, val subscriptions: Long?, val superFans: Long?,
     val likesRoomTotal: Long?, val likesInEvents: Long?, val viewers: Long?, val viewersPeak: Long?, val probableMatches: Long,
 )
@@ -45,7 +46,9 @@ class LiveStore(
     }
 
     // Everybody seen in the LIVEs recorded by version 1.10 and older is read from the events once, see [fillViewers].
-    init { lock.withLock { if (q.getSetting(FILL).executeAsOneOrNull() == null) q.putSetting(FILL, "0/${q.lastEventSeq().executeAsOne().MAX ?: 0}") } }
+    init { lock.withLock { if (q.getSetting(FILL).executeAsOneOrNull() == null) q.putSetting(FILL, "0/${q.lastEventSeq().executeAsOne().MAX ?: 0}")
+        // Who follows is known since version 1.12, see [fillFollows]. A paired app may have told an older version, which could not remember it.
+        if (q.getSetting(FOLLOWS).executeAsOneOrNull() == null) { q.forgetAsked(); q.putSetting(FOLLOWS, "-1/${q.lastRawId().executeAsOne().MAX ?: 0}") } } }
     private var viewerStamp: Long = lock.withLock { q.lastViewerStamp().executeAsOne().MAX ?: 0 }
 
     private fun <T> write(block: () -> T): T = lock.withLock { db.transactionWithResult { block() } }.also { _revision.value++ }
@@ -289,18 +292,23 @@ class LiveStore(
     // ---------------------------------------------------------------- everybody
 
     /** What some events say about one person. The newest name counts, whatever the order. */
-    private class Seen(val first: Long, val last: Long, val handle: String?, val nickname: String?, val avatar: String?, val badges: Badges, val taps: Long) {
+    private class Seen(val first: Long, val last: Long, val handle: String?, val nickname: String?, val avatar: String?, val badges: Badges, val taps: Long, val signs: Signs = Signs()) {
         operator fun plus(o: Seen): Seen {
             // Two that end at the same moment are decided the same way on both devices, or they would swap for ever.
             fun newest(a: String?, b: String?) = if (a == null || b == null) a ?: b else if (o.last > last) b else if (o.last < last) a else maxOf(a, b)
             return Seen(minOf(first, o.first), maxOf(last, o.last), newest(handle, o.handle), newest(nickname, o.nickname), newest(avatar, o.avatar),
-                Badges(badges.superFan || o.badges.superFan, badges.subscriber || o.badges.subscriber, badges.moderator || o.badges.moderator, listOfNotNull(badges.fanLevel, o.badges.fanLevel).maxOrNull()), taps + o.taps) }
+                Badges(badges.superFan || o.badges.superFan, badges.subscriber || o.badges.subscriber, badges.moderator || o.badges.moderator, listOfNotNull(badges.fanLevel, o.badges.fanLevel).maxOrNull()), taps + o.taps, signs + o.signs) }
     }
-    private fun see(into: MutableMap<String, Seen>, e: CanonicalEvent) { val u = e.user ?: return; if (u.id.isEmpty() || u.id == "0" || u.id == UNKNOWN_USER) return
-        val s = Seen(e.serverTime, e.serverTime, u.handle, u.nickname, u.avatar, u.badges, if (e.type == EventType.LIKE) (e.likes ?: 0).toLong() else 0L); into[u.id] = into[u.id]?.plus(s) ?: s }
+    /** First and last time they pressed Follow, first and last time they were seen following, last time they were seen not following. */
+    private class Signs(val follow: Long? = null, val followTo: Long? = null, val yes: Long? = null, val yesTo: Long? = null, val no: Long? = null) {
+        operator fun plus(o: Signs): Signs = Signs(listOfNotNull(follow, o.follow).minOrNull(), listOfNotNull(followTo, o.followTo).maxOrNull(), listOfNotNull(yes, o.yes).minOrNull(), listOfNotNull(yesTo, o.yesTo).maxOrNull(), listOfNotNull(no, o.no).maxOrNull())
+        companion object { fun of(e: CanonicalEvent): Signs { val t = e.serverTime; val yes = e.user?.follows; return if (e.type == EventType.FOLLOW) Signs(t, t) else if (yes == null) Signs() else if (yes) Signs(yes = t, yesTo = t) else Signs(no = t) } }
+    }
+    private fun see(into: MutableMap<String, Seen>, e: CanonicalEvent, countTaps: Boolean = true) { val u = e.user ?: return; if (u.id.isEmpty() || u.id == "0" || u.id == UNKNOWN_USER) return
+        val s = Seen(e.serverTime, e.serverTime, u.handle, u.nickname, u.avatar, u.badges, if (countTaps && e.type == EventType.LIKE) (e.likes ?: 0).toLong() else 0L, Signs.of(e)); into[u.id] = into[u.id]?.plus(s) ?: s }
     private fun putSeen(sessionId: String, seen: Map<String, Seen>) { for ((id, new) in seen) { val old = q.viewer(sessionId, id).executeAsOneOrNull()
-        val s = if (old == null) new else Seen(old.first_at, old.last_at, old.handle, old.nickname, old.avatar_url, Badges.decode(old.badges), old.taps) + new
-        val row = Viewer(sessionId, id, s.handle, s.nickname, s.avatar, s.badges.encode(), (s.badges.fanLevel ?: 0).toLong(), s.first, s.last, s.taps, old?.stamp ?: 0)
+        val s = if (old == null) new else Seen(old.first_at, old.last_at, old.handle, old.nickname, old.avatar_url, Badges.decode(old.badges), old.taps, Signs(old.follow_first, old.follow_last, old.yes_first, old.yes_last, old.no_last)) + new
+        val row = Viewer(sessionId, id, s.handle, s.nickname, s.avatar, s.badges.encode(), (s.badges.fanLevel ?: 0).toLong(), s.first, s.last, s.taps, old?.stamp ?: 0, s.signs.follow, s.signs.followTo, s.signs.yes, s.signs.yesTo, s.signs.no)
         if (row != old) q.putViewer(row.copy(stamp = ++viewerStamp)) } }
 
     /** Reads the next [page] events recorded before this version. False when everything has been read; each event counts exactly once. */
@@ -312,6 +320,30 @@ class LiveStore(
         write { by.forEach { (id, m) -> if (q.sessionById(id).executeAsOneOrNull() != null) putSeen(id, m) }; q.putSetting(FILL, "${if (rows.size < page) end else rows.last().seq}/$end") }
         return rows.size.toLong() == page
     }
+
+    /**
+     * Reads who followed the streamer in the LIVEs recorded before version 1.12: first from the follows, then page by page from
+     * TikTok's own messages, as far as they have not been deleted yet. False when everything has been read. Doing it twice changes nothing.
+     */
+    fun fillFollows(page: Long = 500): Boolean {
+        val (done, end) = (setting(FOLLOWS) ?: return false).split('/').map { it.toLongOrNull() ?: 0 }; if (done >= end) return false; val n = Normalizer(deviceId); var last = 0L
+        val events = if (done < 0) lock.withLock { q.followEvents().executeAsList() }.map { it.session_id to LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body) }
+            else lock.withLock { q.rawWithFollows(done, end, page).executeAsList() }.also { last = if (it.size < page) end else it.last().id }.mapNotNull { r -> (n.normalize(RawMessage(r.method, r.payload, r.received_at), r.session_id.substringAfter(':')) as? Normalizer.Result.Event)?.let { r.session_id to it.event } }
+        val by = events.groupBy({ it.first }) { it.second }.mapValues { (_, l) -> HashMap<String, Seen>().also { m -> l.forEach { see(m, it, countTaps = false) } } }
+        write { by.forEach { (id, m) -> if (q.sessionById(id).executeAsOneOrNull() != null) putSeen(id, m) }; q.putSetting(FOLLOWS, "$last/$end") }
+        return last < end
+    }
+
+    /** True when this app has already seen them follow in this LIVE, before [e]. */
+    fun followedBefore(e: CanonicalEvent): Boolean = e.user != null && lock.withLock { q.followedBefore(sessionId(e.roomId), e.user.id, e.serverTime).executeAsOne() > 0 }
+
+    /**
+     * Everybody with a badge in the LIVEs of the streamer recorded last. The badges are those of the newest LIVE they were
+     * seen in: whoever is no moderator any more is not shown as one for ever.
+     */
+    fun badged(): List<Person> { val (own, rows) = lock.withLock { q.streamers().executeAsList().toHashSet() to q.badged().executeAsList() }; return rows.groupBy { it.user_id }.values.map { l -> val by = l.sortedByDescending { it.last_at }
+        fun <T : Any> newest(f: (Viewer) -> T?) = by.firstNotNullOfOrNull(f)
+        Person(by[0].user_id, newest { it.handle }, newest { it.nickname }, newest { it.avatar_url }, Badges.decode(by[0].badges), by.size, by.sumOf { it.taps }, 0, 0, by.minOf { it.first_at }, by[0].last_at) }.filter { it.badges != Badges() && it.userId !in own } }
 
     fun topTappers(sessionId: String, n: Long = 10): List<Viewer> = lock.withLock { q.topTappers(sessionId, n).executeAsList() }
     /** The highest fan level of everybody in this streamer's fan club, as known before the LIVE [except]. */
@@ -343,8 +375,10 @@ class LiveStore(
     fun mark(sessionId: String): String = lock.withLock { "${q.recoverableCount(sessionId, EventType.RECOVERABLE).executeAsOne()}.${q.lastStampIn(sessionId).executeAsOne().MAX ?: 0}" }
     /** Takes over who was there and when. Taps are left out: each side adds them up from the likes themselves. */
     fun mergeSeen(sessionId: String, rows: List<Viewer>) { val s = session(sessionId) ?: return; val earliest = (s.live_started_at ?: (s.first_monitored - 24 * HOUR)) - 5 * 60_000
+        val time = { t: Long -> t in earliest..(clock() + HOUR) }
         val good = rows.filter { it.user_id.length in 1..40 && it.user_id.all(Char::isDigit) && it.user_id != "0" && it.first_at in earliest..it.last_at && it.last_at <= clock() + HOUR && it.level in 0..1_000 }
-        if (good.isNotEmpty()) write { putSeen(sessionId, good.associate { it.user_id to Seen(it.first_at, it.last_at, it.handle?.take(80), it.nickname?.take(80), it.avatar_url?.takeIf { a -> a.startsWith("https://") && a.length < 1_000 }, Badges.decode(it.badges?.take(80)).copy(fanLevel = it.level.toInt().takeIf { l -> l > 0 }), 0) }) } }
+        if (good.isNotEmpty()) write { putSeen(sessionId, good.associate { it.user_id to Seen(it.first_at, it.last_at, it.handle?.take(80), it.nickname?.take(80), it.avatar_url?.takeIf { a -> a.startsWith("https://") && a.length < 1_000 }, Badges.decode(it.badges?.take(80)).copy(fanLevel = it.level.toInt().takeIf { l -> l > 0 }), 0,
+            Signs(yes = it.yes_first?.takeIf(time), yesTo = it.yes_last?.takeIf(time), no = it.no_last?.takeIf(time))) }) } }
 
     /** Throws away everything derived and computes it again from the events. */
     fun rebuild(sessionId: String) = write {
@@ -478,7 +512,7 @@ class LiveStore(
         SessionStats(
             t.gifters, t.gifts?.toLong() ?: 0, t.coins?.toLong() ?: 0, t.unknown_tx?.toLong() ?: 0,
             q.guestGiftCount(sessionId).executeAsOne().SUM?.toLong() ?: 0,
-            n[EventType.FOLLOW], n[EventType.SHARE], n[EventType.SUBSCRIBE], n[EventType.SUPER_FAN],
+            n[EventType.FOLLOW]?.let { q.newFollowers(sessionId).executeAsOne() }, n[EventType.SHARE], n[EventType.SUBSCRIBE], n[EventType.SUPER_FAN],
             q.maxCounter(sessionId, EventType.LIKE).executeAsOne().MAX, q.sumLocalLikes(sessionId).executeAsOne().SUM?.toLong(),
             q.latestCounter(sessionId, EventType.VIEWERS).executeAsOneOrNull(), q.maxCounter(sessionId, EventType.VIEWERS).executeAsOne().MAX,
             q.probableCount(sessionId).executeAsOne(),
@@ -524,7 +558,7 @@ class LiveStore(
 
     companion object {
         const val ACTIVE = "ACTIVE"; const val SUSPENDED = "SUSPENDED"; const val ENDED = "ENDED"; const val INTERRUPTED = "INTERRUPTED"
-        const val UNKNOWN_USER = "?"; private const val FILL = "viewers_filled"; private const val DELETED = "deleted_lives"
+        const val UNKNOWN_USER = "?"; private const val FILL = "viewers_filled"; private const val FOLLOWS = "follows_filled"; private const val DELETED = "deleted_lives"
         const val HOUR = 3_600_000L
         /** Several people in one comment, or added in one go, keep their order. */
         private const val PLACES = 1_000L

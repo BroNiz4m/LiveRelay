@@ -31,7 +31,7 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
                     max, digests(store.read { q -> q.syncKeys(id, max, EventType.RECOVERABLE).executeAsList().map { it.event_key to it.server_time } }),
                 ))
             }
-            "SEEN" -> { val rows = store.seenAfter(id, m.after, SEEN_PAGE + 1L); Msg("SEEN", seen = rows.take(SEEN_PAGE).map { SeenRow(it.user_id, it.first_at, it.last_at, it.handle, it.nickname, it.avatar_url, it.badges, it.level, it.stamp) }, more = rows.size > SEEN_PAGE) }
+            "SEEN" -> { val rows = store.seenAfter(id, m.after, SEEN_PAGE + 1L); Msg("SEEN", seen = rows.take(SEEN_PAGE).map { SeenRow(it.user_id, it.first_at, it.last_at, it.handle, it.nickname, it.avatar_url, it.badges, it.level, it.stamp, it.yes_first, it.yes_last, it.no_last) }, more = rows.size > SEEN_PAGE) }
             "PULL" -> page(store.read { it.syncEvents(id, m.after, m.upTo, EventType.RECOVERABLE, pageEvents + 1).executeAsList().map { r -> Wire(r.seq, r.body) } })
             else -> page(store.read { it.syncBucket(id, m.bucket, m.bucket + BUCKET_MS, m.after, m.upTo, EventType.RECOVERABLE, pageEvents + 1).executeAsList().map { r -> Wire(r.seq, r.body) } })
         }
@@ -110,7 +110,7 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
     suspend fun pullSeen(roomId: String, peerId: String, peerEpoch: String, ask: suspend (Msg) -> Msg) {
         val id = store.sessionId(roomId); val name = "$SEEN_AT$peerId:$roomId"; val (epoch, at) = store.setting(name)?.split('|')?.takeIf { it.size == 2 } ?: listOf(peerEpoch, "0"); var after = if (epoch == peerEpoch) at.toLongOrNull() ?: 0 else 0
         do { val r = ask(Msg("SEEN", room = roomId, mode = store.mode.name, after = after)); val rows = r.seen.orEmpty(); if (rows.isEmpty()) break
-            store.mergeSeen(id, rows.map { app.liverelay.db.Viewer(id, it.id, it.handle, it.name, it.avatar, it.badges, it.level, it.from, it.to, 0, 0) })
+            store.mergeSeen(id, rows.map { app.liverelay.db.Viewer(id, it.id, it.handle, it.name, it.avatar, it.badges, it.level, it.from, it.to, 0, 0, null, null, it.yes, it.yesTo, it.no) })
             val last = rows.maxOf { it.stamp }; if (last <= after) break; after = last; store.putSetting(name, "$peerEpoch|$after")
         } while (r.more)
     }

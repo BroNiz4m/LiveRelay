@@ -1,0 +1,7 @@
+-- 7 to 8: whether somebody follows the streamer. Only adds columns; LiveStore.fillFollows reads what is still known about the LIVEs already recorded.
+ALTER TABLE viewer ADD COLUMN follow_first INTEGER;
+ALTER TABLE viewer ADD COLUMN follow_last INTEGER;
+ALTER TABLE viewer ADD COLUMN yes_first INTEGER;
+ALTER TABLE viewer ADD COLUMN yes_last INTEGER;
+ALTER TABLE viewer ADD COLUMN no_last INTEGER;
+CREATE INDEX viewer_follow ON viewer(session_id, follow_first) WHERE follow_first IS NOT NULL;

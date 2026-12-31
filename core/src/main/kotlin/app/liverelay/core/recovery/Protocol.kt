@@ -56,7 +56,9 @@ import java.util.concurrent.atomic.AtomicLong
 /** A LIVE that is over. [mark] changes when there is more to fetch from it than before. */
 @Serializable data class Past(val room: String, val mark: String)
 /** When somebody was in a LIVE, and the newest that is known about them. */
-@Serializable data class SeenRow(val id: String, val from: Long, val to: Long, val handle: String? = null, val name: String? = null, val avatar: String? = null, val badges: String? = null, val level: Long = 0, val stamp: Long = 0)
+@Serializable data class SeenRow(val id: String, val from: Long, val to: Long, val handle: String? = null, val name: String? = null, val avatar: String? = null, val badges: String? = null, val level: Long = 0, val stamp: Long = 0,
+    /** First and last time they were seen following the streamer, and last time they were seen not following. Since 1.12.0. */
+    val yes: Long? = null, val yesTo: Long? = null, val no: Long? = null)
 
 class PeerError(message: String) : Exception(message)
 

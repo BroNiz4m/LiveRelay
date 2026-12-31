@@ -115,8 +115,15 @@ CREATE TABLE viewer (
   last_at INTEGER NOT NULL,
   taps INTEGER NOT NULL,
   stamp INTEGER NOT NULL,
+  -- When they pressed Follow, and when TikTok said that they follow or do not follow the streamer. NULL: never.
+  follow_first INTEGER,
+  follow_last INTEGER,
+  yes_first INTEGER,
+  yes_last INTEGER,
+  no_last INTEGER,
   PRIMARY KEY (session_id, user_id)
 );
+CREATE INDEX viewer_follow ON viewer(session_id, follow_first) WHERE follow_first IS NOT NULL;
 CREATE INDEX viewer_taps ON viewer(session_id, taps);
 CREATE INDEX viewer_user ON viewer(user_id);
 CREATE INDEX viewer_stamp ON viewer(session_id, stamp);
@@ -426,6 +433,27 @@ eventsWithUser:
 SELECT seq, session_id, body FROM event WHERE seq > ? AND seq <= ? AND user_id IS NOT NULL ORDER BY seq LIMIT ?;
 recoverableCount:
 SELECT COUNT(*) FROM event WHERE session_id = ? AND provenance = 'LOCAL' AND type IN ?;
+-- New followers of one LIVE. Everybody counts once, however often they press Follow. Not counted: who was a follower before,
+-- in this LIVE or an earlier one of the same streamer, and who was seen without following since. TikTok's messages about one
+-- moment come in any order, so five seconds decide nothing.
+newFollowers:
+SELECT COUNT(*) FROM viewer v WHERE v.session_id = :id AND v.follow_first IS NOT NULL
+  AND (v.yes_first IS NULL OR v.yes_first >= v.follow_first - 5000)
+  AND (v.no_last IS NULL OR v.no_last <= v.follow_last + 5000 OR v.no_last <= COALESCE(v.yes_last, 0))
+  AND NOT EXISTS (SELECT 1 FROM viewer o WHERE o.user_id = v.user_id AND o.session_id != v.session_id AND (o.yes_first < v.follow_first OR o.follow_first < v.follow_first)
+    AND o.session_id IN (SELECT s.id FROM session s WHERE lower(s.streamer_handle) = (SELECT lower(h.streamer_handle) FROM session h WHERE h.id = :id)));
+followedBefore:
+SELECT COUNT(*) FROM event WHERE session_id = ? AND type = 'FOLLOW' AND user_id = ? AND provenance = 'LOCAL' AND server_time < ?;
+followEvents:
+SELECT session_id, body FROM event WHERE type = 'FOLLOW' AND user_id IS NOT NULL;
+lastRawId:
+SELECT MAX(id) FROM raw_frame;
+rawWithFollows:
+SELECT id, session_id, method, payload, received_at FROM raw_frame WHERE id > ? AND id <= ? AND method IN ('WebcastMemberMessage', 'WebcastChatMessage', 'WebcastLikeMessage', 'WebcastSocialMessage') ORDER BY id LIMIT ?;
+-- Everybody who ever had a badge in a LIVE of the streamer recorded last, once for each LIVE.
+badged:
+SELECT * FROM viewer WHERE user_id IN (SELECT b.user_id FROM viewer b WHERE b.badges IS NOT NULL)
+  AND session_id IN (SELECT s.id FROM session s WHERE lower(s.streamer_handle) = (SELECT lower(n.streamer_handle) FROM session n ORDER BY n.first_monitored DESC LIMIT 1));
 deleteViewersFor:
 DELETE FROM viewer WHERE session_id = ?;
 
@@ -518,6 +546,9 @@ getSetting:
 SELECT value FROM setting WHERE name = ?;
 putSetting:
 INSERT OR REPLACE INTO setting(name, value) VALUES (?, ?);
+-- What a paired app was asked before, so that it is asked for everything again.
+forgetAsked:
+DELETE FROM setting WHERE name LIKE 'seen_at:%' OR name LIKE 'past_lives:%';
 deleteSetting:
 DELETE FROM setting WHERE name = ?;
 putRecent:

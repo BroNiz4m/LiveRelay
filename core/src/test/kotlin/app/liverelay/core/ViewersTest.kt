@@ -44,9 +44,48 @@ class ViewersTest {
         pc.live("7000000000000000013", T0 + 50 * min, over = false, m = listOf(f.join(u[4], T0 + 51 * min))); l.aAsks(); assertNull(phone.session(phone.sessionId("7000000000000000013")))
     }
     @Test fun `nonsense about viewers changes nothing`() { val s = memoryStore(); val id = s.live(r2, T0, m = second()); val before = s.people(id)
-        fun row(user: String = "5", from: Long = T0, to: Long = T0 + 1, level: Long = 1) = app.liverelay.db.Viewer(id, user, "h", "n", "http://x", "FAN:1", level, from, to, 9_999, 1)
+        fun row(user: String = "5", from: Long = T0, to: Long = T0 + 1, level: Long = 1) = app.liverelay.db.Viewer(id, user, "h", "n", "http://x", "FAN:1", level, from, to, 9_999, 1, 1, 2, T0 + day, 3, T0 + day)
         s.mergeSeen(id, listOf(row("x"), row(""), row("0"), row(from = 5), row(from = T0 + 9), row(to = T0 + day), row(level = -1))); assertEquals(before, s.people(id))
-        s.mergeSeen(id, listOf(row())); val new = s.people(id).single { it.userId == "5" }; assertEquals(0, new.taps, "taps are added up from the likes alone"); assertNull(new.avatar)
+        s.mergeSeen(id, listOf(row())); val new = s.people(id).single { it.userId == "5" }; assertEquals(0, new.taps, "taps are added up from the likes alone"); assertNull(new.avatar); assertNull(s.stats(id).follows)
+    }
+
+    private fun says(n: Int, s: Int?, m: SimFactory.(SimUser) -> RawMessage): RawMessage { if (s == null) f.following.remove(u[n].id) else f.following[u[n].id] = s; return f.m(u[n]) }
+    @Test fun `TikTok says who follows in joins, comments and likes only`() { fun of(s: Int?, m: SimFactory.(SimUser) -> RawMessage) = ev(says(1, s, m)).user!!.follows
+        assertEquals(listOf(false, true, true, null), listOf(0, 1, 2, null).map { of(it) { u -> join(u) } }); assertEquals(true, of(1) { chat(it, "hai") }); assertEquals(false, of(0) { like(it, 5, 5) }); assertEquals(true, of(2) { share(it) })
+        // A gift carries other numbers there, and a follow what was true before it.
+        assertNull(of(1) { gift(it, SimFactory.ROSE) }); assertNull(of(0) { follow(it) })
+    }
+    @Test fun `a new follower counts once, and only as long as they follow`() { val s = memoryStore(); val id = s.live(r2, T0, over = false, m = listOf(f.join(u[1], T0))); var t = T0; fun after(vararg m: RawMessage): Long? { s.feed(id, m.toList()); return s.stats(id).follows }
+        fun follow(n: Int) = says(n, 0) { follow(it, t) }
+        fun yes(n: Int) = says(n, 1) { join(it, t) }
+        fun no(n: Int) = says(n, 0) { like(it, 1, 1, t) }
+        fun step() { t += min }
+        assertNull(s.stats(id).follows, "nobody has pressed it"); step(); assertEquals(1, after(follow(1))); repeat(20) { step(); assertEquals(1, after(follow(1)), "the same person again and again") }
+        step(); assertEquals(0, after(no(1)), "seen without following"); step(); assertEquals(1, after(follow(1)), "and back again"); step(); assertEquals(1, after(yes(1))); step(); assertEquals(0, after(no(1)))
+        step(); after(yes(3)); step(); assertEquals(0, after(no(3), follow(3)), "a follower who left and came back is not new")
+        // Messages about one moment come in any order.
+        step(); assertEquals(1, after(follow(4), says(4, 0) { like(it, 1, 1, t + 3_000) })); step(); assertEquals(1, after(yes(4))); step(); assertEquals(2, after(says(6, 1) { like(it, 1, 1, t - 2_000) }, follow(6))); assertEquals(2, after(says(7, 1) { join(it, t) }), "a follower who only looks in")
+    }
+    @Test fun `a follower of an earlier LIVE is not new in a later one`() { val s = memoryStore(); val a = s.live(r1, T0 - day, m = listOf(f.follow(u[1], T0 - day + min), says(3, 1) { join(it, T0 - day + min) }, says(4, 0) { join(it, T0 - day + min) }))
+        val b = s.live(r2, T0, m = listOf(1, 3, 4, 5).map { n -> says(n, 0) { follow(it, T0 + n * min) } }); assertEquals(1L to 2L, s.stats(a).follows to s.stats(b).follows)
+        // Somebody else's LIVE says nothing about this streamer.
+        val o = s.openSession("7000000000000000019", "other", "77", null, T0 + 60 * min); val span = s.openSpan(o, T0 + 60 * min); s.feed(o, listOf(f.follow(u[1], T0 + 61 * min))); s.closeSpan(span, T0 + 62 * min, "END"); assertEquals(1, s.stats(o).follows)
+    }
+    @Test fun `both devices come to the same number of new followers`() = runBlocking<Unit> {
+        val all = (0..40).flatMap { n -> val t = T0 + n * 40_000L; when (n % 5) { 0 -> listOf(says(n, 1) { join(it, t) }, says(n, 0) { follow(it, t + 20_000) }); 1 -> listOf(says(n, 0) { follow(it, t) }, says(n, 0) { chat(it, "x", t + 20_000) }); 2 -> listOf(says(n, 0) { follow(it, t) }, says(n, 1) { join(it, t + 30_000) }); 3 -> listOf(says(n, 0) { follow(it, t) }, says(n, 0) { join(it, t + 9_000) }, says(n, 0) { follow(it, t + 25_000) }); else -> listOf(says(n, 0) { join(it, t) }) } }
+        val whole = memoryStore("w"); whole.live(r2, T0, m = all); val right = whole.stats(whole.sessionId(r2)).follows; assertEquals(16, right)
+        val pc = memoryStore("pc"); val phone = memoryStore("phone"); pc.live(r2, T0, m = all.filterIndexed { i, _ -> i % 3 != 0 }.reversed()); phone.live(r2, T0, m = all.filterIndexed { i, _ -> i % 3 != 1 }.shuffled(kotlin.random.Random(4))); val l = Link(phone, pc)
+        l.aAsks(); l.bAsks(); assertEquals(listOf(right, right), listOf(phone, pc).map { it.stats(it.sessionId(r2)).follows }); repeat(3) { l.aAsks(); l.bAsks() }; l.asked = 0; l.aAsks(); l.bAsks(); assertEquals(2, l.asked)
+    }
+    @Test fun `a follow is announced once in a LIVE, also after a restart`() { val told = ArrayList<AlertOutcome>(); val s = memoryStore(); val id = s.live(r2, T0, over = false, m = listOf(f.follow(u[1], T0 + min))); fun engine() = AlertEngine(AlertConfig(), followedBefore = s::followedBefore) { _, _, o, _ -> told += o }
+        var e = engine(); fun press(n: Int, t: Long) { val m = f.follow(u[n], t); s.feed(id, listOf(m)); e.offer(ev(m, r2)) }
+        press(1, T0 + 2 * min); assertEquals(listOf(AlertOutcome.SUPPRESSED_COOLDOWN), told); assertTrue(e.cards.value.isEmpty()); press(3, T0 + 3 * min); assertEquals(1, e.cards.value.size); e = engine(); press(3, T0 + 4 * min); assertTrue(e.cards.value.isEmpty()); press(4, T0 + 5 * min); assertEquals(1, e.cards.value.size)
+    }
+    @Test fun `people with a badge are listed by the newest LIVE they were in`() { val s = memoryStore(); val mod = Badges(moderator = true)
+        fun u(id: Long, b: Badges) = SimUser(id, "h$id", "N$id", b)
+        s.live(r1, T0 - day, m = listOf(f.join(u(1, mod), T0 - day + 1), f.join(u(2, mod), T0 - day + 2), f.join(u(3, Badges(fanLevel = 5)), T0 - day + 3), f.join(u(9, Badges()), T0 - day + 4)))
+        s.live(r2, T0, m = listOf(f.join(u(1, Badges()), T0 + 1), f.chat(u(3, Badges(superFan = true, fanLevel = 6)), "hai", T0 + 2), f.join(u(4, Badges(subscriber = true)), T0 + 3)))
+        assertEquals(mapOf("2" to mod, "3" to Badges(superFan = true, fanLevel = 6), "4" to Badges(subscriber = true)), s.badged().associate { it.userId to it.badges }); assertEquals(2, s.badged().single { it.userId == "3" }.lives)
     }
 
     @Test fun `New Top 1 is somebody else, from 100 coins, once a minute, and by what happens live`() {

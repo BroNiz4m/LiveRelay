@@ -22,6 +22,9 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
     val users = List(5000) { SimUser(6_900_000_000_000_000_000L + it, "sim_user_$it", NAMES[it % NAMES.size] + if (it < NAMES.size) "" else " $it",
         Badges(superFan = it % 9 == 2, subscriber = it % 13 == 5, moderator = it == 7, fanLevel = if (it % 3 == 2) 1 + it % 30 else null)) }
 
+    /** Whether somebody follows the streamer: 0 no, 1 yes. Whoever is missing says nothing about it. */
+    val following = HashMap<Long, Int>()
+
     fun nextGroup() = group++
     private fun raw(method: String, time: Long, build: PbWriter.(PbWriter.() -> Unit) -> Unit): RawMessage {
         val id = msg++
@@ -32,6 +35,7 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
         long(1, u.id); str(3, u.nickname); str(38, u.handle); val b = u.badges
         fun badge(scene: Int, picture: String, level: Int? = null) = msg(64) { int(1, 1); int(3, scene); level?.let { l -> msg(12) { str(5, "$l") } }; msg(20) { msg(2) { str(1, "https://simulated.invalid/$picture.png") } } }
         if (b.moderator) badge(1, "moderator"); if (b.subscriber) badge(4, "sub_1"); b.fanLevel?.let { badge(10, "fans_level", it) }; if (b.superFan) badge(10, "superfan_badge")
+        following[u.id]?.let { s -> msg(22) { int(1, 25); if (s > 0) int(3, s) } }
     }
 
     fun gift(u: SimUser, g: SimGift, repeat: Int = 1, end: Boolean = !g.streakable, groupId: Long? = nextGroup(), time: Long = now(), groupCount: Int = 1) =
@@ -103,12 +107,14 @@ class SimConnector(private val eventsPerSecond: Double, private val dropAfterSec
     private fun random(): List<RawMessage> = with(factory) {
         // Every third invented user is a fan. In a real LIVE they are rare, and each of them is announced.
         val n = (rnd.nextDouble() * rnd.nextDouble() * 400).toInt(); val u = users[if (n % 3 == 2 && rnd.nextInt(8) != 0) n - 2 else n]
+        // Half of them follow already. Some press Follow again and again.
+        val f = following.getOrPut(u.id) { n / 3 % 2 }
         when (rnd.nextInt(100)) {
             in 0..34 -> { val n = rnd.nextInt(1, 40); likes += n; listOf(like(u, n, likes)) }
             in 35..54 -> listOf(chat(u, "Hello!"))
             in 55..69 -> listOf(join(u))
             in 70..77 -> listOf(viewers(150L + rnd.nextInt(60)))
-            in 78..84 -> listOf(follow(u))
+            in 78..84 -> { following[u.id] = 0; val away = if (f > 0) listOf(join(u)) else emptyList(); (away + follow(u)).also { following[u.id] = 1 } }
             in 85..88 -> listOf(share(u))
             89 -> listOf(if (rnd.nextBoolean()) subscribe(u) else superFan(u))
             in 90..96 -> streak(u, if (rnd.nextInt(4) == 0) SimFactory.FINGER_HEART else SimFactory.ROSE, rnd.nextInt(1, 12), stepMs = 20)

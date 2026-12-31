@@ -126,7 +126,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         init { store.helpers = { settings.value.playerHelpers }; store.serverOffset = { monitor.state.value.serverOffset } }
         val monitor: Monitor = Monitor(store, connector, bg, diag)
         internal val watch = if (mode != Mode.PRODUCTION) GuestWatch() else GuestWatch(store.setting(GUESTS_TOLD)?.let { runCatching { LiveJson.decodeFromString(TOLD_AT, it) }.getOrNull() }.orEmpty()) { store.putSetting(GUESTS_TOLD, LiveJson.encodeToString(TOLD_AT, it)) }
-        val alerts = AlertEngine(AlertConfig(), slots = ::places) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
+        val alerts = AlertEngine(AlertConfig(), slots = ::places, followedBefore = store::followedBefore) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
         internal val firsts = LiveWatch({ places(AlertKind.TOP) }, { places(AlertKind.TAPPER) }, { team.goal(it.takeIf { mode == Mode.PRODUCTION }) },
             if (mode != Mode.PRODUCTION) Led() else store.setting(LED)?.let { runCatching { LiveJson.decodeFromString(Led.serializer(), it) }.getOrNull() } ?: Led()) { if (mode == Mode.PRODUCTION) store.putSetting(LED, LiveJson.encodeToString(Led.serializer(), it)) }
         private fun places(k: AlertKind): List<Place> { val id = monitor.state.value.sessionId ?: return emptyList(); return if (k == AlertKind.TOP) store.top(id, 2).map { Place(it.user_id, it.displayName, it.total_coins) } else store.topTappers(id, 3).map { Place(it.user_id, it.displayName, it.taps) } }
@@ -493,7 +493,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch(Dispatchers.IO) { passSociabuzz() }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() }; production.store.forgetLostPlayers() }
         // Everybody in the LIVEs of older versions first, so that the paired app is told about them at once. In a very long history it goes on beside the connection.
-        bg.launch(Dispatchers.IO) { val all = launch { while (production.store.fillViewers()) yield() }; withTimeoutOrNull(10_000) { all.join() }; peers.start() }
+        bg.launch(Dispatchers.IO) { val all = launch { while (production.store.fillViewers()) yield(); while (production.store.fillFollows()) yield() }; withTimeoutOrNull(10_000) { all.join() }; peers.start() }
         bg.launch { sociabuzz.fresh.collect { d -> runCatching { donated(d) }.onFailure { diag.warn("sociabuzz", "Pop-up: ${it.javaClass.simpleName}") } } }; sociabuzz.start()
         val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
         update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
@@ -573,6 +573,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         if (s.tell) l.alerts.arrival(s.kind, name, u.avatar, u.id, e.roomId, e.key, s.joined, s.level, s.reached) }
     /** The newest guest, as an example of how it looks. Nothing is stored. */
     private fun guestExample(): Pair<String, String?> = guests.value.firstOrNull()?.let { g -> came.value[g.handle]?.let { c -> c.name?.let { it to c.avatar } } ?: ("@${g.handle}" to null) } ?: ("Dato Amir" to null)
+    /**
+     * Who is known by a badge, each person once, in the highest kind. They come here by themselves. Special guests are left out:
+     * the streamer has put them on a list of their own.
+     */
+    fun badged(l: Lane): Map<AlertKind, List<Person>> { val on = guests.value.mapTo(HashSet()) { it.handle }; val ids = came.value.filterKeys { it in on }.values.mapNotNullTo(HashSet()) { it.userId }
+        return l.store.badged().filter { it.userId !in ids && it.handle?.lowercase() !in on }.sortedWith(compareByDescending<Person> { if (GuestWatch.kindOf(it.badges) == AlertKind.FAN_HERE) it.badges.fanLevel ?: 0 else 0 }.thenByDescending { it.lastAt }).groupBy { GuestWatch.kindOf(it.badges) ?: AlertKind.GUEST } - AlertKind.GUEST }
     /** Test: on the paired phone when it is there, because that is the screen of the LIVE. */
     fun testGuest(kind: AlertKind = AlertKind.GUEST) = bg.launch { val (name, avatar) = arrivalExample(kind); val level = LEVELS[kind]
         val r = if (platform.isHost) peers.showGuest(GuestAsk(name, avatar, kind.name.takeIf { kind != AlertKind.GUEST }, level)) else emptyList(); val there = r.filter { it.second == null }.map { it.first }

@@ -47,10 +47,11 @@ class Normalizer(private val deviceId: String) {
                     "share" in key -> EventType.SHARE
                     else -> return null
                 }
-                build(raw, m, roomId, type, user(m.msg(2)))
+                // A follow message still says what was true before it.
+                build(raw, m, roomId, type, user(m.msg(2), follows = type == EventType.SHARE))
             }
             "WebcastLikeMessage" -> parse().let { m ->
-                build(raw, m, roomId, EventType.LIKE, user(m.msg(5))).copy(likes = m.int(2) ?: 0, likeTotal = m.long(3))
+                build(raw, m, roomId, EventType.LIKE, user(m.msg(5), follows = true)).copy(likes = m.int(2) ?: 0, likeTotal = m.long(3))
             }
             "WebcastRoomUserSeqMessage" -> parse().let { m ->
                 build(raw, m, roomId, EventType.VIEWERS, null).copy(viewers = m.long(3) ?: 0, viewersTotal = m.long(7))
@@ -68,9 +69,9 @@ class Normalizer(private val deviceId: String) {
             "WebcastControlMessage" -> parse().let { m ->
                 build(raw, m, roomId, EventType.CONTROL, null).copy(action = m.int(2) ?: 0)
             }
-            "WebcastMemberMessage" -> parse().let { m -> build(raw, m, roomId, EventType.JOIN, user(m.msg(2))) }
+            "WebcastMemberMessage" -> parse().let { m -> build(raw, m, roomId, EventType.JOIN, user(m.msg(2), follows = true)) }
             "WebcastChatMessage" -> parse().let { m ->
-                build(raw, m, roomId, EventType.CHAT, user(m.msg(2), m.msg(18))).copy(text = m.str(3), stickers = m.all(13).mapNotNull { x -> val s = runCatching { Pb.parse(x).msg(2) }.getOrNull(); (s?.str(1) ?: s?.id(1))?.let { Sticker(it.take(40), image(s!!.msg(2))) } }.take(MAX_STICKERS).ifEmpty { null })
+                build(raw, m, roomId, EventType.CHAT, user(m.msg(2), m.msg(18), true)).copy(text = m.str(3), stickers = m.all(13).mapNotNull { x -> val s = runCatching { Pb.parse(x).msg(2) }.getOrNull(); (s?.str(1) ?: s?.id(1))?.let { Sticker(it.take(40), image(s!!.msg(2))) } }.take(MAX_STICKERS).ifEmpty { null })
             }
             else -> null
         }
@@ -78,8 +79,9 @@ class Normalizer(private val deviceId: String) {
 
     private fun image(i: Pb?): String? = i?.all(1)?.firstOrNull()?.toString(Charsets.UTF_8)?.takeIf { it.startsWith("https://") && it.length < 1000 }
 
-    /** [identity] is the short yes/no list TikTok adds to gifts and comments; the badges are on the user in every message. */
-    private fun user(u: Pb?, identity: Pb? = null): EventUser? = u?.id(1)?.let { id ->
+    /** [identity] is the short yes/no list TikTok adds to gifts and comments; the badges are on the user in every message.
+     * [follows]: whether this kind of message can be asked if they follow the streamer. In gifts the field says something else. */
+    private fun user(u: Pb?, identity: Pb? = null, follows: Boolean = false): EventUser? = u?.id(1)?.let { id ->
         val raw = u.all(64)
         val badges = raw.mapNotNull { b -> runCatching { Pb.parse(b) }.getOrNull() }
         val scenes = badges.mapNotNullTo(HashSet()) { it.int(3) }
@@ -90,6 +92,8 @@ class Normalizer(private val deviceId: String) {
             subscriber = identity?.bool(2) == true || SCENE_SUBSCRIBER in scenes || SCENE_NEW_SUBSCRIBER in scenes || u.msg(63)?.bool(7) == true,
             moderator = identity?.bool(5) == true || SCENE_MODERATOR in scenes,
             fanLevel = badges.filter { it.int(3) == SCENE_FAN_CLUB }.firstNotNullOfOrNull { b -> b.msg(12)?.str(5)?.toIntOrNull()?.takeIf { it > 0 } },
+            // 0 or nothing: no, 1: yes, 2: they follow each other.
+            follows = if (follows) u.msg(22)?.let { (it.int(3) ?: 0) > 0 } else null,
         )
     }
 

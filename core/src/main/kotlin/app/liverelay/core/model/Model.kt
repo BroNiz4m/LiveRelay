@@ -47,6 +47,8 @@ data class EventUser(
     val superFan: Boolean = false, val subscriber: Boolean = false, val moderator: Boolean = false,
     /** Fan club level; null when there is no fan club badge. */
     val fanLevel: Int? = null,
+    /** Whether they follow the streamer at this moment, as far as this message says so. */
+    val follows: Boolean? = null,
 ) {
     val badges: Badges get() = Badges(superFan, subscriber, moderator, fanLevel)
 }

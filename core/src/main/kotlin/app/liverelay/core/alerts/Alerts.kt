@@ -115,6 +115,7 @@ enum class AlertOutcome { PLAYED, SHOWN, SUPPRESSED_DISABLED, SUPPRESSED_COOLDOW
  */
 class AlertEngine(
     private var config: AlertConfig, private val clock: () -> Long = System::currentTimeMillis, private val slots: () -> Int = { 3 }, private val comboMs: Long = COMBO_MS,
+    /** Whether somebody pressed Follow earlier in this LIVE, for after a restart. */ private val followedBefore: (CanonicalEvent) -> Boolean = { false },
     private val onOutcome: (AlertKind, String?, AlertOutcome, String) -> Unit = { _, _, _, _ -> },
 ) {
     private class Streak(var count: Long = 0, var told: Long = 0, var ended: Boolean = false, var logged: Boolean = false, val played: MutableSet<String> = HashSet())
@@ -153,7 +154,7 @@ class AlertEngine(
         if (e.roomId != room) { if (room != null) forget(); room = e.roomId }
         when (kind) {
             AlertKind.GIFT -> gift(e)
-            AlertKind.FOLLOW -> if (on(kind, e)) { if (e.user?.id?.let { followed.add(it) } != false) person(e, kind, "f") else onOutcome(kind, e.key, AlertOutcome.SUPPRESSED_COOLDOWN, "followed before in this LIVE") }
+            AlertKind.FOLLOW -> if (on(kind, e)) { if (e.user?.id?.let { followed.add(it) && !followedBefore(e) } != false) person(e, kind, "f") else onOutcome(kind, e.key, AlertOutcome.SUPPRESSED_COOLDOWN, "followed before in this LIVE") }
             else -> if (on(kind, e) && firstThanks(e, kind)) person(e, kind, "s")
         }
         // In a rush the next tick does it; sorting a long queue for every event would only cost battery.

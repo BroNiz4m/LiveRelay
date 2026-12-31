@@ -1,6 +1,7 @@
 package app.liverelay.core.team
 
 import app.liverelay.core.alerts.AlertKind
+import app.liverelay.core.model.Badges
 import app.liverelay.core.model.CanonicalEvent
 import app.liverelay.core.model.EventType
 
@@ -27,7 +28,7 @@ class GuestWatch(told: Map<String, Long> = emptyMap(), private val save: (Map<St
         val level = u.fanLevel; val before = levels[u.id]; if (level != null && level > (before ?: 0)) levels[u.id] = level
         val joined = e.type == EventType.JOIN; if (!joined && e.type !in SIGNS) return null
         val h = u.handle?.lowercase()?.takeIf { it in guests } ?: ids[u.id]?.takeIf { it in guests }
-        val kind = when { h != null -> AlertKind.GUEST; u.superFan -> AlertKind.SUPER_HERE; u.moderator -> AlertKind.MOD_HERE; level != null -> AlertKind.FAN_HERE; else -> return null }
+        val kind = if (h != null) AlertKind.GUEST else kindOf(u.badges) ?: return null
         val who = h ?: "#${u.id}"; val here = "${e.roomId}@$who"; val risen = "L$level@$who"
         val last = told.filterKeys { it.substringAfter('@') == who }.values.maxOrNull() ?: 0; val lastJoin = if (joined) joins.put(who, e.serverTime) ?: 0 else 0
         val reached = level != null && before != null && level > before && risen !in told
@@ -39,6 +40,9 @@ class GuestWatch(told: Map<String, Long> = emptyMap(), private val save: (Map<St
         return Sight(kind, h, joined, tell, level, reached)
     }
 
-    companion object { const val QUIET_MS = 30 * 60_000L; const val REJOIN_MS = 30_000L
+    companion object {
+        /** The highest of the three kinds that TikTok's badges make somebody. */
+        fun kindOf(b: Badges): AlertKind? = when { b.superFan -> AlertKind.SUPER_HERE; b.moderator -> AlertKind.MOD_HERE; b.fanLevel != null -> AlertKind.FAN_HERE; else -> null }
+        const val QUIET_MS = 30 * 60_000L; const val REJOIN_MS = 30_000L
         private val SIGNS = setOf(EventType.CHAT, EventType.LIKE, EventType.GIFT, EventType.FOLLOW, EventType.SHARE, EventType.SUBSCRIBE, EventType.SUPER_FAN) }
 }

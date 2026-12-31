@@ -89,11 +89,11 @@ import kotlinx.coroutines.*
 private fun figures(s: Snapshot, more: Boolean): List<Figure> { val x = s.stats
     return listOf(
         Figure("Gift coin value", Fmt.n(x?.giftCoins), Icons.Coin, "Not revenue" + (x?.unknownValueGifts?.takeIf { it > 0 }?.let { " · $it without a known price" } ?: "")),
-        Figure("Unique gifters", Fmt.n(x?.uniqueGifters), Icons.Groups)) + (if (more) listOf(Figure("Follows", Fmt.n(x?.follows), Icons.PersonAdd), Figure("Gifts", Fmt.n(x?.giftCount), Icons.CardGiftcard)) else emptyList()) + listOf(
+        Figure("Unique gifters", Fmt.n(x?.uniqueGifters), Icons.Groups)) + (if (more) listOf(Figure("New followers", Fmt.n(x?.follows), Icons.PersonAdd), Figure("Gifts", Fmt.n(x?.giftCount), Icons.CardGiftcard)) else emptyList()) + listOf(
         Figure("Viewers", if (s.recording) Fmt.n(x?.viewers) else "—", Icons.Visibility, x?.viewersPeak?.let { "Peak ${Fmt.n(it)}" }),
         Figure("Duration", Fmt.dur(s.durationMs), Icons.History, s.until?.let { "Stopped at ${Fmt.clock(it)}" } ?: if (s.session != null && s.session!!.live_started_at == null) "since recording began" else null)) }
 private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val x = s.stats
-    return (if (all) listOf("Gifts" to Fmt.n(x?.giftCount), "Follows" to Fmt.n(x?.follows)) else emptyList()) + listOf("Shares" to Fmt.n(x?.shares), "Likes" to Fmt.n(x?.likesRoomTotal), "Subscribers" to Fmt.n(x?.subscriptions), "New Super Fans" to Fmt.n(x?.superFans)) + listOfNotNull(x?.guestGifts?.takeIf { it > 0 }?.let { "Gifts to guests" to Fmt.n(it) }) }
+    return (if (all) listOf("Gifts" to Fmt.n(x?.giftCount), "New followers" to Fmt.n(x?.follows)) else emptyList()) + listOf("Shares" to Fmt.n(x?.shares), "Likes" to Fmt.n(x?.likesRoomTotal), "Subscribers" to Fmt.n(x?.subscriptions), "New Super Fans" to Fmt.n(x?.superFans)) + listOfNotNull(x?.guestGifts?.takeIf { it > 0 }?.let { "Gifts to guests" to Fmt.n(it) }) }
 
 private const val NO_MODS = "What moderators write appears here."
 @OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openModerators: () -> Unit, openSessions: () -> Unit) {
