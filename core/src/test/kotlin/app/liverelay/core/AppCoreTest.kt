@@ -5,6 +5,7 @@ import app.liverelay.core.app.*
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
 import app.liverelay.core.players.PlayerQueue
+import app.liverelay.core.recovery.ChatState
 import app.liverelay.core.recovery.RelayDialer
 import app.liverelay.core.sim.*
 import app.liverelay.core.update.*
@@ -121,6 +122,20 @@ class AppCoreTest {
             pp.popupsSeen = false; refused("not allowed"); pp.popupsSeen = true; phone.saveAlerts { it.copy(comment = it.comment.copy(enabled = false)) }; refused("switched off on Redmi"); phone.saveAlerts { it.copy(comment = it.comment.copy(enabled = true)) }
             phone.disconnect(); phone.monitorState.first { !it.recording }; refused("not recording this LIVE"); phone.peers.stop(); pc.peers.peers.first { l -> l.none { it.online } }; refused("not connected")
             assertEquals(0, pc.production.store.read { it.recentDeliveries(50).executeAsList() }.count { d -> AlertKind.ARRIVALS.none { it.name == d.kind } }, "a highlight is no alert")
+        } finally { s.cancel() } } }
+    @Test fun `the switch on the computer puts comments on the phone, and the computer sees what became of it`() = runBlocking<Unit> { withTimeout(40_000) {
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
+            val lp = SimConnector(0.0, seed = 5); val pp = FakePlatform(live = lp, deviceName = "Redmi"); val phone = AppCore(pp, s).also { it.start() }; val pc = AppCore(FakePlatform(live = SimConnector(0.0, seed = 5), name = "windows", isHost = true, deviceName = "MY-PC"), s).also { it.start() }
+            phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code()); suspend fun there(c: ChatState) { pc.peers.peers.first { l -> l.any { it.online && it.health?.beat?.chat == c.name } } }
+            assertFalse(phone.chatOn.value); there(ChatState.OFF); assertNull(phone.chat.value); pc.setChat(true); phone.chatOn.first { it }; there(ChatState.WAITING); assertNull(phone.chat.value, "no LIVE yet")
+            // A LIVE begins: what was just said is there, and only on the phone.
+            phone.connect("@streamer"); phone.monitorState.first { it.phase == Phase.CONNECTED }; there(ChatState.SHOWN); val f = SimFactory(5, 7_000_000_000_000_000_005L); lp.inject(f.users.drop(20).take(6).mapIndexed { i, u -> f.chat(u, "komen $i") })
+            assertEquals(listOf("komen 2", "komen 3", "komen 4", "komen 5"), phone.chat.first { it?.lines?.lastOrNull()?.text == "komen 5" }!!.lines.map { it.text }); assertNull(pc.chat.value)
+            // The streamer folds them; off and on again brings them back in full.
+            phone.foldChat(true); there(ChatState.FOLDED); assertTrue(pc.chatOn.value); val began = System.nanoTime(); pc.setChat(false); phone.chat.first { it == null }; println("COMMENTS off on the phone after ${(System.nanoTime() - began) / 1_000_000} ms"); there(ChatState.OFF); pc.setChat(true); assertEquals("komen 5", phone.chat.first { it != null && !it.folded }!!.lines.last().text); there(ChatState.SHOWN)
+            // The streamer has the same switch, and what the phone does not allow is said.
+            phone.setChat(false); pc.chatOn.first { !it }; pp.popupsSeen = false; phone.setChat(true); pc.chatOn.first { it }; there(ChatState.FORBIDDEN); pp.popupsSeen = true; phone.peers.stop(); pc.peers.peers.first { l -> l.none { it.online } }; pc.setChat(false); assertNotNull(phone.chat.value, "without a connection the phone keeps what it has")
+            phone.disconnect(); phone.chat.first { it == null }; assertTrue(phone.chatOn.value, "remembered for the next LIVE")
         } finally { s.cancel() } } }
     @Test fun `commands are found while a thousand people write at once`() = app(FakePlatform(live = SimConnector(0.0))) { a, p ->
         a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; val live = p.live as SimConnector; var n = 0; val waits = ArrayList<Long>()

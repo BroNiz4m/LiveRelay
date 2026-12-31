@@ -44,7 +44,7 @@ data class PopupPlace(val x: Float = 0.5f, val y: Float = 0f)
 data class PopupConfig(
     val enabled: Boolean = true, val upright: PopupPlace = PopupPlace(), val sideways: PopupPlace = PopupPlace(),
     val size: PopupSize = PopupSize.MEDIUM, val seconds: Int = 3, val opacity: Int = 80,
-    /** Gifts that have an animation in TikTok come up large first. */ val animate: Boolean = true,
+    /** The picture of a gift comes up large first. */ val animate: Boolean = true,
 ) {
     fun place(wide: Boolean) = if (wide) sideways else upright
     fun with(wide: Boolean, p: PopupPlace) = if (wide) copy(sideways = p) else copy(upright = p)
@@ -87,16 +87,17 @@ data class AlertConfig(
 data class GiftLine(val id: String, val name: String, val icon: String?, val count: Long, val coins: Int?) { val value: Long? get() = coins?.let { it * count } }
 
 /**
- * A gift for which TikTok plays an animation: its picture comes up large before the pop-up shows who sent it. TikTok's own
- * animation belongs to TikTok and is not used. [id] is a new one for every time it is shown. All times are milliseconds.
+ * The picture of a gift comes up large before the pop-up shows who sent it. TikTok's own animation belongs to TikTok and
+ * is not used. [id] is a new one for every time it is shown. All times are milliseconds.
  */
-data class GiftScene(val id: Long, val giftId: String, val icon: String?, val coins: Int?) {
-    /** 1 to 3: the dearer, the larger. */
-    val tier get() = when { (coins ?: 0) >= 1000 -> 3; (coins ?: 0) >= 500 -> 2; else -> 1 }
+data class GiftScene(val id: Long, val giftId: String, val icon: String?, val coins: Int?, /** One of the many cheap ones, of which TikTok does not say that they have an animation: only a short jump. */ val small: Boolean = false) {
+    /** 1 to 3: the dearer, the larger. 0 is a [small] one. */
+    val tier get() = when { small -> 0; (coins ?: 0) >= 1000 -> 3; (coins ?: 0) >= 500 -> 2; else -> 1 }
     /** The picture is large for so long, and then on its way to its place. */
-    val large get() = when (tier) { 3 -> 1_850L; 2 -> 1_350L; else -> 950L }
-    val length get() = large + LANDING
-    companion object { const val LANDING = 380L; /** The same gift of the same person is not made large again before. */ const val AGAIN = 10_000L }
+    val large get() = when (tier) { 3 -> 1_850L; 2 -> 1_350L; 1 -> 950L; else -> 300L }
+    val landing get() = if (small) 220L else LANDING
+    val length get() = large + landing
+    companion object { const val LANDING = 380L; /** From this price on a gift is no small one, whatever TikTok says. */ const val DEAR = 99; /** The same gift of the same person is not made large again before. */ const val AGAIN = 10_000L }
 }
 
 /** One pop-up: one person. [others] is how many more people it stands for when a rush is too big to show everyone. */
@@ -111,7 +112,7 @@ data class AlertCard(val id: String, val kind: AlertKind, val name: String, val 
     val rows: List<Place> = emptyList(),
     /** Of the like goal: the likes so far and the goal. It is reached when they are not fewer. */
     val likes: Long = 0, val goal: Long = 0,
-    /** Of a gift with an animation. */
+    /** Of a gift whose picture comes up large. */
     val scene: GiftScene? = null,
     /** Of a [AlertKind.TOP]. */
     val duel: Duel? = null,
@@ -305,13 +306,13 @@ class AlertEngine(
         if (combo) { x.kind = AlertKind.COMBO; x.count = run!!.count; x.until = now + comboMs; x.lasts = comboMs; if (config.combo.popup) x.popup = true } else if (big) x.kind = AlertKind.BIG_GIFT; if (rule.popup && !combo) x.popup = true
         if (place == "b") entries["g:$who"]?.let { it.count = run!!.count; it.until = now + comboMs; it.lastAt = now }
         x.lastAt = now; x.gifts[lineId] = GiftLine(lineId, g.name ?: "Gift ${g.id}", g.icon ?: x.gifts[lineId]?.icon, x.gifts[lineId]?.let { it.count + more } ?: n, g.coins)
-        if (g.animated && config.popup.animate) scene(x, GiftScene(order++, lineId, g.icon, g.coins), now)
+        if (config.popup.enabled && config.popup.animate) scene(x, GiftScene(order++, lineId, g.icon, g.coins, !g.animated && (g.coins ?: 0).toLong() * g.sendSize < GiftScene.DEAR), now)
         if (rule.enabled || own != null) sound(x, rule, if (big) AlertKind.BIG_GIFT else x.kind, e, s)
         if (combo) sound(x, config.combo, AlertKind.COMBO, e, null)
     }
-    /** One at a time: while one is running or waiting, only a dearer gift takes its place. */
+    /** One at a time: while one is running or waiting, only a dearer gift takes its place. A small one comes once, however many follow. */
     private fun scene(x: Entry, s: GiftScene, now: Long) { val old = x.scene?.takeIf { !x.up || now < x.sceneEnds }
-        if (old != null && s.tier <= old.tier || x.scenes[s.giftId]?.let { now - it < GiftScene.AGAIN } == true) return
+        if (old != null && s.tier <= old.tier || x.scenes[s.giftId]?.let { s.small || now - it < GiftScene.AGAIN } == true) return
         x.scenes[s.giftId] = now; x.scene = s; if (x.up) x.sceneEnds = now + s.length }
     private fun run(e: CanonicalEvent, more: Long, coins: Int?, now: Long): Run? { val id = e.user?.id ?: return null; if (runs.size > 300) runs.values.removeAll { now - it.last > comboMs }
         val r = runs[id]?.takeIf { now - it.last <= comboMs } ?: Run().also { runs[id] = it }; r.count += more; r.value += more * (coins ?: 0); r.last = now; return r }

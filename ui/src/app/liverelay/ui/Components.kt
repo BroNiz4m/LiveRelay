@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -74,9 +75,9 @@ val largeText: Boolean @Composable get() = LocalDensity.current.fontScale >= 1.3
 
 // -------------------------------------------------------------------- surfaces
 
-/** A card. [outlined] for one that stands on another card or holds a list. */
-@Composable fun Panel(modifier: Modifier = Modifier, color: Color = C.surface, outlined: Boolean = false, padding: PaddingValues = PaddingValues(16.dp), gap: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) { val shape = MaterialTheme.shapes.large
-    Column(modifier.fillMaxWidth().clip(shape).background(color).then(if (outlined) Modifier.border(1.dp, C.border, shape) else Modifier).padding(padding), verticalArrangement = Arrangement.spacedBy(gap), content = content) }
+/** A card of glass, coloured by [tint] when it says something special. */
+@Composable fun Panel(modifier: Modifier = Modifier, tint: Color = Color.Transparent, padding: PaddingValues = PaddingValues(16.dp), gap: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) =
+    Column(modifier.fillMaxWidth().glass(cardRadius, tint).padding(padding), verticalArrangement = Arrangement.spacedBy(gap), content = content)
 
 /** The pale square behind an icon at the start of a row. */
 @Composable fun Tile(icon: ImageVector, size: Int = 40, tint: Color = C.link, color: Color = C.surface2) = Tiled(size, color) { Icon(icon, null, Modifier.size((size * 0.52f).dp), tint = tint) }
@@ -87,7 +88,7 @@ enum class Tone { INFO, WARN, ERROR }
 @Composable fun Banner(text: String, tone: Tone, modifier: Modifier = Modifier, icon: ImageVector? = null, action: String? = null, button: Boolean = false, onAction: () -> Unit = {}, close: (() -> Unit)? = null) {
     val ink = when (tone) { Tone.INFO -> C.link; Tone.WARN -> C.warn; Tone.ERROR -> C.error }; val back = when (tone) { Tone.INFO -> C.infoBg; Tone.WARN -> C.warnBg; Tone.ERROR -> C.errorBg }
     val act: @Composable () -> Unit = { if (action != null) { if (button) Btn(action, onAction, color = C.raised) else TextBtn(action, onAction) } }
-    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(back).padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)) {
+    Column(modifier.fillMaxWidth().glass(if (LocalHost.current.isPhone) 20.dp else 17.dp, back.copy(alpha = 0.85f)).padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)) {
         Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) { Icon(icon, null, Modifier.size(20.dp), tint = ink); Spacer(Modifier.width(10.dp)) }
             Text(text, Modifier.weight(1f).padding(end = 8.dp).padding(vertical = 7.dp), color = ink, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -122,24 +123,23 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 
 // -------------------------------------------------------------------- buttons and fields
 
-@Composable fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, danger: Boolean = false, icon: ImageVector? = null, color: Color = C.tonal) =
-    Button(onClick, modifier.heightIn(min = if (LocalHost.current.isPhone) 44.dp else 38.dp), enabled, MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 15.dp, vertical = 7.dp),
-        colors = ButtonDefaults.buttonColors(if (danger) C.errorBg else if (primary) C.accent else color, if (danger) C.error else if (primary) C.onAccent else C.link, C.off, C.offText)) {
-        if (icon != null) { Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }; Text(text, textAlign = TextAlign.Center) }
+@Composable fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, danger: Boolean = false, icon: ImageVector? = null, color: Color = C.tonal) { val solid = primary && !danger && enabled; val ink = if (!enabled) C.offText else if (danger) C.error else if (primary) C.onAccent else C.link; val r = dropRadius
+    Row(modifier.minimumInteractiveComponentSize().heightIn(min = if (LocalHost.current.isPhone) 44.dp else 38.dp).drop(r, if (!enabled) C.off.copy(alpha = 0.8f) else if (danger) C.errorBg else if (primary) C.accent else color, solid, enabled).clip(RoundedCornerShape(r)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 17.dp, vertical = 7.dp), Arrangement.Center, Alignment.CenterVertically) {
+        if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = ink); Spacer(Modifier.width(8.dp)) }; Text(text, color = ink, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center) } }
 
 /** A choice that is only a word: Cancel, Undo, or the way to a longer list. */
 @Composable fun TextBtn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, more: Boolean = false) =
-    TextButton(onClick, modifier.heightIn(min = if (LocalHost.current.isPhone) 44.dp else 36.dp), enabled, MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp), colors = ButtonDefaults.textButtonColors(contentColor = C.link, disabledContentColor = C.offText)) { Text(text); if (more) Icon(Icons.ChevronRight, null, Modifier.padding(start = 2.dp).size(14.dp)) }
+    TextButton(onClick, modifier.heightIn(min = if (LocalHost.current.isPhone) 44.dp else 36.dp), enabled, RoundedCornerShape(dropRadius), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp), colors = ButtonDefaults.textButtonColors(contentColor = C.link, disabledContentColor = C.offText)) { Text(text); if (more) Icon(Icons.ChevronRight, null, Modifier.padding(start = 2.dp).size(14.dp)) }
 
-/** A square button with only an icon and a thin frame. */
-@Composable fun IconBtn(icon: ImageVector, about: String, onClick: () -> Unit) { val shape = MaterialTheme.shapes.small
-    Box(Modifier.size(if (LocalHost.current.isPhone) 44.dp else 38.dp).clip(shape).border(1.dp, C.border, shape).clickable(role = Role.Button, onClickLabel = about, onClick = onClick), contentAlignment = Alignment.Center) { Icon(icon, about, Modifier.size(20.dp), tint = C.link) } }
+/** A round drop with only an icon. */
+@Composable fun IconBtn(icon: ImageVector, about: String, onClick: () -> Unit) { val shape = CircleShape
+    Box(Modifier.size(if (LocalHost.current.isPhone) 44.dp else 38.dp).drop(22.dp, C.raised.copy(alpha = if (C.dark) 0.7f else 0.75f), false).clip(shape).clickable(role = Role.Button, onClickLabel = about, onClick = onClick), contentAlignment = Alignment.Center) { Icon(icon, about, Modifier.size(20.dp), tint = C.link) } }
 
 /** A text field with a small name above what was typed. */
 @Composable fun Field(value: String, change: (String) -> Unit, modifier: Modifier = Modifier, label: String? = null, hint: String = "", prefix: String = "", leading: ImageVector? = null, trailing: @Composable (() -> Unit)? = null, wrong: Boolean = false, lines: Int = 1, secret: Boolean = false, keyboard: KeyboardOptions = KeyboardOptions.Default, actions: KeyboardActions = KeyboardActions.Default) {
     val source = remember { MutableInteractionSource() }; val focused by source.collectIsFocusedAsState(); val shape = MaterialTheme.shapes.small; val named = label != null && (value.isNotEmpty() || focused); val style = MaterialTheme.typography.bodyLarge.copy(color = C.text, fontWeight = FontWeight.Medium, fontSize = 15.sp)
     BasicTextField(value, change, modifier.semantics(mergeDescendants = true) { if (wrong) error("Not valid") }, textStyle = style, cursorBrush = SolidColor(C.accent), singleLine = lines == 1, maxLines = lines, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None, keyboardOptions = keyboard, keyboardActions = actions, interactionSource = source) { inner ->
-        Row(Modifier.heightIn(min = if (label != null) 54.dp else if (LocalHost.current.isPhone) 48.dp else 42.dp).clip(shape).background(C.raised).border(if (focused || wrong) 1.5.dp else 1.dp, if (wrong) C.error else if (focused) C.accent else C.field, shape).padding(start = 14.dp, end = if (trailing == null) 14.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = if (label != null) 54.dp else if (LocalHost.current.isPhone) 48.dp else 42.dp).clip(shape).background(C.raised.copy(alpha = if (C.dark) 0.75f else 0.85f)).border(if (focused || wrong) 1.5.dp else 1.dp, if (wrong) C.error else if (focused) C.accent else C.field, shape).padding(start = 14.dp, end = if (trailing == null) 14.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) { Icon(leading, null, Modifier.size(18.dp), tint = C.muted); Spacer(Modifier.width(10.dp)) }
             Column(Modifier.weight(1f).padding(vertical = 7.dp)) { if (named) Text(label!!, color = C.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 Row { if (prefix.isNotEmpty() && (value.isNotEmpty() || focused)) Text(prefix, style = style); Box { if (value.isEmpty()) Text(if (label != null && !focused) label else hint, color = C.muted, style = style.copy(color = C.muted, fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis); inner() } } }
@@ -151,24 +151,25 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 @Composable fun <T> Choice(label: String, value: T, all: List<T>, name: (T) -> String, modifier: Modifier = Modifier, change: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }; val shape = MaterialTheme.shapes.small
     Box(modifier, propagateMinConstraints = true) {
-        Row(Modifier.heightIn(min = if (LocalHost.current.isPhone || label.isNotEmpty()) 50.dp else 42.dp).clip(shape).background(C.raised).border(1.dp, C.field, shape).clickable(role = Role.DropdownList) { open = true }.padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = if (LocalHost.current.isPhone || label.isNotEmpty()) 50.dp else 42.dp).clip(shape).background(C.raised.copy(alpha = if (C.dark) 0.75f else 0.85f)).border(1.dp, C.field, shape).clickable(role = Role.DropdownList) { open = true }.padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column(Modifier.weight(1f, false)) { if (label.isNotEmpty()) Text(label, color = C.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1); Text(name(value), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Icon(Icons.ExpandMore, null, Modifier.padding(start = 8.dp).size(16.dp), tint = C.muted) }
         Menu(open, { open = false }) { all.forEachIndexed { i, v -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(name(v), fontWeight = if (v == value) FontWeight.SemiBold else FontWeight.Normal) }, { open = false; change(v) }, trailingIcon = { if (v == value) Icon(Icons.Check, "selected", Modifier.size(18.dp), tint = C.link) }) } }
     }
 }
-@Composable fun Menu(open: Boolean, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DropdownMenu(open, close, shape = MaterialTheme.shapes.medium, containerColor = C.raised, shadowElevation = 10.dp, border = if (C.dark) BorderStroke(1.dp, C.border) else null, content = content)
+@Composable fun Menu(open: Boolean, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DropdownMenu(open, close, shape = MaterialTheme.shapes.large, containerColor = C.raised, shadowElevation = 14.dp, border = BorderStroke(1.dp, rimColor), content = content)
+/** The light on the edge of what stands above a page. */ private val rimColor get() = if (C.dark) C.border else Color.White
 
 /** Two or three ways to see the same page. */
-@Composable fun <T> Segments(value: T, all: List<Pair<T, String>>, modifier: Modifier = Modifier, change: (T) -> Unit) = Row(modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(C.surface2).padding(4.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) {
-    all.forEach { (v, l) -> val on = v == value; Box(Modifier.weight(1f).heightIn(min = if (LocalHost.current.isPhone) 42.dp else 34.dp).clip(MaterialTheme.shapes.small).background(if (on) C.accent else Color.Transparent).selectable(on, role = Role.Tab) { change(v) }.padding(horizontal = 6.dp, vertical = 6.dp), Alignment.Center) {
+@Composable fun <T> Segments(value: T, all: List<Pair<T, String>>, modifier: Modifier = Modifier, change: (T) -> Unit) = Row(modifier.fillMaxWidth().background(C.surface2.copy(alpha = 0.72f), RoundedCornerShape(dropRadius + 4.dp)).border(1.dp, C.border.copy(alpha = 0.7f), RoundedCornerShape(dropRadius + 4.dp)).padding(4.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) { val r = dropRadius
+    all.forEach { (v, l) -> val on = v == value; Box(Modifier.weight(1f).heightIn(min = if (LocalHost.current.isPhone) 42.dp else 34.dp).then(if (on) Modifier.drop(r, C.accent, true) else Modifier).clip(RoundedCornerShape(r)).selectable(on, role = Role.Tab) { change(v) }.padding(horizontal = 6.dp, vertical = 6.dp), Alignment.Center) {
         Text(l, color = if (on) C.onAccent else C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
 
 /** Without [change] it only shows the state; the row around it is what is pressed. */
 @Composable fun Sw(on: Boolean, change: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true, about: String? = null) {
-    val x by animateDpAsState(if (on) 21.dp else 3.dp); val track by animateColorAsState(if (!enabled) (if (on) C.accent.copy(alpha = 0.4f) else C.off) else if (on) C.accent else C.switchOff)
+    val x by animateDpAsState(if (on) 19.dp else 3.dp); val track by animateColorAsState(if (!enabled) (if (on) C.accent.copy(alpha = 0.4f) else C.off) else if (on) C.accent else C.switchOff)
     Box(modifier.then(if (change == null) Modifier else Modifier.minimumInteractiveComponentSize().clip(CircleShape).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).semantics { if (about != null) contentDescription = about }), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(44.dp, 26.dp).background(track, CircleShape), Alignment.CenterStart) { Box(Modifier.offset(x = x).size(20.dp).background(Color.White, CircleShape)) } }
+        Box(Modifier.size(48.dp, 27.dp).drawBehind { drawRoundRect(track, cornerRadius = CornerRadius(size.height / 2)); drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.10f), Color.Transparent)), cornerRadius = CornerRadius(size.height / 2)) }, Alignment.CenterStart) { Box(Modifier.offset(x = x).size(26.dp, 21.dp).drop(11.dp, Color.White, false)) } }
 }
 @Composable fun Toggle(title: String, about: String?, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) =
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -176,12 +177,12 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun Slide(value: Float, change: (Float) -> Unit, range: ClosedFloatingPointRange<Float>, modifier: Modifier = Modifier, enabled: Boolean = true, steps: Int = 0, about: String = "") {
     val on = if (enabled) C.accent else C.offText
-    Slider(value, change, modifier.semantics { if (about.isNotEmpty()) contentDescription = about }, enabled, valueRange = range, steps = steps, thumb = { Box(Modifier.size(20.dp).background(on, CircleShape)) }, track = { s -> val part = ((s.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+    Slider(value, change, modifier.semantics { if (about.isNotEmpty()) contentDescription = about }, enabled, valueRange = range, steps = steps, thumb = { Box(Modifier.size(28.dp, 20.dp).drop(10.dp, if (enabled) Color.White else C.off, false).padding(6.dp).background(on, CircleShape)) }, track = { s -> val part = ((s.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
         Box(Modifier.fillMaxWidth().height(6.dp).background(C.selected, CircleShape)) { Box(Modifier.fillMaxWidth(part).fillMaxHeight().background(on, CircleShape)) } })
 }
 
 /** A window above the page. [no] is the way out that changes nothing. */
-@Composable fun Sheet(title: String, close: () -> Unit, yes: @Composable () -> Unit, no: @Composable (() -> Unit)? = { TextBtn("Cancel", close) }, content: @Composable () -> Unit) = AlertDialog(close, yes, dismissButton = no, containerColor = C.raised, shape = MaterialTheme.shapes.extraLarge, titleContentColor = C.text, textContentColor = C.text, tonalElevation = 0.dp,
+@Composable fun Sheet(title: String, close: () -> Unit, yes: @Composable () -> Unit, no: @Composable (() -> Unit)? = { TextBtn("Cancel", close) }, content: @Composable () -> Unit) = AlertDialog(close, yes, dismissButton = no, modifier = Modifier.border(1.dp, rimColor, MaterialTheme.shapes.extraLarge), containerColor = C.raised, shape = MaterialTheme.shapes.extraLarge, titleContentColor = C.text, textContentColor = C.text, tonalElevation = 0.dp,
     title = { Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 26.sp), maxLines = 3, overflow = TextOverflow.Ellipsis) }, text = content)
 @Composable fun Ask(title: String, text: String, yes: String, danger: Boolean = false, onNo: () -> Unit, onYes: () -> Unit) = Sheet(title, onNo, { Btn(yes, { onNo(); onYes() }, primary = true, danger = danger) }) { Text(text, color = C.muted, style = MaterialTheme.typography.bodyMedium) }
 
@@ -221,7 +222,7 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 
 class Figure(val label: String, val value: String, val icon: ImageVector, val hint: String? = null)
 /** The most important numbers on one card, in one or more rows of [columns]. */
-@Composable fun Figures(all: List<Figure>, columns: Int, modifier: Modifier = Modifier) = Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(Brush.linearGradient(listOf(C.heroFrom, C.heroTo))).drawBehind {
+@Composable fun Figures(all: List<Figure>, columns: Int, modifier: Modifier = Modifier) = Column(modifier.fillMaxWidth().glass(cardRadius, C.heroTo.copy(alpha = 0.6f)).drawBehind {
     val c = Offset(size.width + 16.dp.toPx(), size.height - 22.dp.toPx()); val w = 17.dp.toPx(); listOf(98f to 1f, 115f to 0.6f, 132f to 0.3f).forEach { (r, a) -> drawCircle(C.ring.copy(alpha = C.ring.alpha * a), r.dp.toPx(), c, style = Stroke(w)) } }.padding(vertical = 18.dp), Arrangement.spacedBy(18.dp)) {
     all.chunked(columns).forEach { row -> Row(Modifier.height(IntrinsicSize.Max)) { row.forEachIndexed { i, f -> if (i > 0) VerticalDivider(color = C.heroLine)
         Column(Modifier.weight(1f).padding(start = 18.dp, end = 6.dp).semantics(mergeDescendants = true) {}) {
@@ -262,9 +263,9 @@ private object Pictures {
 }
 
 /** The gift's own picture; a plain gift icon until it has loaded, without internet, or when TikTok sent no address. */
-@Composable fun GiftPicture(url: String?, size: Int = 24, modifier: Modifier = Modifier) = Box(modifier.size(size.dp), contentAlignment = Alignment.Center) {
+@Composable fun GiftPicture(url: String?, size: Int = 24, modifier: Modifier = Modifier, plain: Color = C.link) = Box(modifier.size(size.dp), contentAlignment = Alignment.Center) {
     val i = picture(url)
-    if (i != null) Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, filterQuality = FilterQuality.Medium) else Icon(Icons.CardGiftcard, null, Modifier.size((size * 3 / 4).dp), tint = C.link)
+    if (i != null) Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, filterQuality = FilterQuality.Medium) else Icon(Icons.CardGiftcard, null, Modifier.size((size * 3 / 4).dp), tint = plain)
 }
 
 /** The pictures in a comment, at most [most] of them. */

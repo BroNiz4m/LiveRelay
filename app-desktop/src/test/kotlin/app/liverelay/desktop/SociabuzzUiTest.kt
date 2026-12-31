@@ -31,7 +31,7 @@ class SociabuzzUiTest {
         override suspend fun setToken(address: String, key: String, token: String) { this.token = true }; override suspend fun forget(address: String, key: String) {} }
     private class Desk(val app: AppCore, val box: Box, val dir: File, val out: File) {
         suspend fun shot(name: String, w: Int, h: Int, d: Float = 1.5f, font: Float = 1f, phone: Boolean = true, taps: List<Pair<Float, Float>> = emptyList(), content: @Composable () -> Unit = { SociabuzzScreen() }) {
-            val host = object : UiHost by DesktopHost({ null }, dir) { override val isPhone = phone; override fun copy(text: String) {} }; val s = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, host) { content() } }
+            val host = object : UiHost by DesktopHost({ null }, dir) { override val isPhone = phone; override fun copy(text: String) {}; /* painted: quicker without a graphics chip */ override fun lens(program: String): Lens? = null }; val s = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, host) { content() } }
             try { var t = 0L; suspend fun run(n: Int) = repeat(n) { s.render(t); t += 100_000_000; delay(45) }
                 run(7); for ((x, y) in taps) { val at = Offset((if (x < 0) w + x else x) * d, y * d); for (e in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) s.sendPointerEvent(e, at); run(7) }
                 val b = s.render(t).encodeToData()!!.bytes; File(out, "$name.png").writeBytes(b); assertTrue(b.size > 3_000, "$name looks empty") } finally { s.close() } }

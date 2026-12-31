@@ -1,6 +1,9 @@
 package app.liverelay.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -15,6 +18,7 @@ import app.liverelay.core.model.Mode
 import app.liverelay.core.monitor.LiveConnector
 import app.liverelay.core.update.*
 import app.liverelay.jdbc.JdbcStores
+import app.liverelay.ui.Lens
 import app.liverelay.ui.UiHost
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -22,6 +26,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.sun.jna.*
 import kotlinx.coroutines.*
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.RuntimeEffect
+import org.jetbrains.skia.RuntimeShaderBuilder
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Toolkit
@@ -115,6 +121,7 @@ class DesktopPlatform(override val dataDir: File, private val exit: () -> Unit) 
 }
 
 class DesktopHost(private val window: () -> Frame?, private val dataDir: File) : UiHost {
+    companion object { private val lenses = HashMap<String, Lens?>(); /** Why the graphics program was refused, for the tests. */ var problem: String? = null; private set }
     override val isPhone = false
     private suspend fun dialog(title: String, mode: Int, name: String? = null): File? = withContext(Dispatchers.Main) {
         val d = FileDialog(window(), title, mode); name?.let { d.file = it }; d.isVisible = true; if (d.file == null) null else File(d.directory, d.file)
@@ -128,6 +135,9 @@ class DesktopHost(private val window: () -> Frame?, private val dataDir: File) :
     override val popups = DesktopPopups
     override suspend fun scanCode(): String? = null
     override fun copy(text: String) = Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+    /** Where Windows has no graphics chip to draw with, the processor would have to work out every point of the glass. Then it is painted. */
+    var painted by mutableStateOf(false)
+    override fun lens(program: String): Lens? = if (painted) null else lenses.getOrPut(program) { runCatching { val e = RuntimeEffect.makeForShader(program); { v: FloatArray -> RuntimeShaderBuilder(e).let { b -> b.uniform("v", v); b.makeShader().also { b.close() } } } }.getOrElse { problem = it.message; null } }
     override fun decodeImage(bytes: ByteArray): ImageBitmap? = runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
     override fun qr(text: String) = qrMatrix(text)
 }

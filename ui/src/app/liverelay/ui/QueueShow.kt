@@ -48,7 +48,7 @@ private const val MOVE = 520
 private suspend fun pause(ms: Int) { animate(0f, 1f, animationSpec = tween(ms, easing = LinearEasing)) { _, _ -> } }
 
 /** The player list: first as it was, then what has changed. More news while it is up goes on from there. */
-@Composable internal fun QueueCard(c: AlertCard, q: PlayerQueue, wide: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth()) { val s = remember(wide) { Sizes(wide) }; val shape = RoundedCornerShape(if (wide) 14.dp else 18.dp); val room = maxWidth.value - 2 * s.pad
+@Composable internal fun QueueCard(c: AlertCard, q: PlayerQueue, wide: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth()) { val s = remember(wide) { Sizes(wide) }; val room = maxWidth.value - 2 * s.pad
     val density = LocalDensity.current; val measurer = rememberTextMeasurer(); val font = LocalTextStyle.current.merge(TextStyle(fontSize = s.letters.sp, lineHeight = (s.letters * 1.25f).sp))
     fun long(text: String, style: TextStyle) = with(density) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.toDp().value }
     val badge = remember(s, density) { long("NEXT", font.copy(fontSize = s.badge.sp, fontWeight = FontWeight.Bold)) + 12 }; val edge = (s.chip - s.disc) / 2
@@ -70,16 +70,18 @@ private suspend fun pause(ms: Int) { animate(0f, 1f, animationSpec = tween(ms, e
         if (to.more > 0 && more > 0) launch { end.animateTo(to.end, tween(MOVE)) } else end.snapTo(to.end); more = to.more
         if (q.asked) chips.firstOrNull { it.n == 1 }?.let { f -> launch { pause(300); launch { ring(f) }; f.size.animateTo(1.06f, tween(180)); f.size.animateTo(1f, tween(240)) } }
     } }
-    Column(Modifier.graphicsLayer { alpha = seen.value; val z = 0.94f + 0.06f * seen.value; scaleX = z; scaleY = z }.fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clip(shape).background(C.raised).border(1.5.dp, C.peer, shape).padding(horizontal = s.pad.dp), Arrangement.spacedBy(if (wide) 5.dp else 8.dp, Alignment.CenterVertically)) {
+    Column(Modifier.graphicsLayer { alpha = seen.value; val z = 0.94f + 0.06f * seen.value; scaleX = z; scaleY = z }.fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clear(corner(wide), LocalSmoke.current, Ink.blue, 1.8.dp).gleam(corner(wide)).padding(horizontal = s.pad.dp), Arrangement.spacedBy(if (wide) 5.dp else 8.dp, Alignment.CenterVertically)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { val small = TextStyle(fontSize = s.head.sp, lineHeight = (s.head * 1.3f).sp, fontWeight = FontWeight.SemiBold)
-            Icon(Icons.SportsEsports, null, Modifier.size(if (wide) 14.dp else 17.dp), tint = C.link); One(if (room < 235 * density.fontScale) "QUEUE" else "PLAYER QUEUE", C.muted, small.copy(letterSpacing = 0.4.sp)); if (c.simulated) One("Test", C.info, small)
-            val t = told; val (who, what) = t?.news ?: (null to "${Fmt.n(q.before.size)} waiting"); val ink = if (t?.changed == true) C.link else C.muted
+            Icon(Icons.SportsEsports, null, Modifier.size(if (wide) 14.dp else 17.dp), tint = Ink.blue); One(if (room < 235 * density.fontScale) "QUEUE" else "PLAYER QUEUE", Color.White, small.copy(letterSpacing = 0.4.sp)); if (c.simulated) One("Test", Ink.violet, small)
+            val t = told; val (who, what) = t?.news ?: (null to "${Fmt.n(q.before.size)} waiting"); val ink = if (t?.changed == true) Ink.blue else Ink.soft
             Row(Modifier.weight(1f).graphicsLayer { alpha = news.value }, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) { if (who != null) One(who, ink, small, Modifier.weight(1f, false)); One(what, ink, small) } }
         Box(Modifier.fillMaxWidth().height(s.chip.dp)) { chips.forEach { p -> key(p.who.id) { Person(p, s, edge, font) } }
-            if (more > 0) Box(Modifier.height(s.chip.dp).graphicsLayer { translationX = end.value.dp.toPx() }, contentAlignment = Alignment.CenterStart) { One("+${Fmt.n(more)}", C.muted, font.copy(fontWeight = FontWeight.SemiBold)) } }
+            if (more > 0) Box(Modifier.height(s.chip.dp).graphicsLayer { translationX = end.value.dp.toPx() }, contentAlignment = Alignment.CenterStart) { One("+${Fmt.n(more)}", Ink.soft, font.copy(fontWeight = FontWeight.SemiBold)) } }
     }
 }
-@Composable private fun One(text: String, color: Color, style: TextStyle, m: Modifier = Modifier) = Text(text, m, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.merge(style))
+@Composable private fun One(text: String, color: Color, style: TextStyle, m: Modifier = Modifier) = Clearly(text, m, color, style, edge = 1.9.dp)
+/** On a chip of its own colour letters need no edge. */
+@Composable private fun Flat(text: String, color: Color, style: TextStyle) = Text(text, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.merge(style))
 
 /** Somebody who is there already goes to the new place, also from the middle of a movement. */
 private fun CoroutineScope.back(p: Chip, who: Waiting, s: Spot) { p.who = who; val up = s.n == 1 && p.n > 1
@@ -95,10 +97,10 @@ private suspend fun ring(p: Chip) { p.ring.snapTo(0f); p.ring.animateTo(1f, twee
     // Places and widths are read while it is laid out, not while it is composed: a movement costs no new composition.
     Box(Modifier.layout { m, _ -> val w = p.w.value.dp.roundToPx(); val h = s.chip.dp.roundToPx(); val b = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h)); layout(w, h) { b.placeWithLayer(p.x.value.dp.roundToPx(), 0) { translationY = p.y.value * size.height; alpha = p.seen.value; scaleX = p.size.value; scaleY = p.size.value } } }) {
         Box(Modifier.fillMaxSize().graphicsLayer { val r = p.ring.value; alpha = if (r < 1f) (1 - r) * 0.75f else 0f; scaleX = 1 + 0.1f * r; scaleY = 1 + 0.35f * r }.border(2.5.dp, if (vip) Color(0xFFF4B522) else Color(0xFF1F86F5), round))
-        @Composable fun layer(back: Modifier, ink: Color, weight: FontWeight, words: () -> Float, disc: @Composable () -> Unit) = Row(back.fillMaxSize().graphicsLayer { alpha = words().coerceIn(0f, 1f) }.padding(start = edge.dp, end = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { disc(); One(p.who.name, ink, font.copy(fontWeight = weight)) }
+        @Composable fun layer(back: Modifier, ink: Color, weight: FontWeight, words: () -> Float, solid: Boolean = true, disc: @Composable () -> Unit) = Row(back.fillMaxSize().graphicsLayer { alpha = words().coerceIn(0f, 1f) }.padding(start = edge.dp, end = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { disc(); if (solid) Flat(p.who.name, ink, font.copy(fontWeight = weight)) else One(p.who.name, ink, font.copy(fontWeight = weight)) }
         val mark = font.copy(fontSize = (s.letters - 2).sp, fontWeight = FontWeight.Bold)
-        layer(Modifier.clip(round).background(if (vip) (if (C.dark) Color(0xFF54431C) else Color(0xFFFFF0C4)) else if (C.dark) C.selected else C.surface2), if (vip && !C.dark) BROWN else C.text, FontWeight.Medium, { 1 - 2.4f * p.first.value }) { Box(Modifier.size(s.disc.dp).clip(round).background(C.raised), contentAlignment = Alignment.Center) { One("${p.n}", if (vip) C.warn else C.link, mark) } }
-        layer(Modifier.graphicsLayer { alpha = p.first.value }.clip(round).background(if (vip) VIP_NEXT else NEXT), if (vip) BROWN else Color.White, FontWeight.SemiBold, { 2.4f * p.first.value - 1.4f }) { Box(Modifier.height(s.disc.dp).clip(round).background(Color.White).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) { One("NEXT", if (vip) Color(0xFF7A4B00) else Color(0xFF0F55EE), font.copy(fontSize = s.badge.sp, fontWeight = FontWeight.Bold)) } }
+        layer(Modifier.clip(round).background(Color.White.copy(alpha = 0.17f)).border(1.dp, if (vip) Ink.gold else Color.White.copy(alpha = 0.45f), round), if (vip) Ink.gold else Color.White, FontWeight.SemiBold, { 1 - 2.4f * p.first.value }, false) { Box(Modifier.size(s.disc.dp).clip(round).background(Color.White), contentAlignment = Alignment.Center) { Flat("${p.n}", if (vip) Color(0xFF7A4B00) else Color(0xFF0F55EE), mark) } }
+        layer(Modifier.graphicsLayer { alpha = p.first.value }.clip(round).background(if (vip) VIP_NEXT else NEXT), if (vip) BROWN else Color.White, FontWeight.SemiBold, { 2.4f * p.first.value - 1.4f }) { Box(Modifier.height(s.disc.dp).clip(round).background(Color.White).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) { Flat("NEXT", if (vip) Color(0xFF7A4B00) else Color(0xFF0F55EE), font.copy(fontSize = s.badge.sp, fontWeight = FontWeight.Bold)) } }
         layer(Modifier.graphicsLayer { alpha = p.done.value }.clip(round).background(DONE), Color.White, FontWeight.SemiBold, { 1f }) { Icon(Icons.Check, null, Modifier.size(s.disc.dp).padding(2.dp), tint = Color.White) }
     }
 }

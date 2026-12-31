@@ -219,7 +219,7 @@ private val chips = Arrangement.spacedBy(8.dp)
     ask?.let { r -> Ask("Update without a backup?", "$r Everything that happens while LiveRelay restarts will be missing from this LIVE.", "Update anyway", true, { ask = null }) { install(true) } }
     val buttons: @Composable () -> Unit = { if (s !is UpdateState.Downloading && s !is UpdateState.Installing) FlowRow(horizontalArrangement = chips, verticalArrangement = chips, itemVerticalAlignment = Alignment.CenterVertically) {
         if (s is UpdateState.Ready) Btn("Install and restart", { install(false) }, primary = true, icon = Icons.SystemUpdate) else Btn(if (s is UpdateState.Failed) "Try again" else "Update", { s.manifest?.let { m -> app.downloadUpdate(m) } }, primary = true, icon = Icons.FileDownload); TextBtn("Later", app::updateLater) } }
-    Panel(modifier, C.infoBg, padding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.SystemUpdate, 38, color = C.raised)
+    Panel(modifier, C.infoBg.copy(alpha = 0.7f), padding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.SystemUpdate, 38, color = C.raised)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(when (s) { is UpdateState.Downloading -> "Downloading version $v: ${s.percent}%"; is UpdateState.Ready -> "Version $v is ready"; is UpdateState.Installing -> "Installing version $v…"; else -> "Version $v is available" }, style = MaterialTheme.typography.titleSmall)
             if (s is UpdateState.Downloading) LinearProgressIndicator({ s.percent / 100f }, Modifier.fillMaxWidth().height(8.dp), trackColor = C.selected, gapSize = 0.dp, drawStopIndicator = {})
@@ -240,7 +240,7 @@ private val SPECIAL = listOf(AlertKind.COMBO to "Five or more gifts of one perso
     edit?.let { k -> val r = a.rule(k); fun set(n: AlertRule) { app.saveAlerts { it.with(k, n) } }
         AlertDialogBox(k.label, r, sounds, busy, { edit = null }, { app.previewAlert(k) }, { setSound(k, it) }, { pick { setSound(k, it) } }, ::set) {
             if (k == AlertKind.GIFT) Choice("Leave out gifts below", a.minGiftCoins, listOf(0, 5, 10, 50, 100, 500), { if (it == 0) "none" else "${Fmt.n(it)} coins" }, Modifier.padding(top = 10.dp).fillMaxWidth()) { v -> app.saveAlerts { it.copy(minGiftCoins = v) } }
-            if (k == AlertKind.BIG_GIFT) { Choice("From", a.bigGiftCoins, listOf(100, 500, 1_000, 5_000, 10_000, a.bigGiftCoins).distinct().sorted(), { "${Fmt.n(it)} coins" }, Modifier.padding(top = 10.dp).fillMaxWidth()) { v -> app.saveAlerts { it.copy(bigGiftCoins = v) } }; Muted("Big gifts have a gold frame, or the colour of the gift if it has an animation, and appear before the others.", Modifier.padding(top = 8.dp)) } } }
+            if (k == AlertKind.BIG_GIFT) { Choice("From", a.bigGiftCoins, listOf(100, 500, 1_000, 5_000, 10_000, a.bigGiftCoins).distinct().sorted(), { "${Fmt.n(it)} coins" }, Modifier.padding(top = 10.dp).fillMaxWidth()) { v -> app.saveAlerts { it.copy(bigGiftCoins = v) } }; Muted("Big gifts have the colour of the gift, or gold, and appear before the others.", Modifier.padding(top = 8.dp)) } } }
     gift?.let { i -> a.giftRules.getOrNull(i)?.let { g -> fun set(n: GiftRule) { app.saveAlerts { it.copy(giftRules = it.giftRules.mapIndexed { j, o -> if (j == i) n else o }) } }
         AlertDialogBox(g.giftName, g.rule, sounds, busy, { gift = null }, { app.previewAlert(AlertKind.GIFT, g.rule, g.giftName) }, { v -> set(g.copy(rule = g.rule.copy(sound = v))); if (v.isNotEmpty()) app.previewAlert(AlertKind.GIFT, g.rule.copy(sound = v), g.giftName, true) }, { pick { v -> set(g.copy(rule = g.rule.copy(sound = v))) } }, { set(g.copy(rule = it)) }, { app.saveAlerts { it.copy(giftRules = it.giftRules.filterIndexed { j, _ -> j != i }) }; gift = null }) {} } }
     val testing by app.testing.collectAsState()
@@ -258,7 +258,7 @@ private val SPECIAL = listOf(AlertKind.COMBO to "Five or more gifts of one perso
             // These have a look of their own and are quiet until a sound is added.
             Section("When something special happens") { SPECIAL.forEach { (k, about) -> val r = a.rule(k); val sound = k != AlertKind.PLAYER
                 Row(Modifier.fillMaxWidth().heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f).then(if (sound) Modifier.clickable(onClickLabel = "Change ${k.label}") { edit = k } else Modifier).padding(vertical = 9.dp)) { Text(k.label, style = MaterialTheme.typography.titleSmall); Muted(if (r.sound.isEmpty()) about else "Sound: ${SoundLibrary.name(r.sound)}") }; ends(k, true) { v -> app.saveAlerts { it.with(k, r.copy(enabled = v)) } } }; Line() } }
-        }, { PopupSettings(); CommentSettings() }, {
+        }, { PopupSettings(); ChatSettings(); CommentSettings() }, {
             Section("One gift with its own sound") { val snap by app.snapshot.collectAsState(); var name by remember { mutableStateOf("") }; val known = remember(snap.giftTypes, a.giftRules) { snap.giftTypes.mapNotNull { it.gift_name }.filter { n -> a.giftRules.none { it.giftName.equals(n, true) } }.distinct().take(6) }
                 fun new(n: String) { if (n.isBlank() || a.giftRules.any { it.giftName.equals(n.trim(), true) }) return; val at = a.giftRules.size; app.saveAlerts { it.copy(giftRules = it.giftRules + GiftRule(n.trim(), it.gift.copy(enabled = true))) }; name = ""; gift = at }
                 a.giftRules.forEachIndexed { i, g -> Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { gift = i }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(g.giftName, style = MaterialTheme.typography.titleSmall); Muted(if (g.rule.sound.isEmpty()) "No sound" else "Sound: ${SoundLibrary.name(g.rule.sound)}") }; Icon(Icons.ChevronRight, null, Modifier.padding(end = 8.dp).size(18.dp), tint = C.link) }; Line() }
@@ -301,12 +301,24 @@ private val PLACES = listOf("Top left" to PopupPlace(0f, 0f), "Top middle" to Po
             FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewRush() }, enabled = !testing, icon = Icons.PlayArrow); if (allowed) Btn(if (placing) "Stop moving" else "Move it", { app.placing.value = !placing }, icon = Icons.OpenWith) }
             if (placing) Banner(if (host.isPhone) "Open TikTok now if you like, drag the pop-up to its place and tap Done. Turn the phone to set the other way of holding it." else "Drag the pop-up to its place and click Done.", Tone.INFO)
             if (host.popups.turns) { Row(horizontalArrangement = chips) { place("Upright", false, Modifier.weight(1f)); place("Sideways", true, Modifier.weight(1f)) }; size(Modifier.fillMaxWidth()) } else Row(horizontalArrangement = chips) { place("Place", false, Modifier.weight(1f)); size(Modifier.weight(1f)) }
-            Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { Toggle("Gift animation", "A gift that has an animation in TikTok comes up large and glows in its colour.", p.animate) { v -> set { it.copy(animate = v) } } }; if (p.animate) IconButton({ app.previewAnimation() }, enabled = !testing) { Icon(Icons.PlayArrow, "Try the gift animation", Modifier.size(20.dp), tint = if (testing) C.offText else C.link) } }
+            Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { Toggle("Gift animation", "Every gift comes up large before its name. The dearer, the larger.", p.animate) { v -> set { it.copy(animate = v) } } }; if (p.animate) IconButton({ app.previewAnimation() }, enabled = !testing) { Icon(Icons.PlayArrow, "Try the gift animation", Modifier.size(20.dp), tint = if (testing) C.offText else C.link) } }
             val clear = 100 - p.opacity.coerceAtMost(host.popups.maxOpacity)
             Column { Text("Stays for ${p.seconds} seconds", style = MaterialTheme.typography.bodyMedium); Slide(p.seconds.toFloat(), { v -> set { it.copy(seconds = Math.round(v)) } }, 2f..10f, steps = 7, about = "Seconds") }
             Column { Text("See-through $clear%", style = MaterialTheme.typography.bodyMedium); Slide(clear.toFloat(), { v -> set { it.copy(opacity = 100 - Math.round(v / 5) * 5) } }, (100 - host.popups.maxOpacity).toFloat()..60f, about = "See-through") }
             Btn("Back to default", { set { PopupConfig() } }, enabled = p != PopupConfig())
         } } }
+}
+
+/** The newest comments above the game. Whether they are there is the same on both devices; how they look is for the phone alone. */
+@OptIn(ExperimentalLayoutApi::class) @Composable private fun ChatSettings() { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val c = s.chat; val on by app.chatOn.collectAsState(); val testing by app.testing.collectAsState(); val now by rememberTick(); val allowed = remember(now) { host.popups.allowed }
+    Section("Comments on screen") { Panel(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (host.isPhone) 16.dp else 8.dp)) { Toggle("Show comments", chatNote() + ".", on) { app.setChat(it) }
+        if (host.isPhone) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Line(); var guide by remember { mutableStateOf(false) }; if (guide && !allowed) PopupGuide { guide = false }
+            if (!allowed) Btn("Allow above other apps", { guide = true }, primary = true)
+            FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewChat() }, enabled = !testing, icon = Icons.PlayArrow); if (host.popups.mayAddTile) Btn("Add to quick settings", { host.popups.addTile() }, icon = Icons.Add) }
+            Choice("Size", c.size, PopupSize.entries, { it.label }, Modifier.fillMaxWidth()) { v -> app.saveChat { it.copy(size = v) } }
+            Column { Text(if (c.smoke <= 25) "Clear glass" else "Darker glass", style = MaterialTheme.typography.bodyMedium); Slide(c.smoke.toFloat(), { v -> app.saveChat { it.copy(smoke = Math.round(v)) } }, 0f..60f, about = "How dark the glass is") }
+            Muted("Drag the LIVE bar to move the comments, upright and sideways each to its own place. The game keeps your fingers everywhere else.") }
+    } }
 }
 
 /** Where and how long a highlighted comment is shown. */

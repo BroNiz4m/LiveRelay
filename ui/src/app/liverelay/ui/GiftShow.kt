@@ -26,8 +26,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.*
 
 /**
- * A gift that has an animation in TikTok comes up large, glows in its own colour and throws sparks, then takes its place
- * in the pop-up, and only then the name can be read. Everything is made from the gift's picture: TikTok's own animation
+ * A gift comes up large, glows in its own colour and throws sparks, then takes its place in the pop-up, and only then the
+ * name can be read. The many cheap ones only make a short jump, so that nobody waits for a name. Everything is made from the gift's picture: TikTok's own animation
  * is not used. It is drawn over the pop-up and under it, never above it, because a pop-up may stand at the very edge.
  */
 internal class GiftPlay(val scene: GiftScene, val lands: Boolean) {
@@ -39,16 +39,16 @@ internal class GiftPlay(val scene: GiftScene, val lands: Boolean) {
     val tone get() = art?.tone
     val total = scene.length + if (scene.tier == 3) SHINE else REST
     /** 0 while the picture is large, 1 when it has arrived. */
-    val landed get() = out(((ms - scene.large) / GiftScene.LANDING).coerceIn(0f, 1f))
+    val landed get() = out(((ms - scene.large) / scene.landing).coerceIn(0f, 1f))
     /** How much can be read of what the pop-up says. */
-    val words get() = if (lands) ((ms - scene.large - GiftScene.LANDING * 0.55f) / 220).coerceIn(0f, 1f) else 1f
+    val words get() = if (lands) ((ms - scene.large - scene.landing * 0.55f) / if (scene.small) 110 else 220).coerceIn(0f, 1f) else 1f
     val over get() = ms >= total
 }
 private const val SHINE = 1_300L
 /** For the last letters and sparks. */
 private const val REST = 350L
 /** So long it waits for the picture. Without internet a plain gift does it. */
-private const val PATIENCE = 700L
+private const val PATIENCE = 700L; private const val SHORT = 180L
 private val PLAIN = Color(0xFF0F55EE); private val PAPER_GOLD = Color(0xFFFFC83C)
 private fun out(x: Float) = 1 - (1 - x) * (1 - x) * (1 - x)
 
@@ -60,7 +60,7 @@ private fun out(x: Float) = 1 - (1 - x) * (1 - x) * (1 - x)
     LaunchedEffect(play) {
         suspend fun take() { val i = snapshotFlow { picture.value }.first { it != null }!!; val a = withContext(Dispatchers.Default) { GiftArt(giftTone(i), s.tier) }; play.picture = i; play.art = a }
         if (still != null) { if (s.icon != null) take(); return@LaunchedEffect }
-        if (s.icon != null) withTimeoutOrNull(PATIENCE) { take() }; if (play.art == null) play.art = withContext(Dispatchers.Default) { GiftArt(PLAIN, s.tier) }
+        if (s.icon != null) withTimeoutOrNull(if (s.small) SHORT else PATIENCE) { take() }; if (play.art == null) play.art = withContext(Dispatchers.Default) { GiftArt(PLAIN, s.tier) }
         if (coroutineContext[MotionDurationScale]?.scaleFactor != 0f) { val begin = withFrameMillis { it }; var last = -100L
             // A phone may be busy with a game and the LIVE: thirty pictures a second, as in a video, also on a screen that could show 120.
             while (true) { val now = withFrameMillis { it } - begin; if (now >= play.total) break; if (now - last >= if (phone) 30 else 15) { play.ms = now.toFloat(); last = now } } }
@@ -84,7 +84,7 @@ private val BURSTS = floatArrayOf(200f, 780f, 1_380f)
 /** Beams and stars, drawn once for a gift and then only moved: shapes that are worked out anew for every picture are hard work for a phone. */
 internal class GiftArt(val tone: Color, tier: Int) {
     val pale = lerp(tone, Color.White, 0.35f); val stars = listOf(tone, pale, Color.White, PAPER_GOLD).map { c -> image(2 * STAR) { drawPath(star(), c) } }
-    val beams = if (tier == 1) null else image(2 * BEAM) { val n = if (tier == 3) 14 else 10; val wedge = Path().apply { moveTo(BEAM * 0.2f, -1.6f); lineTo(BEAM * 1f, -BEAM * 0.08f); lineTo(BEAM * 1f, BEAM * 0.08f); lineTo(BEAM * 0.2f, 1.6f); close() }
+    val beams = if (tier <= 1) null else image(2 * BEAM) { val n = if (tier == 3) 14 else 10; val wedge = Path().apply { moveTo(BEAM * 0.2f, -1.6f); lineTo(BEAM * 1f, -BEAM * 0.08f); lineTo(BEAM * 1f, BEAM * 0.08f); lineTo(BEAM * 0.2f, 1.6f); close() }
         for (i in 0 until n) rotate(i * 360f / n, Offset.Zero) { drawPath(wedge, lerp(tone, Color.White, if (i % 2 == 0) 0.65f else 0.3f), 0.66f) }
         drawCircle(Brush.radialGradient(0.2f to Color.Black, 1f to Color.Transparent, center = Offset.Zero, radius = BEAM.toFloat()), BEAM * 1.5f, Offset.Zero, blendMode = BlendMode.DstIn) }
     // Around 0,0 and one point large, to be stretched as needed.
@@ -102,7 +102,7 @@ internal class GiftArt(val tone: Color, tier: Int) {
     Drawing(modifier) { val t = play.ms; val f = play.landed; val card = PopupGeometry.height(kind, wide).dp.toPx(); val large = PopupGeometry.gift(tier, wide).dp.toPx(); val small = (if (wide) 26 else 36).dp.toPx(); fun edge(y: Float) = if (up) size.height - y else y
         // Hanging from the pop-up, as far down as it takes to be seen whole, and then to where the picture belongs.
         val middle = Offset(size.width / 2, edge(max(large * 0.62f, card / 2))); val home = Offset((if (kind == AlertKind.COMBO) (if (wide) 23 else 33) else if (wide) 24 else 32).dp.toPx(), edge(card / 2)); val at = lerp(middle, home, f)
-        val p = (t / 300).coerceIn(0f, 1f) - 1; val pop = (1 + 2.2f * p * p * p + 1.2f * p * p).coerceAtLeast(0f); val beat = 1 + 0.07f * sin(max(0f, t - 300) / 1000 * 10.7f) * (1 - f); val z = (large + (small - large) * f) * pop * beat; val begin = (t / 260).coerceIn(0f, 1f)
+        val p = (t / if (tier == 0) 190 else 300).coerceIn(0f, 1f) - 1; val pop = (1 + 2.2f * p * p * p + 1.2f * p * p).coerceAtLeast(0f); val beat = 1 + 0.07f * sin(max(0f, t - 300) / 1000 * 10.7f) * (1 - f); val z = (large + (small - large) * f) * pop * beat; val begin = (t / if (tier == 0) 120 else 260).coerceIn(0f, 1f)
         if (f < 1f) { val above = if (up) size.height - at.y else at.y
             val r = min(z * 0.95f, above * 1.08f); if (r > 1f) withTransform({ translate(at.x, at.y); scale(r, r, Offset.Zero) }) { drawCircle(art.glow, 1f, Offset.Zero, alpha = begin * (1 - f)) }
             // Turning beams, squeezed so that they end where the window ends: above and below there may be different room.
@@ -116,7 +116,7 @@ internal class GiftArt(val tone: Color, tier: Int) {
             val ink = if (s.look < 4) 0 else if (s.look < 6) 1 else if (tier == 3 && s.look == 9) 3 else 2; val q = s.size.dp.toPx() * (1 - 0.4f * u); val alpha = 1 - u * u
             if (s.look % 3 != 0) withTransform({ translate(x, y); rotate(s.turn * u, Offset.Zero); scale(q / GiftArt.STAR, q / GiftArt.STAR, Offset.Zero) }) { drawImage(art.stars[ink], Offset(-GiftArt.STAR.toFloat(), -GiftArt.STAR.toFloat()), alpha) } else drawCircle(if (ink == 0) art.tone else if (ink == 1) art.pale else if (ink == 3) PAPER_GOLD else Color.White, q * 0.38f, Offset(x, y), alpha) }
         // At last a light runs once over the dearest ones.
-        val w = (t - play.scene.length) / SHINE; if (tier == 3 && play.lands && w > 0f && w < 1f) { val top = if (up) size.height - card else 0f; val half = 34.dp.toPx(); round.rewind(); round.addRoundRect(RoundRect(Rect(0f, top, size.width, top + card), CornerRadius((if (wide) 14 else 18).dp.toPx())))
+        val w = (t - play.scene.length) / SHINE; if (tier == 3 && play.lands && w > 0f && w < 1f) { val top = if (up) size.height - card else 0f; val half = 34.dp.toPx(); round.rewind(); round.addRoundRect(RoundRect(Rect(0f, top, size.width, top + card), CornerRadius(corner(wide).toPx())))
             clipPath(round) { withTransform({ translate(-half + w * (size.width + 2 * half), top); scale(half, 1f, Offset.Zero) }) { drawRect(art.shine, Offset(-1f, 0f), Size(2f, card)) } } }
     }
 }

@@ -1,5 +1,9 @@
 package app.liverelay.ui
 
+import app.liverelay.core.update.Updater
+import app.liverelay.core.recovery.ChatState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -39,7 +43,7 @@ import kotlinx.coroutines.*
     if (ask) Ask("Stop recording?", "Events that happen while LiveRelay is not connected cannot be collected later, unless a paired app records them.", "Stop recording", true, { ask = false }) { app.disconnect() }
     // The short first check keeps this line as it is. Otherwise Cancel appears where the switch or Connect was, under a finger that is about to press again.
     val checking = state.phase == Phase.CHECKING && state.sessionId == null; var slow by remember { mutableStateOf(false) }; LaunchedEffect(checking) { slow = false; if (checking) { delay(4_000); slow = true } }
-    if (state.phase.active && (!checking || slow)) return Row(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(Brush.horizontalGradient(listOf(C.heroFrom, C.surface))).padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (state.phase.active && (!checking || slow)) return Row(modifier.fillMaxWidth().glass(cardRadius, C.heroTo.copy(alpha = 0.35f)).padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Text("@${state.username}", style = MaterialTheme.typography.titleMedium.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize * 0.93f), maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis); StateBadge(state); state.detail?.let { Muted(it) } }
         val shown = remember { System.nanoTime() }
         val recording = state.sessionId != null && state.phase in setOf(Phase.CONNECTED, Phase.CONNECTING, Phase.RECONNECTING)
@@ -95,6 +99,17 @@ private fun figures(s: Snapshot, more: Boolean): List<Figure> { val x = s.stats
 private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val x = s.stats
     return (if (all) listOf("Gifts" to Fmt.n(x?.giftCount), "New followers" to Fmt.n(x?.follows)) else emptyList()) + listOf("Shares" to Fmt.n(x?.shares), "Likes" to Fmt.n(x?.likesRoomTotal), "Subscribers" to Fmt.n(x?.subscriptions), "New Super Fans" to Fmt.n(x?.superFans)) + listOfNotNull(x?.guestGifts?.takeIf { it > 0 }?.let { "Gifts to guests" to Fmt.n(it) }) }
 
+/** What the switch for comments does at this moment, in words. On the PC the phone says how it is there. */
+@Composable internal fun chatNote(): String { val app = LocalApp.current; val on by app.chatOn.collectAsState(); val peers by app.peers.peers.collectAsState(); val phone = LocalHost.current.isPhone; val view by app.chat.collectAsState()
+    if (phone) return if (!on) "The newest four, above your game" else if (view == null) "They come by themselves when the LIVE is recorded" else if (view?.folded == true) "Folded. Tap the LIVE bar to see them" else "On your screen. Tap the LIVE bar to fold them"
+    val there = peers.firstOrNull { it.online } ?: return if (peers.isEmpty()) "Pair the streamer's phone first" else if (on) "On, as soon as the phone is connected" else "The newest four, above the streamer's game"
+    val state = there.health?.beat?.chat ?: return if (there.hello?.let { Updater.compare(it.appVersion, "1.17.0") < 0 } == true) "The phone needs LiveRelay 1.17" else "The newest four, above the streamer's game"
+    return when (state) { ChatState.SHOWN.name -> "On the streamer's screen now"; ChatState.FOLDED.name -> "Folded by the streamer"; ChatState.FORBIDDEN.name -> "The phone does not allow pop-ups yet"; ChatState.WAITING.name -> if (on) "They come when the phone records the LIVE" else "The newest four, above the streamer's game"; else -> if (on) "Switching on…" else "The newest four, above the streamer's game" } }
+/** One switch for both apps: comments above the game on the streamer's phone. The last press counts, wherever it was. */
+@Composable internal fun ChatSwitch(modifier: Modifier = Modifier) { val app = LocalApp.current; val on by app.chatOn.collectAsState()
+    Row(modifier.glass(cardRadius).toggleable(on, role = Role.Switch) { app.setChat(it) }.padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Tile(Icons.Chat, if (LocalHost.current.isPhone) 40 else 34)
+        Column(Modifier.weight(1f)) { Text("Comments on screen", style = MaterialTheme.typography.titleSmall); Muted(chatNote()) }; Sw(on, null) } }
+
 private const val NO_MODS = "What moderators write appears here."
 @OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openModerators: () -> Unit, openSessions: () -> Unit) {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val peers by app.peers.peers.collectAsState(); val state by app.monitorState.collectAsState(); val viewing by app.viewing.collectAsState()
@@ -103,7 +118,7 @@ private const val NO_MODS = "What moderators write appears here."
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val three = maxWidth >= 1000.dp; val wide = maxWidth >= 840.dp; val six = maxWidth >= 980.dp; val width = maxWidth; val short = maxHeight < 600.dp
         val account: @Composable (Modifier) -> Unit = { m -> if (viewing == null) ConnectBar(m, wide) else Panel(m) { Text("@${session?.streamer_handle ?: ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted(session?.let { Fmt.date(it.live_started_at ?: it.first_monitored) } ?: "") } }
-        val coverage: @Composable (Modifier) -> Unit = { m -> Panel(m, outlined = true) { CoverageBar(snap.coverage); if (snap.mode == Mode.PRODUCTION && viewing == null) { Line(Modifier.padding(top = 11.dp, bottom = 10.dp)); BackupBadge(peers, state.roomId) } } }
+        val coverage: @Composable (Modifier) -> Unit = { m -> Panel(m) { CoverageBar(snap.coverage); if (snap.mode == Mode.PRODUCTION && viewing == null) { Line(Modifier.padding(top = 11.dp, bottom = 10.dp)); BackupBadge(peers, state.roomId) } } }
         val list = remember(snap.activity) { snap.activity.filter { it.event.type != EventType.CHAT }.withoutStreakSteps() }
         val none: @Composable () -> Unit = { if (snap.loaded) { if (session != null) Empty("Nothing has happened yet", "Gifts, follows and shares appear here as they happen.") else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { Empty("No LIVE right now", "Past LIVEs are in Sessions."); Btn("Open Sessions", openSessions, icon = Icons.History) } } }
         if (wide) { val s = rememberScrollState()
@@ -112,9 +127,10 @@ private const val NO_MODS = "What moderators write appears here."
                 if (viewing == null) UpdateCard(true); AwayCard(open = openGifters); if (session == null) { account(Modifier); none(); return@Column }
                 if (viewing != null || state.phase.active) Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(14.dp)) { account(Modifier.weight(0.42f).fillMaxHeight()); coverage(Modifier.weight(0.58f).fillMaxHeight()) } else { account(Modifier); coverage(Modifier) }
                 Figures(figures(snap, six), if (six) 6 else 4)
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { counts(snap, !six).forEach { (l, v) -> Count(l, v) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) { FlowRow(Modifier.weight(1f).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(if (three) 40.dp else 26.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { counts(snap, !six).forEach { (l, v) -> Count(l, v) } }
+                    if (viewing == null && state.phase.active) ChatSwitch(Modifier.width(if (three) 370.dp else 330.dp)) }
                 Row(if (short) Modifier.height(340.dp) else Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    var said by rememberSaveable { mutableStateOf(false) }; val frame: @Composable RowScope.(Float, @Composable ColumnScope.() -> Unit) -> Unit = { w, c -> Column(Modifier.weight(w).fillMaxHeight().clip(card).border(1.dp, C.border, card), content = c) }; val inside = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp)
+                    var said by rememberSaveable { mutableStateOf(false) }; val frame: @Composable RowScope.(Float, @Composable ColumnScope.() -> Unit) -> Unit = { w, c -> Column(Modifier.weight(w).fillMaxHeight().glass(cardRadius), content = c) }; val inside = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp)
                     val moderators: @Composable ColumnScope.() -> Unit = { if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), feedState(mods.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(mods.take(100), key = { it.seq }) { ModeratorRow(it, 16.dp, it.event.key == marked, highlight) } } }
                     frame(if (three) 0.38f else 0.58f) { if (three) Section("Recent activity", inside, trailing = { TextBtn("Full log", openActivity, more = true) }) {} else Row(inside, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Segments(said, listOf(false to "Recent activity", true to "Moderators"), Modifier.weight(1f)) { said = it }; TextBtn(if (said) "See all" else "Full log", if (said) openModerators else openActivity, more = true) }
                         if (said && !three) moderators() else if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize(), feedState(list.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(list.take(100), key = { it.seq }) { ActivityRow(it, 16.dp, it.event.key == marked, highlight) } } }
@@ -124,7 +140,7 @@ private const val NO_MODS = "What moderators write appears here."
             }
         } else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 20.dp)) {
             item { Column(Modifier.padding(start = side, end = side, top = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); account(Modifier); if (session != null) {
+                if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); account(Modifier); if (viewing == null && session != null && state.phase.active) ChatSwitch(Modifier.fillMaxWidth()); if (session != null) {
                     Figures(figures(snap, false), if (width >= 560.dp && font < 1.3f) 4 else if (font >= 1.3f && width < 420.dp) 1 else 2)
                     val all = counts(snap, true); val room = (width - side * 2 - 12.dp * 3) / 4
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), maxItemsInEachRow = if (width >= 560.dp) 7 else 4) { all.forEach { (l, v) -> Count(l, v, Modifier.widthIn(min = if (width >= 560.dp) 70.dp else room - 1.dp)) } }
@@ -182,7 +198,7 @@ private const val MODERATORS = "MODERATORS"
     if (items.isEmpty()) return Empty("No LIVE recorded yet", "Every LIVE you monitor is kept here, on this device only.", icon = Icons.History)
     Box(Modifier.fillMaxSize()) { LazyVerticalGrid(GridCells.Adaptive(330.dp), Modifier.fillMaxSize(), grid, PaddingValues(start = edge, end = edge, top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) { items(items, key = { it.s.id }) { x ->
         val current = x.s.id == state.sessionId && state.phase.active
-        Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(C.surface).clickable { app.viewing.value = if (current) null else x.s.id; open() }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(Modifier.fillMaxWidth().glass(cardRadius).clickable { app.viewing.value = if (current) null else x.s.id; open() }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("@${x.s.streamer_handle} · ${Fmt.date(x.s.live_started_at ?: x.s.first_monitored)}", style = MaterialTheme.typography.titleSmall)
                     Muted("${Fmt.n(x.stats.giftCoins)} coins · ${Fmt.n(x.stats.uniqueGifters)} gifters · " + when { current -> "recording now"; x.s.status == LiveStore.ENDED -> "ended"; x.s.status == LiveStore.SUSPENDED -> "suspended by TikTok"; else -> "recording stopped before the end" }) }
                 if (!current) IconButton({ remove = x.s }) { Icon(Icons.Delete, "Delete this LIVE", Modifier.size(20.dp), tint = C.muted) } }
@@ -196,7 +212,7 @@ private const val MODERATORS = "MODERATORS"
     val (step, gifts) = remember(s.giftTimes) { perMinute(s.giftTimes) }; val viewers = remember(s.viewers) { thin(s.viewers) }
     BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth >= 760.dp
         Scrolling(gap = 12.dp) {
-            Panel(outlined = true) { CoverageBar(s.coverage) }; if (!s.coverage.complete) Banner("These charts show only what was recorded.", Tone.INFO, icon = Icons.Info)
+            Panel { CoverageBar(s.coverage) }; if (!s.coverage.complete) Banner("These charts show only what was recorded.", Tone.INFO, icon = Icons.Info)
             val a: @Composable (Modifier) -> Unit = { TimeChart("Viewers", viewers, s.coverage.gaps, false, "viewers", it) }; val b: @Composable (Modifier) -> Unit = { TimeChart(if (step == 60_000L) "Gifts per minute" else "Gifts per ${step / 60_000} minutes", gifts, emptyList(), true, "gifts", it, step) }
             if (wide) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { a(Modifier.weight(1f)); b(Modifier.weight(1f)) } else { a(Modifier); b(Modifier) }
             Section("Gift types", Modifier.padding(top = 6.dp)) { if (s.giftTypes.isEmpty()) Muted("No gifts yet", Modifier.padding(vertical = 8.dp)); val most = s.giftTypes.maxOfOrNull { it.quantity?.toDouble() ?: 0.0 } ?: 1.0

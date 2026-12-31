@@ -72,7 +72,7 @@ private fun since(at: Long, today: String, before: String) = if (Fmt.day(at) == 
 
 /** What a paired app recorded while this one was away. One line, without a sound, until it is opened or closed. */
 @Composable fun AwayCard(modifier: Modifier = Modifier, open: () -> Unit) { val app = LocalApp.current; val phone = LocalHost.current.isPhone; val a = app.away.collectAsState().value ?: return
-    Panel(modifier, C.infoBg, padding = PaddingValues(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.CardGiftcard, 38, color = C.raised)
+    Panel(modifier, C.infoBg.copy(alpha = 0.7f), padding = PaddingValues(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Tile(Icons.CardGiftcard, 38, color = C.raised)
         Column(Modifier.weight(1f)) { Text("While you were away", style = MaterialTheme.typography.titleSmall); Text(awayText(a), color = C.muted, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
             // On a narrow screen the names need the whole line.
             if (phone) TextBtn("Open", { app.awaySeen(); open() }, Modifier.offset(x = (-12).dp)) }

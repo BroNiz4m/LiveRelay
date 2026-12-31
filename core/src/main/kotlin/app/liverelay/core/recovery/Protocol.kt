@@ -22,10 +22,14 @@ import java.util.concurrent.atomic.AtomicLong
     val report: Map<String, String>? = null,
     /** The donation that is on the screen of this device right now. */
     val donation: String? = null,
+    /** Where the comments for the streamer's screen are: one of [ChatState]. Only a phone says it, since version 1.17. */
+    val chat: String? = null,
 ) {
     /** A LIVE is being recorded, or was until a moment ago. */
     val recording get() = phase in setOf("CONNECTING", "CONNECTED", "RECONNECTING")
 }
+/** SHOWN and FOLDED: on the screen. WAITING: no LIVE is recorded. FORBIDDEN: Android does not allow it yet. */
+enum class ChatState { SHOWN, FOLDED, WAITING, OFF, FORBIDDEN }
 @Serializable data class Span(val from: Long, val to: Long, val open: Boolean = false)
 @Serializable data class Digest(val bucket: Long, val count: Int, val xor: String)
 @Serializable data class Summary(

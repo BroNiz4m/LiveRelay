@@ -9,7 +9,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -100,30 +100,32 @@ private fun Modifier.over(height: Float, fromBottom: Boolean) = fillMaxWidth().l
 /** Large system text makes the pop-up a little bigger, not so big that it hides the LIVE. */
 @Composable internal fun Scaled(size: PopupSize, content: @Composable () -> Unit) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density * size.scale, d.fontScale.coerceIn(0.85f, 1.15f)), content = content) }
 
-@Composable private fun Frame(big: Boolean, wide: Boolean, tone: Color? = null, content: @Composable RowScope.() -> Unit) { val shape = RoundedCornerShape(if (wide) 14.dp else 18.dp)
-    Row(Modifier.fillMaxWidth().height(if (wide) 44.dp else 62.dp).clip(shape).background(if (tone != null) lerp(C.raised, tone, if (C.dark) 0.16f else 0.07f) else if (big) (if (C.dark) C.warnBg else Color(0xFFFFFBF0)) else C.raised).border(if (big || tone != null) 2.dp else 1.5.dp, if (tone != null) lerp(tone, Color.White, 0.25f) else if (big) C.gold else C.peer, shape).padding(horizontal = if (wide) 8.dp else 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 10.dp), content = content) }
+/** The corners of a pop-up. */ internal fun corner(wide: Boolean) = if (wide) 16.dp else 22.dp
+@Composable private fun Frame(wide: Boolean, tone: Color, content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().height(if (wide) 44.dp else 62.dp).clear(corner(wide), LocalSmoke.current, tone, 1.8.dp).gleam(corner(wide)).padding(horizontal = if (wide) 8.dp else 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (wide) 8.dp else 10.dp), content = content) }
 
+/** About what stands behind a colour on clear glass. */ private val BACK = Color(0xFF454545)
 @Composable private fun PopupCard(c: AlertCard, wide: Boolean, play: GiftPlay? = null) {
     val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(160)) }
-    val top = c.gifts.firstOrNull(); val big = c.kind == AlertKind.BIG_GIFT && play == null; val large = c.kind == AlertKind.BIG_GIFT
+    val top = c.gifts.firstOrNull(); val large = c.kind == AlertKind.BIG_GIFT
     // One gift: its number stands large at the end. Several: all of them are named in the text.
     val number = top?.takeIf { c.gifts.size == 1 }?.let { "× ${Fmt.n(it.count)}" }
     val about = when { c.gifts.size > 1 -> c.gifts.take(3).joinToString(" + ") { "${Fmt.n(it.count)} × ${it.name}" } + if (c.gifts.size > 3) " …" else ""
         top != null -> if (large && !wide && top.value != null) "${top.name} · ${Fmt.n(top.value)} coins" else top.name
         c.kind == AlertKind.SUBSCRIBE -> "subscribed"; c.kind == AlertKind.SUPER_FAN -> if (wide) "Super Fan" else "is now a Super Fan"; else -> "followed" }
-    // A gift with an animation colours its pop-up, and its picture and the words come when it has landed.
-    val tone = play?.tone; val words = if (play == null) Modifier else Modifier.graphicsLayer { alpha = play.words }
-    Box(Modifier.graphicsLayer { alpha = seen.value; val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }) { Frame(big, wide, tone) {
-        if (top != null) Tiled(if (wide) 32 else 44, if (tone != null) tone.copy(alpha = 0.16f) else if (big) C.warnBg else C.surface2) { GiftPicture(top.icon, if (wide) 26 else 36, if (play == null) Modifier else Modifier.graphicsLayer { alpha = if (play.landed < 1f) 0f else 1f }) } else Avatar(c.name, c.avatar, if (wide) 30 else 42)
-        val name: @Composable (Modifier) -> Unit = { m -> Row(m, verticalAlignment = Alignment.CenterVertically) { Text(c.name, Modifier.weight(1f, false), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-            if (c.others > 0) Text(" +${Fmt.n(c.others)} more", color = C.link, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge) } }
-        val ink = if (c.kind == AlertKind.SUPER_FAN) C.warn else C.muted
+    // A gift colours the rim of its pop-up, and its picture and the words come when it has landed.
+    val tone = play?.tone?.let { readable(it, BACK) } ?: when { large -> Ink.gold; top != null -> Ink.blue; c.kind == AlertKind.SUPER_FAN -> Ink.orange; c.kind == AlertKind.SUBSCRIBE -> Ink.violet; else -> Ink.blue }; val words = if (play == null) Modifier else Modifier.graphicsLayer { alpha = play.words }
+    Box(Modifier.graphicsLayer { alpha = seen.value; val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }) { Frame(wide, tone) {
+        if (top != null) Tiled(if (wide) 32 else 44, Color.White.copy(alpha = 0.16f)) { GiftPicture(top.icon, if (wide) 26 else 36, if (play == null) Modifier else Modifier.graphicsLayer { alpha = if (play.landed < 1f) 0f else 1f }, Ink.blue) } else Avatar(c.name, c.avatar, if (wide) 30 else 42)
+        val name: @Composable (Modifier) -> Unit = { m -> Row(m, verticalAlignment = Alignment.CenterVertically) { Clearly(c.name, Modifier.weight(1f, false), style = MaterialTheme.typography.bodyLarge, weight = FontWeight.Bold)
+            if (c.others > 0) Clearly(" +${Fmt.n(c.others)} more", color = Ink.blue, style = MaterialTheme.typography.labelLarge) } }
+        val ink = if (c.kind == AlertKind.SUPER_FAN) Ink.orange else Ink.soft
         // In one line the text about the gift is measured first and the name gets all that is left, so nothing is cut while there is room.
-        if (wide) Row(words.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { name(Modifier.weight(1f, false)); Text(about, Modifier.widthIn(max = 104.dp), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) }
-        else Column(words.weight(1f)) { name(Modifier); Text(about, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) }
-        if (c.simulated) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall)
+        if (wide) Row(words.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { name(Modifier.weight(1f, false)); Clearly(about, Modifier.widthIn(max = 104.dp), ink, MaterialTheme.typography.bodyMedium, FontWeight.SemiBold) }
+        else Column(words.weight(1f)) { name(Modifier); Clearly(about, color = ink, style = MaterialTheme.typography.bodyMedium, weight = FontWeight.SemiBold) }
+        if (c.simulated) Clearly("Test", color = Ink.violet, style = MaterialTheme.typography.labelSmall)
         if (number != null) { val jump = remember { Animatable(1f) }; LaunchedEffect(number) { if (seen.value == 1f) { jump.snapTo(1.18f); jump.animateTo(1f, tween(140)) } }
-            Text(number, words.graphicsLayer { scaleX = jump.value; scaleY = jump.value }, color = if (tone != null) readable(tone, C.raised) else if (big) C.warn else C.link, maxLines = 1, softWrap = false, style = if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge) }
+            Clearly(number, words.graphicsLayer { scaleX = jump.value; scaleY = jump.value }, tone, if (wide) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge) }
     } }
 }
 
@@ -131,28 +133,28 @@ private fun Modifier.over(height: Float, fromBottom: Boolean) = fillMaxWidth().l
 @Composable fun CommentPopup(c: CommentCard, size: PopupSize, wide: Boolean, close: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { key(c.id) {
     val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(180)) }
     // The finger moves it directly, not through a coroutine: a quick flick is over before one would have run, and would count as no movement at all.
-    val scope = rememberCoroutineScope(); var x by remember { mutableFloatStateOf(0f) }; var width by remember { mutableFloatStateOf(1f) }; var moving by remember { mutableStateOf<Job?>(null) }; val density = LocalDensity.current; val fast = with(density) { 400.dp.toPx() }; val short = with(density) { 24.dp.toPx() }; val shape = RoundedCornerShape(22.dp)
+    val scope = rememberCoroutineScope(); var x by remember { mutableFloatStateOf(0f) }; var width by remember { mutableFloatStateOf(1f) }; var moving by remember { mutableStateOf<Job?>(null) }; val density = LocalDensity.current; val fast = with(density) { 400.dp.toPx() }; val short = with(density) { 24.dp.toPx() }
     val drag = rememberDraggableState { d -> x += d }
     Column(modifier.onSizeChanged { width = it.width.coerceAtLeast(1).toFloat() }
         .draggable(drag, Orientation.Horizontal, onDragStarted = { moving?.cancel() }, onDragStopped = { v -> val away = abs(x) > width * 0.25f && v * x > -fast * abs(x) || abs(x) > short && abs(v) > fast && v * x > 0; val to = if (!away) 0f else if (x < 0) -width else width
             moving?.cancel(); moving = scope.launch { animate(x, to, animationSpec = tween(150)) { now, _ -> x = now }; if (away) close() } })
         .graphicsLayer { translationX = x; alpha = seen.value * (1f - abs(x) / width).coerceIn(0f, 1f); val s = 0.94f + 0.06f * seen.value; scaleX = s; scaleY = s }
-        .clip(shape).background(C.raised).border(2.dp, C.accent, shape).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 14.dp)) {
+        .clear(24.dp, LocalSmoke.current + 0.08f, Ink.blue, 1.8.dp).gleam(24.dp).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Avatar(c.name, c.avatar, 36)
-            Text(c.name, Modifier.weight(1f), color = C.muted, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-            if (c.simulated) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall)
-            IconButton(close, Modifier.size(44.dp)) { Icon(Icons.Close, "Close", Modifier.size(20.dp), tint = C.muted) } }
+            Clearly(c.name, Modifier.weight(1f), Ink.blue, MaterialTheme.typography.titleSmall, FontWeight.Bold)
+            if (c.simulated) Clearly("Test", color = Ink.violet, style = MaterialTheme.typography.labelSmall)
+            IconButton(close, Modifier.size(44.dp)) { Icon(Icons.Close, "Close", Modifier.size(20.dp), tint = Color.White) } }
         // TikTok allows 150 characters. A long comment gets smaller letters rather than an end nobody can read.
         if (c.stickers.isNotEmpty()) Stickers(c.stickers, if (c.stickers.size == 1) 96 else if (c.stickers.size <= 4) 64 else 48, 10, Modifier.padding(top = 4.dp, end = 8.dp))
-        if (c.text.isNotEmpty() || c.stickers.isEmpty()) Text(c.text.ifEmpty { "Sticker" }, Modifier.padding(top = 2.dp, end = 8.dp), color = C.text, fontWeight = FontWeight.SemiBold, maxLines = if (wide) 4 else 6, overflow = TextOverflow.Ellipsis, style = if (c.text.length <= 80) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+        if (c.text.isNotEmpty() || c.stickers.isEmpty()) Clearly(c.text.ifEmpty { "Sticker" }, Modifier.padding(top = 2.dp, end = 8.dp), weight = FontWeight.Bold, lines = if (wide) 4 else 6, style = if (c.text.length <= 80) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
     }
 } }
 
 /** What is dragged to choose the place. As large as a real pop-up, so that it shows exactly what will be covered. */
-@OptIn(ExperimentalMaterial3Api::class) @Composable fun PlacingCard(size: PopupSize, wide: Boolean, done: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { Box(modifier) { Frame(false, wide) {
-    Tile(Icons.OpenWith, if (wide) 30 else 42)
-    if (wide) Text("Drag me", Modifier.weight(1f), color = C.text, maxLines = 1, style = MaterialTheme.typography.bodyMedium) else Column(Modifier.weight(1f)) { Text("Pop-ups appear here", color = C.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge); Text("Drag to move", color = C.muted, maxLines = 1, style = MaterialTheme.typography.bodyMedium) }
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) { Button(done, Modifier.height(if (wide) 34.dp else 44.dp), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Done") } }
+@OptIn(ExperimentalMaterial3Api::class) @Composable fun PlacingCard(size: PopupSize, wide: Boolean, done: () -> Unit, modifier: Modifier = Modifier) = Scaled(size) { Box(modifier) { Frame(wide, Ink.blue) {
+    Tile(Icons.OpenWith, if (wide) 30 else 42, Color.White, Color.White.copy(alpha = 0.18f))
+    if (wide) Clearly("Drag me", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium) else Column(Modifier.weight(1f)) { Clearly("Pop-ups appear here", style = MaterialTheme.typography.bodyLarge, weight = FontWeight.SemiBold); Clearly("Drag to move", color = Ink.soft, style = MaterialTheme.typography.bodyMedium) }
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) { Button(done, Modifier.height(if (wide) 34.dp else 44.dp), shape = CircleShape, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Done") } }
 } } }
 
 /**
@@ -160,12 +162,13 @@ private fun Modifier.over(height: Float, fromBottom: Boolean) = fillMaxWidth().l
  * Android makes a window above other apps see-through whatever it asks for, and here the words of the page would show through.
  */
 @Composable fun InAppPopups() {
-    val app = LocalApp.current; val cards by app.popups.collectAsState(); val comment by app.comments.card.collectAsState(); val donation by app.donation.collectAsState(); val s by app.settings.collectAsState(); val now by rememberTick(cards.isNotEmpty() || comment != null || donation != null); val host = LocalHost.current
+    val app = LocalApp.current; val cards by app.popups.collectAsState(); val comment by app.comments.card.collectAsState(); val donation by app.donation.collectAsState(); val s by app.settings.collectAsState(); val chat = app.chat.collectAsState().value?.takeIf { app.chatTried.collectAsState().value }; val now by rememberTick(cards.isNotEmpty() || comment != null || donation != null || chat != null); val host = LocalHost.current
     val front by app.inFront.collectAsState()
-    if (cards.isEmpty() && comment == null && donation == null || !front && remember(now) { host.popups.allowed }) return
-    BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) { val wide = maxWidth > maxHeight; val p = s.alerts.popup; val at = p.place(wide)
+    if (cards.isEmpty() && comment == null && donation == null && chat == null || !front && remember(now) { host.popups.allowed }) return
+    CompositionLocalProvider(LocalSmoke provides 0.84f) { BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) { val wide = maxWidth > maxHeight; val p = s.alerts.popup; val at = p.place(wide)
+        chat?.let { v -> ChatInApp(v, s.chat.copy(smoke = 84), wide, { app.foldChat(!v.folded) }) { to -> app.saveChat { it.with(wide, to) } } }
         PopupStack(cards, p.size, wide, PopupGeometry.fromBottom(at), Modifier.align(BiasAlignment(at.x * 2 - 1, at.y * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.width(maxWidth.value, wide, p.size) / p.size.scale).dp))
         val covered = if (comment != null) s.alerts.comment.place(wide) else null; SideEffect { app.popupsBesideDonation = DonationGeometry.beside(s.alerts, covered, wide, maxWidth.value, maxHeight.value) }
         donation?.let { d -> DonationOverlay(d, s.alerts.donations, s.alerts.donation.volume, p.size, wide, covered != null, app::videoEnded, Modifier.align(Alignment.TopCenter).padding(top = DonationGeometry.top(s.alerts.donations, covered, wide, maxHeight.value, p.size).dp).width((DonationGeometry.width(maxWidth.value, wide, p.size) / p.size.scale).dp)) }
-        comment?.let { c -> CommentPopup(c, p.size, wide, { app.comments.close(c.id) }, Modifier.align(BiasAlignment(0f, s.alerts.comment.place(wide) * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.comment(maxWidth.value, wide, p.size) / p.size.scale).dp)) } }
+        comment?.let { c -> CommentPopup(c, p.size, wide, { app.comments.close(c.id) }, Modifier.align(BiasAlignment(0f, s.alerts.comment.place(wide) * 2 - 1)).padding(PopupGeometry.MARGIN.dp).width((PopupGeometry.comment(maxWidth.value, wide, p.size) / p.size.scale).dp)) } } }
 }

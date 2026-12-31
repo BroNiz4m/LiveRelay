@@ -45,6 +45,7 @@ object Icons {
     val QrCode by line("qr", "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3z", "M14 14h3v3M21 14v.01M14 21v-.01M18 21h3v-3")
     val CardGiftcard by line("gift", "M20 12v9H4v-9", "M2.5 7.5h19V12h-19z", "M12 21V7.5", "M12 7.5H7.7a2.4 2.4 0 0 1 0-4.8C10.9 2.7 12 7.5 12 7.5z", "M12 7.5h4.3a2.4 2.4 0 0 0 0-4.8C13.1 2.7 12 7.5 12 7.5z")
     val Favorite by line("heart", "M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z")
+    val PersonFull by line("person_full", circle(12.0, 7.5, 4.5), "M3.5 21c.6-4.600 4-7 8.500-7s7.900 2.400 8.500 7z", filled = true)
     val PersonAdd by line("person_add", "M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2", circle(8.5, 7.0, 4.0), "M20 8v6M23 11h-6")
     val Share by line("share", "m14.5 4.5 7 6.5-7 6.5v-4C9 13.5 5.5 15 2.5 19c.6-6 4.5-10 12-10.5z")
     val Star by line("star", "m12 2.5 2.95 5.98 6.6.96-4.78 4.65 1.13 6.57L12 17.56l-5.9 3.1 1.13-6.57L2.45 9.44l6.6-.96z")

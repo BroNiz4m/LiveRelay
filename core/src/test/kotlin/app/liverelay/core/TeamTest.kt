@@ -147,6 +147,13 @@ class TeamTest {
         // The streamer has closed the lists.
         b.book.setGoal(1_000_000, null, 0); b.tell(a, locked = true); a.tell(b); assertEquals(9_000, goal(a, 0)); assertEquals(9_000, goal(b, 0))
     }
+    @Test fun `the switch for comments is one for both, and the last press counts`() {
+        val (a, b) = Side("A") to Side("B"); assertFalse(a.book.chat.value || b.book.chat.value); a.book.setChat(true); meet(a, b); assertTrue(b.book.chat.value); b.book.setChat(false); meet(a, b); assertFalse(a.book.chat.value)
+        // While they are apart both press, and also when the streamer has closed the lists.
+        a.book.setChat(true); Thread.sleep(3); b.book.setChat(true); Thread.sleep(3); b.book.setChat(false); meet(a, b); assertFalse(a.book.chat.value || b.book.chat.value); b.book.setChat(true); b.tell(a, locked = true); assertTrue(a.book.chat.value)
+        // An older version does not know it and says nothing about it; nonsense is ignored.
+        a.book.take(listOf(Shared(TeamBook.SWITCH, "chat", System.currentTimeMillis() + 5_000, "nonsense"), Shared(TeamBook.SWITCH, "other", System.currentTimeMillis() + 5_000, """{"on":false}""")), false); assertTrue(a.book.chat.value); assertEquals(1, a.book.records().count { it.kind == TeamBook.SWITCH })
+    }
     @Test fun `a guest stands above everything, one at a time, for eight seconds`() {
         var now = 1_000_000L; val out = ArrayList<AlertKind>(); val e = AlertEngine(AlertConfig(gift = AlertRule(sound = "file:g"), guest = AlertRule(sound = "file:x")), { now }) { k, _, o, _ -> if (o == AlertOutcome.MERGED) out += k }; fun kinds() = e.cards.value.map { it.kind }
         fun wait(ms: Long) = repeat((ms / 100).toInt()) { now += 100; e.tick() }

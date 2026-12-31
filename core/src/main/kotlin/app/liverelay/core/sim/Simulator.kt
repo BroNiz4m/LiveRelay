@@ -72,6 +72,8 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
         val GALAXY = SimGift(11046, "Galaxy", 1000, false, "resource/79a02148079526539f7599150da9fd28.png")
         val LION = SimGift(6369, "Lion", 29999, false, "4fb89af2082a290b37d704e20f4fe729")
         val GIFTS = listOf(ROSE, FINGER_HEART, DONUT, HAT, GALAXY, LION)
+        /** What invented viewers write. */
+        val SAID = listOf("gg bang, mantap", "lepas ni siapa main?", "savage tadi lawa 🔥", "hi abang, baru sampai", "push tower dulu bang", "bang main lagi tak", "nice 👍", "map dah nampak musuh", "jom like sampai 8k", "skin apa tu?", "terbaik la abang ni", "😂😂😂", "boleh join tak lepas ni?")
         private val NAMES = listOf("Aisyah", "小雨", "Danial 🎮", "Mei Ling", "Raj", "ياسمين", "Hafiz", "Siti", "Kumar", "Alex", "น้ำฝน", "Farah ✨")
     }
 }
@@ -113,7 +115,7 @@ class SimConnector(private val eventsPerSecond: Double, private val dropAfterSec
         val f = following.getOrPut(u.id) { n / 3 % 2 }
         when (rnd.nextInt(100)) {
             in 0..34 -> { val n = rnd.nextInt(1, 40); likes += n; listOf(like(u, n, likes)) }
-            in 35..54 -> listOf(chat(u, "Hello!"))
+            in 35..54 -> listOf(chat(u, SimFactory.SAID[(likes + n).toInt() % SimFactory.SAID.size]))
             in 55..69 -> listOf(join(u))
             in 70..77 -> listOf(viewers(150L + rnd.nextInt(60)))
             in 78..84 -> { following[u.id] = 0; val away = if (f > 0) listOf(join(u)) else emptyList(); (away + follow(u)).also { following[u.id] = 1 } }

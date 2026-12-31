@@ -1,8 +1,12 @@
 package app.liverelay.core
 
+import app.liverelay.core.alerts.ScreenChat
 import app.liverelay.core.highlight.*
 import app.liverelay.core.model.*
 import app.liverelay.core.players.PlayerCommands
+import app.liverelay.core.model.RawMessage
+import app.liverelay.core.proto.Normalizer
+import app.liverelay.core.sim.SimFactory
 import kotlin.random.Random
 import kotlin.test.*
 
@@ -66,5 +70,30 @@ class HighlightTest {
         b.show(card("a")); b.show(card("b")); assertEquals("a", up()); now = 7_900; b.tick(); assertEquals("a", up()); now = 8_000; b.tick(); assertEquals("b", up()); now = 15_900; b.tick(); assertEquals("b", up()); b.show(card("b")); now = 16_100; b.tick(); assertEquals("b", up(), "asked for again: starts over"); now = 23_900; b.tick(); assertNull(up())
         b.show(card("c")); b.show(card("d")); b.close("x"); assertEquals("c", up()); b.close("c"); assertEquals("d", up()); b.close("c"); assertEquals("d", up(), "a late swipe does not take the next one"); b.close(); assertNull(up()); b.close(); assertNull(up())
         b.show(card("0")); for (i in 1..9) b.show(card("$i")); val seen = ArrayList<String>(); while (true) { seen.add(up() ?: break); b.close() }; assertEquals(listOf("0", "5", "6", "7", "8", "9"), seen); b.show(card("z")); b.show(card("y")); b.clear(); assertNull(up())
+    }
+}
+
+/** The newest comments above the game. */
+class ScreenChatTest {
+    private var now = 1_000_000L; private val f = SimFactory(5); private val reader = Normalizer("t"); private val chat = ScreenChat { now }
+    private fun ev(r: RawMessage, room: String = "7") = (reader.normalize(r, room) as Normalizer.Result.Event).event
+    private fun say(n: Int, text: String, room: String = "7", stickers: List<Int> = emptyList()) { now += 1_000; chat.offer(ev(f.chat(f.users[n], text, stickers = stickers), room)) }
+    private val texts get() = chat.view.value.lines.map { it.text }
+
+    @Test fun `a new comment comes in at the bottom and the topmost goes`() {
+        for (i in 1..4) say(i, "nombor $i"); assertEquals(listOf("nombor 1", "nombor 2", "nombor 3", "nombor 4"), texts); say(5, "  dua\n baris "); assertEquals(listOf("nombor 2", "nombor 3", "nombor 4", "dua baris"), texts); now += 3_600_000; assertEquals(4, texts.size, "nothing fades by itself")
+        val l = chat.view.value.lines.last(); assertEquals(f.users[5].nickname, l.name); assertFalse(l.moderator); say(7, "aku mod"); assertTrue(chat.view.value.lines.last().moderator)
+    }
+    @Test fun `commands and the same comment again within a minute are left out`() {
+        say(1, "gg"); say(1, "GG"); say(2, "gg"); assertEquals(listOf("gg", "gg"), texts); for (c in listOf("!main Akim 737373737 (1234)", "!show 8078", "!hide", "! buang 737373737", "@Akim !main 737373737")) say(3, c); assertEquals(2, texts.size)
+        now += 61_000; say(1, "gg"); assertEquals(3, texts.size); say(4, "", stickers = listOf(1, 2)); assertEquals(2, chat.view.value.lines.last().stickers.size); say(4, "", stickers = listOf(1, 2)); assertEquals(4, texts.size); say(4, "", stickers = listOf(3)); assertEquals(1, chat.view.value.lines.last().stickers.size)
+    }
+    @Test fun `folded it counts what is new, and unfolds with the next LIVE`() {
+        say(1, "a"); chat.fold(true); say(2, "b"); say(3, "c"); chat.offer(ev(f.like(f.users[1], 5, 7_914))); chat.offer(ev(f.viewers(31))); chat.view.value.let { assertEquals(2, it.fresh); assertEquals(7_914L, it.likes); assertEquals(31L, it.viewers); assertTrue(it.folded); assertEquals(3, it.lines.size) }
+        chat.fold(false); assertEquals(0, chat.view.value.fresh); chat.fold(true); say(4, "d", room = "8"); chat.view.value.let { assertFalse(it.folded); assertEquals(listOf("d"), it.lines.map { l -> l.text }); assertNull(it.likes) }
+    }
+    @Test fun `what was said a moment ago is there at once and counts as nothing new`() {
+        say(1, "baru"); chat.fold(true); val old = listOf("satu", "dua", "tiga", "empat").mapIndexed { i, t -> ev(f.chat(f.users[10 + i], t)) }; chat.fill("7", old, 500, 12); chat.view.value.let { assertEquals(listOf("dua", "tiga", "empat", "baru"), it.lines.map { l -> l.text }); assertEquals(0, it.fresh); assertTrue(it.folded); assertEquals(500L, it.likes) }
+        chat.fill("9", old.map { it.copy(roomId = "9") }); chat.view.value.let { assertFalse(it.folded); assertEquals(4, it.lines.size); assertNull(it.likes) }
     }
 }

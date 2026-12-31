@@ -1,5 +1,7 @@
 package app.liverelay.android
 
+import android.app.ApplicationExitInfo
+import android.app.ActivityManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -25,6 +27,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -32,6 +38,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -39,6 +47,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -85,9 +94,14 @@ class MainActivity : ComponentActivity() {
         @Composable override fun Video(media: DonationMedia, volume: Int, ended: (String?) -> Unit, modifier: Modifier) = DonationVideo(media, volume, ended, modifier)
         override suspend fun scanCode(): String? = ask { scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the code shown on the computer")) }
         override fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LiveRelay", text))
+        private val lenses = HashMap<String, Lens?>()
+        override fun lens(program: String): Lens? = if (Build.VERSION.SDK_INT < 33 || crashed) null else lenses.getOrPut(program) { runCatching { AndroidLens(program) }.onFailure { app.core?.diag?.warn("app", "Glass is painted: ${it.message?.take(300)}") }.getOrNull() }
         override fun decodeImage(bytes: ByteArray) = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         override fun qr(text: String) = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 1)).let { m -> Array(m.height) { y -> BooleanArray(m.width) { x -> m[x, y] } } }
     }
+    /** On a phone whose graphics cannot cope, this version of the app has died below Kotlin before. Then the glass is painted, as on older phones, so that it cannot happen again and again. */
+    private val crashed by lazy { Build.VERSION.SDK_INT >= 30 && runCatching { val since = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 10).any { it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE && it.timestamp > since } }.getOrDefault(false).also { if (it) app.core?.diag?.warn("app", "Glass is painted: this version has crashed before") } }
     suspend fun allowNotifications() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) ask<Boolean> { permission.launch(Manifest.permission.POST_NOTIFICATIONS) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,6 +123,9 @@ class MainActivity : ComponentActivity() {
     private fun bars(dark: Boolean) { val clear = android.graphics.Color.TRANSPARENT; val s = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)); enableEdgeToEdge(s, s) }
 }
 
+/** One program for all cards: what was drawn with earlier numbers keeps them. */
+@androidx.annotation.RequiresApi(33) private class AndroidLens(program: String) : (FloatArray) -> android.graphics.Shader { private val shader = android.graphics.RuntimeShader(program); override fun invoke(v: FloatArray): android.graphics.Shader { shader.setFloatUniform("v", v); return shader } }
+
 enum class Page(val title: String, val icon: ImageVector) {
     Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Viewers("Viewers", Icons.Groups), Testing("Testing", Icons.Science), Settings("Settings", Icons.Settings),
     Sociabuzz("Sociabuzz", Icons.Heart), Sessions("Sessions", Icons.History), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Guests("Special guests", Icons.Confetti), Alerts("Sounds and pop-ups", Icons.VolumeUp), Background("Background recording", Icons.Shield), Recovery("Pairing", Icons.Sync), Updates("Updates", Icons.SystemUpdate), Diagnostics("Diagnostics", Icons.MonitorHeart), Data("Connection and data", Icons.Data)
@@ -125,15 +142,15 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Vi
     val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES && page != Page.Updates) { go(Page.Settings); go(Page.Updates) }; if (goal == AppCore.PAIRING && page != Page.Recovery) { go(Page.Settings); go(Page.Recovery) }; if (goal != null) app.goTo.value = null }; val new by app.newVersion.collectAsState(); val gift by app.unseenDonation.collectAsState()
     LifecycleResumeEffect(page) { app.popupsInTheWay.value = page == Page.Players; app.inFront.value = page != Page.Alerts; onPauseOrDispose { app.popupsInTheWay.value = false; app.inFront.value = false } }
     BoxWithConstraints(Modifier.fillMaxSize()) { val rail = maxWidth >= 600.dp; val low = maxHeight < 480.dp; val child = page !in roots
-        Scaffold(containerColor = C.bg, topBar = {
+        Scaffold(containerColor = Color.Transparent, contentColor = C.text, topBar = {
             TopAppBar({ Row(verticalAlignment = Alignment.CenterVertically) { if (page == Page.Dashboard) Image(rememberVectorPainter(Icons.Mark), null, Modifier.padding(end = 9.dp).size(36.dp)); Text(if (page == Page.Dashboard) "LiveRelay" else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall) } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = C.bg, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
                 navigationIcon = { if (child) IconButton(::back) { Icon(Icons.ArrowBack, "Back") } },
                 actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Guests, Page.Sessions, Page.Activity, Page.Analytics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; mods = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
-        }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
+        }, bottomBar = { if (!rail) Row(Modifier.navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp).fillMaxWidth().glass(33.dp).height(66.dp).padding(horizontal = 5.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) { roots.forEach { p -> NavDrop(p, p == root(stack), Modifier.weight(1f), waiting, new != null, gift) { go(p) } } } }) { pad ->
             Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
-                if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
-                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); ViewerCardHost(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
+                if (rail) Column(Modifier.padding(start = 12.dp, end = 4.dp, bottom = 10.dp).width(84.dp).fillMaxHeight().glass(26.dp).verticalScroll(rememberScrollState()).padding(5.dp).selectableGroup()) { roots.forEach { p -> NavDrop(p, p == root(stack), Modifier.fillMaxWidth(), waiting, new != null, gift) { go(p) } } }
+                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); ViewerCardHost(); if (page in roots) PopupHint(); Box(Modifier.weight(1f).melt(8.dp, 18.dp)) { when (page) {
                     Page.Dashboard -> DashboardScreen({ view = PeopleView.ALL; go(Page.Viewers); gifters = true }, { view = PeopleView.GIFTS; go(Page.Viewers) }, { mods = false; go(Page.Activity) }, { mods = true; go(Page.Activity) }, { go(Page.Sessions) })
                     Page.Viewers -> ViewersScreen(view, PeopleView.entries, gifters) { view = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(mods); Page.Analytics -> AnalyticsScreen()
                     Page.Guests -> GuestsScreen(); Page.Sociabuzz -> SociabuzzScreen(); Page.Alerts -> AlertsScreen(); Page.Background -> BackgroundScreen(); Page.Recovery -> RecoveryScreen(); Page.Updates -> UpdatesScreen(); Page.Diagnostics -> DiagnosticsScreen()
@@ -143,10 +160,14 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Vi
         }
     }
 }
+/** One place in the bar. Where you are lies in a drop of its own. */
+@Composable private fun NavDrop(p: Page, on: Boolean, modifier: Modifier, waiting: Int, new: Boolean, gift: Boolean, go: () -> Unit) { val ink = if (on) C.link else C.muted
+    Column(modifier.height(56.dp).then(if (on) Modifier.drop(28.dp, C.selected.copy(alpha = 0.85f), false, false) else Modifier).clip(CircleShape).selectable(on, role = Role.Tab, onClick = go), Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        CompositionLocalProvider(LocalContentColor provides ink) { NavIcon(p, waiting, new, gift); NavLabel(p.title) } } }
 /** Five labels share the width of a small phone, so they grow less than other text; the icon and the page title still tell where you are. */
 @Composable private fun NavLabel(t: String) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(if (LocalConfiguration.current.screenWidthDp in 600..9_999) 1.2f else if (LocalConfiguration.current.screenWidthDp < 350) 0.95f else 1.05f))) { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)) } }
 /** How many players wait can be seen from every page, that a donation has not been looked at, and that a new version is out. */
-@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean, gift: Boolean) = if (p == Page.Settings && new || p == Page.Sociabuzz && gift) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = if (p == Page.Settings) "New version" else "New donation" }, containerColor = C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.bg, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
+@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean, gift: Boolean) = if (p == Page.Settings && new || p == Page.Sociabuzz && gift) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = if (p == Page.Settings) "New version" else "New donation" }, containerColor = C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.raised, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
 private fun root(stack: List<String>) = stack.map { Page.valueOf(it) }.last { it in roots }
 
 @Composable private fun SettingsList(go: (Page) -> Unit) = Scrolling(gap = 18.dp) { val new by LocalApp.current.newVersion.collectAsState(); AboutSection(Modifier.padding(top = 2.dp, bottom = 4.dp))
@@ -159,7 +180,7 @@ private fun root(stack: List<String>) = stack.map { Page.valueOf(it) }.last { it
 @Composable private fun PopupHint() { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); var n by remember { mutableIntStateOf(0) }; LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { n++ }; val allowed = remember(n) { host.popups.allowed }
     if (allowed || s.popupHintOff || !s.alertsOnThisDevice || !s.alerts.popup.enabled) return
     var guide by remember { mutableStateOf(false) }; if (guide) PopupGuide { guide = false }
-    Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).background(C.surface, MaterialTheme.shapes.medium).padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Tile(Icons.OpenWith, 36, color = C.raised); Column(Modifier.weight(1f)) { Text("Pop-ups above TikTok", style = MaterialTheme.typography.titleSmall); Muted("Android asks for your permission once.") }; Btn("Allow", { guide = true }, primary = true); IconButton({ app.saveSettings { it.copy(popupHintOff = true) } }) { Icon(Icons.Close, "Not now", Modifier.size(18.dp), tint = C.muted) } } }
+    Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).glass(24.dp).padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Tile(Icons.OpenWith, 36, color = C.raised); Column(Modifier.weight(1f)) { Text("Pop-ups above TikTok", style = MaterialTheme.typography.titleSmall); Muted("Android asks for your permission once.") }; Btn("Allow", { guide = true }, primary = true); IconButton({ app.saveSettings { it.copy(popupHintOff = true) } }) { Icon(Icons.Close, "Not now", Modifier.size(18.dp), tint = C.muted) } } }
 
 /** What decides whether Android lets the recording run for hours. Shows the real current settings. */
 @SuppressLint("BatteryLife") @Composable private fun BackgroundScreen() {

@@ -82,6 +82,8 @@ data class AppSettings(
     val look: Look = Look.LIGHT,
     /** On the streamer's phone: the paired computer may only look at Players, VIPs and special guests. */
     val listsLocked: Boolean = false,
+    /** The comments above the game, on the streamer's phone. Whether they are there is kept together with the paired app. */
+    val chat: ChatConfig = ChatConfig(),
 )
 
 /** Everything a screen needs about one session, read in one go. */
@@ -127,6 +129,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val monitor: Monitor = Monitor(store, connector, bg, diag)
         internal val watch = if (mode != Mode.PRODUCTION) GuestWatch() else GuestWatch(store.setting(GUESTS_TOLD)?.let { runCatching { LiveJson.decodeFromString(TOLD_AT, it) }.getOrNull() }.orEmpty()) { store.putSetting(GUESTS_TOLD, LiveJson.encodeToString(TOLD_AT, it)) }
         val alerts = AlertEngine(AlertConfig(), slots = ::places, followedBefore = store::followedBefore, quiet = { _donation.value == null }) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
+        /** The newest comments, for the streamer's screen. */
+        internal val chat = ScreenChat()
         internal val firsts = LiveWatch({ places(AlertKind.TOP) }, { places(AlertKind.TAPPER) }, { team.goal(it.takeIf { mode == Mode.PRODUCTION }) },
             if (mode != Mode.PRODUCTION) Led() else store.setting(LED)?.let { runCatching { LiveJson.decodeFromString(Led.serializer(), it) }.getOrNull() } ?: Led(), alerts::mayFight, { monitor.state.value.sessionId?.let(store::session)?.let { s -> s.live_started_at != null && s.first_monitored <= s.live_started_at + 3 * 60_000 } == true }) { if (mode == Mode.PRODUCTION) store.putSetting(LED, LiveJson.encodeToString(Led.serializer(), it)) }
         private fun places(k: AlertKind): List<Place> { val id = monitor.state.value.sessionId ?: return emptyList(); return if (k == AlertKind.TOP) store.top(id, 50).map { Place(it.user_id, it.displayName, it.total_coins, it.avatar_url) } else store.topTappers(id, 3).map { Place(it.user_id, it.displayName, it.taps) } }
@@ -227,6 +231,32 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** What is to be drawn above everything else right now. */
     val popups: StateFlow<List<AlertCard>> = combine(production.alerts.cards, trial.cards, simState.flatMapLatest { it?.alerts?.cards ?: flowOf(emptyList()) }, popupsInTheWay) { real, test, sim, hide ->
         if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id, simulated = it.kind.isArrival) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(places()) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
+
+    // ------------------------------------------------------------------ comments on the screen
+
+    /** The switch that both apps share: comments above the game on the streamer's phone. */
+    val chatOn: StateFlow<Boolean> = team.chat
+    fun setChat(on: Boolean) { if (on != chatOn.value) team.setChat(on) }
+    /** Invented comments, while somebody tries out how it looks. */
+    private val chatTrial = MutableStateFlow<ScreenChat?>(null); val chatTried: StateFlow<Boolean> = chatTrial.map { it != null }.stateIn(bg, SharingStarted.Eagerly, false)
+    private val chatFrom: StateFlow<ScreenChat?> = combine(chatTrial, team.chat, production.monitor.state.map { it.recording }.distinctUntilChanged(), simState.flatMapLatest { l -> l?.monitor?.state?.map { if (it.recording) l else null } ?: flowOf(null) }.distinctUntilChanged()) { test, on, live, sim ->
+        test ?: if (platform.isHost || !on) null else sim?.chat ?: production.chat.takeIf { live } }.stateIn(bg, SharingStarted.Eagerly, null)
+    /** What stands on this screen. Null: nothing, because it is switched off, no LIVE is recorded, or this is not the streamer's phone. */
+    val chat: StateFlow<ChatView?> = chatFrom.flatMapLatest { it?.view ?: flowOf(null) }.stateIn(bg, SharingStarted.Eagerly, null)
+    /** The streamer taps the bar: the comments fold into it, only on this phone. */
+    fun foldChat(on: Boolean) { chatFrom.value?.fold(on) }
+    fun saveChat(f: (ChatConfig) -> ChatConfig) = saveSettings { it.copy(chat = f(it.chat)) }
+    private fun chatState() = if (platform.isHost) null else (if (!chatOn.value) ChatState.OFF else if (!platform.popupsSeen) ChatState.FORBIDDEN else if (!production.monitor.state.value.recording) ChatState.WAITING else if (production.chat.view.value.folded) ChatState.FOLDED else ChatState.SHOWN).name
+    /** Switched on again, or a new LIVE: they come out in full, and with what was said a moment ago. */
+    private suspend fun followChat() = coroutineScope {
+        launch { chatOn.collect { on -> if (on) { production.chat.fold(false); simLane?.chat?.fold(false) }; peers.beatNow() } }
+        launch { production.chat.view.map { it.folded }.distinctUntilChanged().collect { peers.beatNow() } }
+        production.monitor.state.map { it.sessionId.takeIf { _ -> it.recording } to it.roomId }.distinctUntilChanged().collect { (id, room) -> if (id == null || room == null) return@collect
+            runCatching { withContext(Dispatchers.IO) { val s = production.store; val near = s.comments(room, 40); val newest = near.firstOrNull()?.serverTime ?: 0; val x = s.stats(id); production.chat.fill(room, near.filter { newest - it.serverTime < 10 * 60_000 }.asReversed(), x.likesRoomTotal, x.viewers) } }.onFailure { diag.warn("alerts", "Comments: ${it.javaClass.simpleName}") } }
+    }
+    /** A few invented comments, one after the other, with the places and the glass as they are set. */
+    fun previewChat() = test({ false }) { val t = ScreenChat(); val r = Normalizer("trial"); fun say(n: Int) { (r.normalize(sample.chat(sample.users[n % 12], SimFactory.SAID[n % SimFactory.SAID.size]), "0") as? Normalizer.Result.Event)?.let { t.offer(it.event) } }
+        try { for (n in 0..3) say(n); t.fill("0", emptyList(), 7_914, 31); chatTrial.value = t; for (n in 4..9) { delay(1_600); say(n) }; delay(1_500) } finally { chatTrial.value = null } }
 
     // ------------------------------------------------------------------ highlighted comments
 
@@ -510,7 +540,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch(Dispatchers.IO) { addStarterSounds() }
         bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { peers.beatNow(); if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
         bg.launch { merge(team.revision, production.store.playersRevision, settings.map { it.listsLocked }.distinctUntilChanged()).collect { peers.tell() } }
-        bg.launch(Dispatchers.IO) { passSociabuzz() }
+        bg.launch(Dispatchers.IO) { passSociabuzz() }; bg.launch { followChat() }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() }; production.store.forgetLostPlayers() }
         // Everybody in the LIVEs of older versions first, so that the paired app is told about them at once. In a very long history it goes on beside the connection.
         bg.launch(Dispatchers.IO) { val all = launch { while (production.store.fillViewers()) yield(); while (production.store.fillFollows()) yield() }; withTimeoutOrNull(10_000) { all.join() }; peers.start() }
@@ -535,7 +565,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     internal fun beat(): Beat {
         val s = production.monitor.state.value
-        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value)
+        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value, chatState())
     }
     /** Numbers only: no names, addresses or keys. */
     private fun sharedReport(s: MonitorState) = linkedMapOf("State" to s.phase.label, "Events per second" to "%.1f (1 min) · %.1f (5 min)".format(diag.rate(60), diag.rate(300)), "Connected / reconnected" to "${diag.connects} / ${diag.reconnects}",
@@ -552,7 +582,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     /** Called by the platform when a network appears. */
     fun networkBack() { look(); production.monitor.networkBack(); peers.networkBack(); sociabuzz.networkBack() }
-    fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); comments.clear() } }
+    fun disconnect() { val l = lane.value; bg.launch { l.monitor.stop(); l.alerts.clear(); l.chat.clear(); comments.clear() } }
     /** Uses a scanned or typed code. On another network the computer is found through the relay that Sociabuzz uses too. */
     suspend fun pair(code: String): String = peers.accept(code, settings.value.relayUrl)
     /** An invitation that was opened as a link or pasted. The phone asks before anything happens. */
@@ -589,7 +619,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             watch.look(id.takeIf { p != null }, p?.let { it.waiting + it.done }.orEmpty(), p?.queue().orEmpty(), System.currentTimeMillis() + m.serverOffset)?.let { (q, tell) -> m.roomId?.let { l.alerts.queue(q, it, tell = tell) } } }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } } }
         val questions = kotlinx.coroutines.channels.Channel<CanonicalEvent>(kotlinx.coroutines.channels.Channel.CONFLATED)
         launch(Dispatchers.IO) { for (e in questions) runCatching { l.alerts.queueAsked(PlayerQueue(roster(l, l.store.sessionId(e.roomId), team.vips.value).queue()), e.roomId, e.key) }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } }
-        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && QueueQuestions.asks(e.text)) questions.trySend(e)
+        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); l.chat.offer(e); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && QueueQuestions.asks(e.text)) questions.trySend(e)
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
 
     /** Real LIVEs only are remembered: a guest in a simulation has not come. */
@@ -688,8 +718,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         listOf(PlayerQueue(listOf(akim, mira, raj), listOf(akim, mira)), PlayerQueue(listOf(mira, raj), listOf(akim, mira, raj), setOf("Akim")), PlayerQueue(listOf(mira, raj), asked = true), PlayerQueue(listOf(vip, mira, raj), listOf(mira, raj)), PlayerQueue(all.drop(1), listOf(vip) + all.drop(1), setOf("Aina"))) }
     private var turnsShown = 0
     private var animations = 0
-    /** A gift with an animation, another one each time: from the smallest to the largest. */
-    fun previewAnimation() = test(::trialBusy) { val g = listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)[animations++ % 3]
+    /** The picture of a gift that comes up large, another one each time: from the smallest to the largest. */
+    fun previewAnimation() = test(::trialBusy) { val g = listOf(SimFactory.ROSE, SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)[animations++ % 4]
         trySettings(settings.value.alerts.let { it.copy(minGiftCoins = 0, giftRules = emptyList(), gift = it.gift.copy(enabled = true, popup = true), bigGift = it.bigGift.copy(popup = true)) }, sample.gift(SimUser(6_700_000_000_000_000_000L + samples++, "ali", "Ali"), g)) }
     /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */
     fun previewRush() = test(::trialBusy) { trial.clear()

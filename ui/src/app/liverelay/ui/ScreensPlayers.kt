@@ -55,8 +55,8 @@ import kotlinx.coroutines.delay
                     itemsIndexed(list.waiting, key = { _, p -> "w" + p.game_id }) { i, p -> PlayerRow("${i + 1}", p, list.vip(p), inner, i == 0, { open = p }) { Btn("Done", { app.setPlayer(p.game_id, PlayerState.DONE) }, primary = i == 0) } }
                     if (!wide) played(list, side, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) }
                     if (list.waiting.isNotEmpty() || list.done.isNotEmpty()) item { SharedState(Modifier.padding(start = if (wide) 20.dp else side, end = side, top = 14.dp)) } } }
-                if (!wide) waiting(Modifier.fillMaxSize()) else { val card = MaterialTheme.shapes.large
-                    waiting(Modifier.weight(3f).fillMaxHeight().clip(card).border(1.dp, C.border, card)); Listing(Modifier.weight(2f).fillMaxHeight().clip(card).background(C.surface), padding = PaddingValues(bottom = 12.dp)) { played(list, 20.dp, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) } } }
+                if (!wide) waiting(Modifier.fillMaxSize()) else {
+                    waiting(Modifier.weight(3f).fillMaxHeight().glass(cardRadius)); Listing(Modifier.weight(2f).fillMaxHeight().glass(cardRadius), padding = PaddingValues(bottom = 12.dp)) { played(list, 20.dp, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) } } }
             }
             }
         }

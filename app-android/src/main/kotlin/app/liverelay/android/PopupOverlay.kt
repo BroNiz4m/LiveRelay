@@ -1,11 +1,14 @@
 package app.liverelay.android
 
 import android.annotation.SuppressLint
+import android.app.StatusBarManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.os.Build
@@ -36,6 +39,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.liverelay.core.alerts.AlertConfig
+import app.liverelay.core.alerts.ChatConfig
 import app.liverelay.core.alerts.CommentConfig
 import app.liverelay.core.alerts.PopupConfig
 import app.liverelay.core.alerts.PopupSize
@@ -58,6 +62,8 @@ class PhonePopups(private val context: Context) : PopupHost {
     override val opensList = Build.VERSION.SDK_INT >= 30
     // Restricted settings came with Android 13. The pop-up permission is one of them since 15, on some phones maybe earlier.
     override val mayRefuse = Build.VERSION.SDK_INT >= 33
+    override val mayAddTile = Build.VERSION.SDK_INT >= 33
+    override fun addTile() { if (Build.VERSION.SDK_INT >= 33) context.getSystemService(StatusBarManager::class.java).requestAddTileService(ComponentName(context, ChatTile::class.java), "Comments", Icon.createWithResource(context, R.drawable.ic_chat), context.mainExecutor) {} }
     override fun openAppInfo() { runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     override val turns = true
     override val maxOpacity get() = maxOpacity(context)
@@ -96,6 +102,11 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         scope.launch(Dispatchers.Main) {
             combine(core.donation.map { it != null }.distinctUntilChanged(), core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts }.distinctUntilChanged(), turned, core.inFront) { any, comment, a, _, own -> Triple(any && !own, comment, a) }.collect { (any, comment, a) ->
                 try { donation(any, comment, a) } catch (e: Exception) { core.diag.warn("popup", "A donation cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeDonation() }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            combine(core.chat.map { it != null }.distinctUntilChanged(), core.settings.map { it.chat }.distinctUntilChanged(), turned, core.inFront) { any, c, _, own -> (any && !own) to c }.collect { (any, c) ->
+                try { chat(any, c) } catch (e: Exception) { core.diag.warn("popup", "Comments cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeChat() }
             }
         }
         scope.launch(Dispatchers.Main) {
@@ -162,6 +173,39 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     }
     @Composable private fun DrawnDonation() { val c = core.donation.collectAsState().value ?: return; val l = donationLook.value; DonationOverlay(c, l.alerts.donations, l.alerts.donation.volume, l.alerts.popup.size, l.wide, l.compact, core::videoEnded, Modifier.fillMaxWidth()) }
     private fun removeDonation() { donationView?.let { v -> runCatching { windows.removeViewImmediate(v) } }; donationOwner?.stop(); donationView = null; donationParams = null; donationOwner = null }
+
+    private class Pane(val view: FrameLayout, val params: WindowManager.LayoutParams, val owner: Owner)
+    private var chatBar: Pane? = null; private var chatLines: Pane? = null; private val chatLook = mutableStateOf(ChatConfig() to false)
+    /**
+     * The comments are two windows. The lines let every touch through to the game, and must therefore be a little
+     * see-through themselves; only the small bar above them can be touched, to fold them and to move them.
+     */
+    private fun chat(on: Boolean, c: ChatConfig) {
+        if (!on || !Settings.canDrawOverlays(app)) return removeChat()
+        val area = area(); val wide = area.wide; val d = density; chatLook.value = c to wide; val scale = ChatGeometry.scale(c, wide); val (x, y) = ChatGeometry.offset(c.place(wide), area.w / d, area.h / d, scale)
+        fun pane(name: String, touch: Boolean, view: FrameLayout, draw: @Composable () -> Unit): Pane { val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (touch) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE), PixelFormat.TRANSLUCENT).apply { title = name; gravity = Gravity.START or Gravity.TOP; alpha = if (touch) 0.94f else PhonePopups.maxOpacity(app) / 100f }
+            val o = Owner(); view.setViewTreeLifecycleOwner(o); view.setViewTreeSavedStateRegistryOwner(o); view.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { draw() } } }); return Pane(view, p, o) }
+        val new = chatBar == null
+        if (new) { chatLines = pane("LiveRelay comments", false, FrameLayout(context)) { core.chat.collectAsState().value?.let { v -> ChatLines(v, chatLook.value.first, chatLook.value.second) } }; chatBar = pane("LiveRelay LIVE bar", true, Grip()) { core.chat.collectAsState().value?.let { v -> ChatBar(v, chatLook.value.first, chatLook.value.second) } } }
+        putChat((x * d).toInt(), (y * d).toInt(), scale * d); if (new) for (p in listOfNotNull(chatLines, chatBar)) { windows.addView(p.view, p.params); p.owner.start() }
+    }
+    /** [unit]: pixels for one point of the comments' own size. */
+    private fun putChat(x: Int, y: Int, unit: Float) { val b = chatBar ?: return; val l = chatLines ?: return; b.params.x = x; b.params.y = y; l.params.x = x; l.params.y = y + ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * unit).toInt(); for (p in listOf(l, b)) if (p.view.isAttachedToWindow) windows.updateViewLayout(p.view, p.params) }
+    private fun removeChat() { for (p in listOfNotNull(chatBar, chatLines)) { runCatching { windows.removeViewImmediate(p.view) }; p.owner.stop() }; chatBar = null; chatLines = null }
+    /** The bar under a finger: a tap folds the comments or brings them back, a longer way moves them. */
+    private inner class Grip : FrameLayout(context) {
+        private var downX = 0f; private var downY = 0f; private var fromX = 0; private var fromY = 0; private var moving = false; private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        init { isClickable = true; contentDescription = "LIVE bar. Folds the comments or shows them again" }
+        override fun performClick(): Boolean { super.performClick(); core.chat.value?.let { core.foldChat(!it.folded) }; return true }
+        override fun onInterceptTouchEvent(e: MotionEvent) = true
+        override fun onTouchEvent(e: MotionEvent): Boolean { val p = chatBar?.params ?: return false; val a = area(); val (c, _) = chatLook.value; val d = density; val scale = ChatGeometry.scale(c, a.wide)
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; fromX = p.x; fromY = p.y; moving = false }
+                MotionEvent.ACTION_MOVE -> { if (!moving && abs(e.rawX - downX) < slop && abs(e.rawY - downY) < slop) return true; moving = true; putChat((fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - ChatGeometry.WIDTH * scale * d).toInt().coerceAtLeast(0)), (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - ChatGeometry.HEIGHT * scale * d).toInt().coerceAtLeast(0)), scale * d) }
+                MotionEvent.ACTION_UP -> if (moving) { val at = ChatGeometry.placeAt(p.x / d, p.y / d, a.w / d, a.h / d, scale); core.saveChat { it.with(a.wide, at) } } else performClick()
+            }
+            return true }
+    }
 
     /** Not called Content: inside a ComposeView that name means the view's own content, which would then draw itself without end. */
     @Composable private fun Drawn() { val l = look.value; val cards by core.popups.collectAsState()

@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -83,8 +84,10 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
         Window({ if (state.phase.active) closing = true else quit() }, win, title = if (state.phase == Phase.CONNECTED) "LiveRelay · recording @${state.username}" else "LiveRelay", icon = icon, onPreviewKeyEvent = { e -> if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.K) { palette = !palette; true } else false }) {
             LaunchedEffect(Unit) { window.minimumSize = Dimension(900, 540); window.background = java.awt.Color(C.bg.toArgb()) }
             val host = remember { DesktopHost({ window as Frame }, dir) }
+            // Known for sure only once the window has been drawn.
+            LaunchedEffect(Unit) { for (wait in listOf(0L, 1_000L, 5_000L)) { delay(wait); host.painted = window.renderApi.name.startsWith("SOFTWARE") }; app.diag.info("app", "Drawn with ${window.renderApi}") }
             LrTheme(app, host) {
-                val dark = C.dark; LaunchedEffect(dark) { window.background = java.awt.Color(C.bg.toArgb()); TitleBar.apply(window, dark, C.surface.toArgb(), C.text.toArgb()) }
+                val dark = C.dark; LaunchedEffect(dark) { window.background = java.awt.Color(C.bg.toArgb()); TitleBar.apply(window, dark, C.bg.toArgb(), C.text.toArgb()) }
                 DesktopUi(palette) { palette = it }
                 LaunchedEffect(state.phase.active) { if (!state.phase.active) closing = false }
                 val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal != null) { win.isMinimized = false; window.toFront(); window.requestFocus() } }
@@ -105,18 +108,17 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
         // All entries are to be seen without scrolling, in the usual window and in the smallest one.
         val air = if (maxHeight >= 740.dp) 9.dp else if (!low) 7.dp else if (maxHeight >= 590.dp) 6.dp else 4.dp
         Row(Modifier.fillMaxSize()) {
-            Column(Modifier.width(if (full) 208.dp else 68.dp).fillMaxHeight().background(C.surface)) {
+            Column(Modifier.padding(start = 12.dp, top = 2.dp, bottom = 12.dp).width(if (full) 206.dp else 66.dp).fillMaxHeight().glass(24.dp)) {
                 Row(Modifier.padding(start = if (full) 20.dp else 17.dp, top = if (low) 12.dp else 18.dp, bottom = if (low) 6.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) { Image(rememberVectorPainter(Icons.Mark), if (full) null else "LiveRelay", Modifier.size(34.dp)); if (full) Text("LiveRelay", Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, air, if (t == Tab.Players) players.waiting.size else 0, t == Tab.Updates && new != null) { tab = t; mods = false; gifters = false } } }
-                if (full) Column(Modifier.padding(12.dp).fillMaxWidth().background(C.raised, MaterialTheme.shapes.medium).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StateBadge(state); BackupBadge(peers, state.roomId) }
+                if (full) Column(Modifier.padding(10.dp).fillMaxWidth().background(C.surface2.copy(alpha = 0.55f), RoundedCornerShape(16.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StateBadge(state); BackupBadge(peers, state.roomId) }
                 else Box(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = state.phase.label }, contentAlignment = Alignment.Center) { val c = when (state.phase) { Phase.CONNECTED -> C.accent; Phase.RECONNECTING -> C.warn; Phase.FAILED -> C.error; else -> C.offText }; Box(Modifier.size(22.dp).background(c.copy(alpha = 0.18f), CircleShape), Alignment.Center) { Box(Modifier.size(11.dp).background(c, CircleShape)) } }
             }
-            VerticalDivider(color = C.line)
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) { Text(tab.label, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                    Row(Modifier.clip(MaterialTheme.shapes.small).background(C.surface).border(1.dp, C.border, MaterialTheme.shapes.small).clickable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Search, null, Modifier.size(16.dp), tint = C.muted); Text("Go to…", Modifier.padding(start = 8.dp, end = 26.dp), color = C.muted, style = MaterialTheme.typography.bodySmall); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
+                    Row(Modifier.drop(18.dp, C.raised.copy(alpha = 0.7f), false).clip(CircleShape).clickable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Search, null, Modifier.size(16.dp), tint = C.muted); Text("Go to…", Modifier.padding(start = 8.dp, end = 26.dp), color = C.muted, style = MaterialTheme.typography.bodySmall); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
                 ModeBanner(); EndedBar { tab = Tab.Dashboard }; NoticeBar()
-                Box(Modifier.weight(1f)) { when (tab) {
+                Box(Modifier.weight(1f).melt(6.dp, 14.dp)) { when (tab) {
                     Tab.Dashboard -> DashboardScreen({ gifters = true; tab = Tab.Viewers }, { view = PeopleView.GIFTS; tab = Tab.Top }, { mods = false; tab = Tab.Activity }, { mods = true; tab = Tab.Activity }, { tab = Tab.Sessions })
                     Tab.Viewers -> ViewersScreen(PeopleView.ALL, listOf(PeopleView.ALL), gifters) {}; Tab.Players -> PlayersScreen(); Tab.Top -> ViewersScreen(view, listOf(PeopleView.GIFTS, PeopleView.TAPS)) { view = it }
                     Tab.Guests -> GuestsScreen(); Tab.Sociabuzz -> SociabuzzScreen(); Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(mods); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
@@ -131,7 +133,7 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 
 @Composable private fun NavItem(t: Tab, on: Boolean, full: Boolean, air: androidx.compose.ui.unit.Dp, count: Int, news: Boolean, click: () -> Unit) {
     val ink = if (on) C.link else C.muted; val number = if (count > 99) "99+" else "$count"
-    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).clip(MaterialTheme.shapes.small).background(if (on) C.selected else Color.Transparent).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 12.dp else 14.dp, vertical = air), verticalAlignment = Alignment.CenterVertically) {
+    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).then(if (on) Modifier.drop(16.dp, C.selected.copy(alpha = 0.85f), false, false) else Modifier).clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 12.dp else 14.dp, vertical = air), verticalAlignment = Alignment.CenterVertically) {
         val icon: @Composable () -> Unit = { Icon(t.icon, if (full) null else t.label, Modifier.size(20.dp), tint = ink) }
         val pill: @Composable (Modifier) -> Unit = { m -> Badge(m, containerColor = C.accent, contentColor = C.onAccent) { Text(number, Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold) } }
         // With icons only, the number has to be on the icon.

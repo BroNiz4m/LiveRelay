@@ -35,7 +35,7 @@ import kotlin.test.*
 class HighlightUiTest {
     private val out = File(System.getProperty("renders") + "-highlight").apply { mkdirs() }
     private class Desk(val app: AppCore, val live: SimConnector, val dir: File, val installs: List<String>, val out: File) {
-        fun open(w: Int, h: Int, phone: Boolean = true, d: Float = 1.5f, font: Float = 1f, content: @Composable () -> Unit) = Screen(this, w, d, ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, object : UiHost by DesktopHost({ null }, dir) { override val isPhone = phone; override fun copy(text: String) {} }) { content() } })
+        fun open(w: Int, h: Int, phone: Boolean = true, d: Float = 1.5f, font: Float = 1f, content: @Composable () -> Unit) = Screen(this, w, d, ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, object : UiHost by DesktopHost({ null }, dir) { override val isPhone = phone; override fun copy(text: String) {}; /* painted: quicker without a graphics chip */ override fun lens(program: String): Lens? = null }) { content() } })
     }
     private class Screen(val desk: Desk, val w: Int, val d: Float, val scene: ImageComposeScene) {
         private var t = 0L
@@ -126,8 +126,8 @@ class HighlightUiTest {
         val c = card(1, 77).copy(name = "Mira"); val s = open(360, 220, d = 1f) { Box(Modifier.fillMaxSize().background(Color.White).padding(8.dp)) { PopupStack(listOf(c), PopupSize.MEDIUM, false, false, Modifier.width(330.dp)) } }
         fun ink() = s.ink(70..120, 14..40)
         try { s.run(300 + 700); val during = ink(); s.run(2_600); val after = ink(); assertTrue(during < after / 4, "the name shows too early: $during of $after"); assertFalse(s.scene.hasInvalidations(), "it goes on drawing"); s.shot("gift-over") } finally { s.close() }
-        // What the button in the settings does.
-        app.inFront.value = true; app.previewAnimation(); assertEquals(1, app.popups.first { it.isNotEmpty() }.single().scene?.tier)
+        // What the button in the settings does: a small gift first, then larger ones.
+        app.inFront.value = true; for (tier in 0..1) { app.testing.first { !it }; app.previewAnimation(); assertEquals(tier, app.popups.first { l -> l.any { it.scene?.tier == tier } }.first { it.scene?.tier == tier }.scene?.tier) }
     }
     @Test fun `knights fight for a place`() = desk(150_000) { val heart = "https://p16-webcast.tiktokcdn.com/img/maliva/webcast-va/6cd022271dc4669d182cad856384870f~tplv-obj.webp"; val gift = SimFactory(4).let { s -> (Normalizer("t").normalize(s.gift(s.users[1], SimFactory.HAND_HEART), "1") as Normalizer.Result.Event).event.gift!!.icon } ?: heart
         val mira = Place("1", "Mira", 140); val hafiz = Place("2", "Hafiz", 110, gift); val long = Place("3", "Nama yang sangat panjang sekali 🎮", 12_457)
