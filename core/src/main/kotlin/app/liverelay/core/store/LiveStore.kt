@@ -346,6 +346,9 @@ class LiveStore(
         Person(by[0].user_id, newest { it.handle }, newest { it.nickname }, newest { it.avatar_url }, Badges.decode(by[0].badges), by.size, by.sumOf { it.taps }, 0, 0, by.minOf { it.first_at }, by[0].last_at) }.filter { it.badges != Badges() && it.userId !in own } }
 
     fun topTappers(sessionId: String, n: Long = 10): List<Viewer> = lock.withLock { q.topTappers(sessionId, n).executeAsList() }
+    /** One of them, unless it is the streamer. */
+    fun tapper(sessionId: String, userId: String): Viewer? = lock.withLock { q.tapper(sessionId, userId).executeAsOneOrNull() }
+    fun countTappers(sessionId: String): Int = lock.withLock { q.countTappers(sessionId).executeAsOne().toInt() }
     /** The highest fan level of everybody in this streamer's fan club, as known before the LIVE [except]. */
     fun levels(streamer: String, except: String): Map<String, Int> = lock.withLock { q.levels(streamer, except).executeAsList() }.associate { it.user_id to (it.level ?: 0).toInt() }
 

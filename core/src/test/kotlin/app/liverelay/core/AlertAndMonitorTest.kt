@@ -59,11 +59,11 @@ class AlertTest {
         e.wait(4_000); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); assertEquals(listOf(bell), e.sounds()); assertEquals(1, e.cards.value.single().gifts.single().count)
     }
     @Test fun `a streak that pauses and goes on shows again without a second sound`() {
-        val e = engine(); val g = f.nextGroup(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 3, false, g))); e.sounds(); e.wait(4_000); assertTrue(e.cards.value.isEmpty())
+        val e = engine(); val g = f.nextGroup(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 3, false, g))); e.sounds(); e.wait(5_000); assertTrue(e.cards.value.isEmpty())
         e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 4, false, g))); assertEquals(4, e.cards.value.single().gifts.single().count); assertTrue(e.sounds().isEmpty())
     }
     @Test fun `streaks without a group id start again at one`() {
-        val e = engine(); (1..3).forEach { e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, it, false, null))) }; e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 3, true, null))); assertEquals(3, e.cards.value.single().gifts.single().count); e.sounds(); e.wait(4_000)
+        val e = engine(); (1..3).forEach { e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, it, false, null))) }; e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 3, true, null))); assertEquals(3, e.cards.value.single().gifts.single().count); e.sounds(); e.wait(5_000)
         e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, false, null))); assertEquals(1, e.cards.value.single().gifts.single().count); assertEquals(listOf(bell), e.sounds())
     }
     @Test fun `different gifts of one person share a pop-up, the most valuable first`() {
@@ -94,18 +94,23 @@ class AlertTest {
     }
     @Test fun `TikTok says which gifts have an animation, and it is not stored`() {
         val heart = ev(f.gift(f.users[0], SimFactory.HAND_HEART)); assertTrue(heart.gift!!.animated); assertFalse(ev(f.gift(f.users[0], SimFactory.ROSE)).gift!!.animated); val text = LiveJson.encodeToString(GiftData.serializer(), heart.gift!!); assertFalse("animated" in text, text); assertEquals(heart.gift!!.copy(animated = false), LiveJson.decodeFromString(GiftData.serializer(), text))
-        val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); assertEquals(0, e.cards.value.single().scene!!.tier); assertEquals(listOf(1, 1, 2, 3, 3), listOf(null, 100, 500, 1_000, 29_999).map { GiftScene(1, "1", null, it).tier })
+        val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.FINGER_HEART, 1, true))); assertEquals(0, e.cards.value.single().scene!!.tier); assertEquals(listOf(1, 1, 2, 3, 3), listOf(null, 100, 500, 1_000, 29_999).map { GiftScene(1, "1", null, it).tier })
         val off = engine(withSounds.copy(popup = PopupConfig(animate = false))); off.offer(ev(f.gift(f.users[0], SimFactory.GALAXY))); assertNull(off.cards.value.single().scene)
     }
+    @Test fun `the gifts sent the most have an animation of their own`() {
+        val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); val s = e.cards.value.single().scene!!; assertEquals(GiftAct.ROSE to 1_550L, s.act to s.length); e.wait(1_000); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); assertSame(s, e.cards.value.single().scene, "once for a pop-up"); e.wait(5_000); assertTrue(e.cards.value.isEmpty())
+        // Known by the number TikTok gives them, and by their name in case that changes.
+        assertEquals(listOf(GiftAct.TWINKLE, GiftAct.VOTE, GiftAct.ROSA, GiftAct.ROSE, null), listOf(GiftAct.of("1499230", null), GiftAct.of("13651", "x"), GiftAct.of("1", "rosa"), GiftAct.of("5655", "Rosa"), GiftAct.of("1", "Donut")))
+    }
     @Test fun `every other gift makes a short jump, once`() {
-        val e = engine(); val id = f.nextGroup(); fun roses(n: Int) { e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, n, n == 4, id))) }
+        val e = engine(); val id = f.nextGroup(); fun roses(n: Int) { e.offer(ev(f.gift(f.users[0], SimFactory.FINGER_HEART, n, n == 4, id))) }
         roses(1); val s = e.cards.value.single().scene!!; assertTrue(s.small && s.length in 400L..600L, "${s.length}"); for (n in 2..4) { e.wait(2_900); roses(n); assertSame(s, e.cards.value.single().scene) }
-        e.wait(2_900); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); assertSame(s, e.cards.value.single().scene, "also after ten seconds, while the pop-up is up")
-        // In a combo each kind of gift once. The number is what counts.
-        val c = engine(withSounds.copy(combo = AlertRule())); val g = f.nextGroup(); for (n in 1..30) { c.offer(ev(f.gift(f.users[3], SimFactory.ROSE, n, false, g))); c.wait(500) }; val first = c.cards.value.single().also { assertEquals(AlertKind.COMBO, it.kind) }.scene!!; c.offer(ev(f.gift(f.users[3], SimFactory.DONUT, 1, true))); assertNotEquals(first.id, c.cards.value.single().scene!!.id); assertTrue(c.cards.value.single().scene!!.small)
+        e.wait(2_900); e.offer(ev(f.gift(f.users[0], SimFactory.FINGER_HEART, 1, true))); assertSame(s, e.cards.value.single().scene, "also after ten seconds, while the pop-up is up")
+        // In a combo the gift stands there already and grows with the number, so nothing jumps.
+        val c = engine(withSounds.copy(combo = AlertRule())); val g = f.nextGroup(); for (n in 1..30) { c.offer(ev(f.gift(f.users[3], SimFactory.FINGER_HEART, n, false, g))); c.wait(500) }; val first = c.cards.value.single().also { assertEquals(AlertKind.COMBO, it.kind) }.scene!!; c.offer(ev(f.gift(f.users[3], SimFactory.DONUT, 1, true))); assertEquals(first.id, c.cards.value.single().scene!!.id)
         // A dear one is never small, also when TikTok says nothing. One that TikTok marks is not either, however cheap.
         fun scene(g: app.liverelay.core.sim.SimGift): GiftScene { val x = engine(); x.offer(ev(f.gift(f.users[0], g))); return x.cards.value.single().scene!! }
-        assertFalse(scene(SimFactory.HAT.copy(animated = false)).small); assertTrue(scene(SimFactory.DONUT).small); assertFalse(scene(SimFactory.ROSE.copy(animated = true)).small)
+        assertFalse(scene(SimFactory.HAT.copy(animated = false)).small); assertTrue(scene(SimFactory.DONUT).small); assertFalse(scene(SimFactory.FINGER_HEART.copy(animated = true)).small)
     }
     @Test fun `a gift with an animation can be read as long as any other, once it has landed`() {
         for (g in listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)) { val e = engine(); e.offer(ev(f.gift(f.users[0], g))); val s = e.cards.value.single().scene!!; assertEquals(SimFactory.run { listOf(HAND_HEART, MONEY_GUN, GALAXY) }.indexOf(g) + 1, s.tier); val begin = now; while (e.cards.value.isNotEmpty()) { assertSame(s, e.cards.value.single().scene); now += 10; e.tick() }; assertTrue(now - begin in s.length + 3_000..s.length + 3_010, "${now - begin}"); e.sounds(); assertFalse(e.active.value) }
@@ -156,7 +161,7 @@ class AlertTest {
     @Test fun `without pop-ups the sounds still play once each`() {
         val e = engine(withSounds.copy(popup = PopupConfig(enabled = false))); f.streak(f.users[0], SimFactory.ROSE, 9).forEach { e.offer(ev(it)) }; repeat(4) { e.offer(ev(f.follow(f.users[it + 1]))) }; assertTrue(e.cards.value.isEmpty()); assertEquals(listOf(bell, voice, voice, voice, voice), e.sounds()); e.wait(3_100); assertFalse(e.active.value)
     }
-    @Test fun `a phone held sideways shows two at a time, one of each side`() { places = 2; val e = engine(); repeat(3) { e.offer(ev(f.gift(f.users[it], SimFactory.ROSE, 1, true))) }; e.offer(ev(f.follow(f.users[5]))); e.wait(3_700); assertEquals(2, e.cards.value.size); assertTrue(e.cards.value.any { it.kind == AlertKind.FOLLOW }) }
+    @Test fun `a phone held sideways shows two at a time, one of each side`() { places = 2; val e = engine(); repeat(3) { e.offer(ev(f.gift(f.users[it], SimFactory.ROSE, 1, true))) }; e.offer(ev(f.follow(f.users[5]))); e.wait(4_700); assertEquals(2, e.cards.value.size); assertTrue(e.cards.value.any { it.kind == AlertKind.FOLLOW }) }
     @Test fun `switching alerts off clears the screen at once`() { val e = engine(); e.offer(ev(f.follow(f.users[0]))); e.configure(withSounds.copy(enabled = false)); assertTrue(e.cards.value.isEmpty()); assertTrue(e.sounds().isEmpty()); e.offer(ev(f.follow(f.users[1]))); assertTrue(e.cards.value.isEmpty()) }
     @Test fun `a flood of gifts stays within limits`() {
         val e = engine(); val began = System.nanoTime(); for (i in 0 until 5_000) { e.offer(ev(f.gift(f.users[i], if (i % 500 == 0) SimFactory.LION else SimFactory.HAT))); if (i % 50 == 0) { now += 100; e.tick(); e.nextSound() } }; e.wait(60_000)

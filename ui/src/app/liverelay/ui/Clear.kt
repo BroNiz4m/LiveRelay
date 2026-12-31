@@ -35,17 +35,19 @@ internal object Ink { val soft = Color(0xFFE4EAF5); val blue = Color(0xFF9CCBFF)
 private val LIGHT = listOf(0f to 0.35f, 0.111f to 1f, 0.208f to 0.85f, 0.361f to 0.25f, 0.583f to 1f, 0.694f to 0.95f, 0.847f to 0.28f, 1f to 0.35f)
 
 /** [rim]: the colour of the kind. White is plain glass. */
-internal fun Modifier.clear(radius: Dp, smoke: Float, rim: Color = Color.White, width: Dp = 1.3.dp) = drawWithCache {
-    val r = radius.toPx().coerceAtMost(size.minDimension / 2); val round = CornerRadius(r); val plain = rim == Color.White; val line = width.toPx(); val px = 1.dp.toPx()
-    val light = Brush.verticalGradient(0f to Color.White.copy(alpha = 0.30f), 0.30f to Color.White.copy(alpha = 0.07f), 0.62f to Color.White.copy(alpha = 0.02f), 1f to Color.White.copy(alpha = 0.16f))
-    val around = Brush.sweepGradient(*LIGHT.map { (at, a) -> at to if (plain) Color.White.copy(alpha = a) else lerp(rim, Color.White, ((a - 0.4f) * 0.75f).coerceIn(0f, 0.45f)).copy(alpha = 0.82f + 0.18f * a) }.toTypedArray(), center = Offset(size.width / 2, size.height / 2))
-    val body = Color(0xFF121212).copy(alpha = smoke)
-    fun DrawScope.ring(w: Float, inset: Float, c: Color) = drawRoundRect(c, Offset(inset, inset), Size(size.width - 2 * inset, size.height - 2 * inset), CornerRadius((r - inset).coerceAtLeast(0f)), Stroke(w))
-    onDrawBehind {
-        for (i in 1..3) drawRoundRect(Color.Black.copy(alpha = 0.06f), Offset(-i * px, -i * px + 2 * px), Size(size.width + 2 * i * px, size.height + 2 * i * px), CornerRadius(r + i * px), Stroke(2 * i * px))
-        drawRoundRect(body, cornerRadius = round); drawRoundRect(light, cornerRadius = round)
+internal fun Modifier.clear(radius: Dp, smoke: Float, rim: Color = Color.White, width: Dp = 1.3.dp) = drawWithCache { val g = ClearGlass(size, radius.toPx(), smoke, rim, width.toPx(), 1.dp.toPx()); onDrawBehind { g.draw(this) } }
+/** One piece of it. [line]: how thick the rim is. [px]: one point. */
+internal class ClearGlass(private val size: Size, radius: Float, smoke: Float, private val rim: Color, private val line: Float, private val px: Float) {
+    private val r = radius.coerceAtMost(size.minDimension / 2); private val round = CornerRadius(r); private val plain = rim == Color.White; private val body = Color(0xFF121212).copy(alpha = smoke)
+    private val light = Brush.verticalGradient(0f to Color.White.copy(alpha = 0.30f), 0.30f to Color.White.copy(alpha = 0.07f), 0.62f to Color.White.copy(alpha = 0.02f), 1f to Color.White.copy(alpha = 0.16f), startY = 0f, endY = size.height)
+    private val around = Brush.sweepGradient(*LIGHT.map { (at, a) -> at to if (plain) Color.White.copy(alpha = a) else lerp(rim, Color.White, ((a - 0.4f) * 0.75f).coerceIn(0f, 0.45f)).copy(alpha = 0.82f + 0.18f * a) }.toTypedArray(), center = Offset(size.width / 2, size.height / 2))
+    fun draw(on: DrawScope, alpha: Float = 1f) = with(on) { val all = this@ClearGlass.size
+        fun ring(w: Float, inset: Float, c: Color) = drawRoundRect(c, Offset(inset, inset), Size(all.width - 2 * inset, all.height - 2 * inset), CornerRadius((r - inset).coerceAtLeast(0f)), Stroke(w), alpha)
+        for (i in 1..3) drawRoundRect(Color.Black.copy(alpha = 0.06f), Offset(-i * px, -i * px + 2 * px), Size(all.width + 2 * i * px, all.height + 2 * i * px), CornerRadius(r + i * px), Stroke(2 * i * px), alpha)
+        drawRoundRect(body, Offset.Zero, all, round, alpha = alpha); drawRoundRect(light, Offset.Zero, all, round, alpha = alpha)
         if (!plain) { ring(9 * px, 4.5f * px, rim.copy(alpha = 0.13f)); ring(4 * px, 2 * px, rim.copy(alpha = 0.26f)) }
-        ring(px, line + px / 2, Color.Black.copy(alpha = 0.16f)); drawRoundRect(around, Offset(line / 2, line / 2), Size(size.width - line, size.height - line), CornerRadius((r - line / 2).coerceAtLeast(0f)), style = Stroke(line)) } }
+        ring(px, line + px / 2, Color.Black.copy(alpha = 0.16f)); drawRoundRect(around, Offset(line / 2, line / 2), Size(all.width - line, all.height - line), CornerRadius((r - line / 2).coerceAtLeast(0f)), alpha, Stroke(line)) }
+}
 
 /** One light that runs over the glass when it appears. */
 @Composable internal fun Modifier.gleam(radius: Dp): Modifier { val run = remember { Animatable(0f) }; LaunchedEffect(Unit) { run.animateTo(1f, tween(760, 170, FastOutSlowInEasing)) }

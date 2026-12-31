@@ -34,8 +34,7 @@ import kotlinx.coroutines.delay
 // words; the glass itself has no colour.
 
 private class Paint(val back: Color, val edge: Color, val disc: Color, val letter: Color, val soft: Color, val label: String, val icon: ImageVector)
-private val GOLD = Color(0xFFF3C46F); private val NAVY = Color(0xFF0B1B45); private val PINK = Color(0xFFFE2C55); /** The same, light enough for a rim. */ private val ROSE = Color(0xFFFF6E8E)
-private val PAPER = listOf(GOLD, Color(0xFF6E9BFF), Color(0xFFFFFFFF), Color(0xFFF28AB2), Color(0xFF7FD6B0))
+private val GOLD = Color(0xFFF3C46F); private val NAVY = Color(0xFF0B1B45); private val PAPER = listOf(GOLD, Color(0xFF6E9BFF), Color(0xFFFFFFFF), Color(0xFFF28AB2), Color(0xFF7FD6B0))
 private fun paint(k: AlertKind) = when (k) {
     AlertKind.SUPER_HERE -> Paint(Color(0xFFA84300), Color(0xFFFFBF83), Color(0xFFFFBF83), Color(0xFF5A2300), Color(0xFFFFE3CB), "Super Fan", Icons.SuperHeart)
     AlertKind.MOD_HERE -> Paint(Color(0xFF3F3F3F), Color(0xFFD9D9D9), Color(0xFFD9D9D9), Color(0xFF2C2C2C), Color(0xFFE6E6E6), "Moderator", Icons.Guard)
@@ -53,15 +52,16 @@ private val strong = FontWeight.Bold
 @Composable private fun Line(text: String, m: Modifier = Modifier, color: Color = Color.White, style: TextStyle, weight: FontWeight? = null) = Clearly(text, m, color, style, weight ?: FontWeight.SemiBold)
 
 /** Somebody special has come: one slim line in the colours of what they are. [fromBottom]: it stands at the lower edge and rises. */
-@Composable internal fun GuestBar(c: AlertCard, wide: Boolean, fromBottom: Boolean) { val p = paint(c.kind); val t = MaterialTheme.typography; val what = if (c.reached) "reached level ${c.level}" else if (c.joined) "joined" else "is here"
+@Composable internal fun GuestBar(c: AlertCard, wide: Boolean, fromBottom: Boolean) { val p = paint(c.kind); val t = MaterialTheme.typography; val fan = c.kind == AlertKind.SUPER_HERE; val what = if (c.reached) "reached level ${c.level}" else if (c.joined) "joined" else "is here"
     Row(Modifier.dropping(fromBottom).fillMaxWidth().height(PopupGeometry.guest(wide).dp).clear(40.dp, LocalSmoke.current, p.edge, 2.dp).gleam(40.dp).padding(start = if (wide) 5.dp else 6.dp, end = if (wide) 11.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (wide) 7.dp else 10.dp)) {
         Avatar(c.name, c.avatar, if (wide) 30 else 40, p.disc to p.letter)
         @Composable fun name(m: Modifier, more: String?) = Row(m, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Line(c.name, Modifier.weight(1f, false), style = if (wide) t.bodyMedium else t.bodyLarge, weight = strong); if (c.others > 0) Line("+${Fmt.n(c.others)}", color = p.soft, style = t.labelLarge); more?.let { Line(it, color = if (wide) p.soft else Color.White, style = t.bodyMedium) } }
         // Sideways there is one line only. The colour and the icon say already who it is.
-        if (wide) name(Modifier.weight(1f), if (c.reached || !c.joined) what else p.label)
-        else Column(Modifier.weight(1f)) { name(Modifier, what.takeIf { !c.reached }); Line(if (c.reached) what else p.label, color = p.soft, style = t.labelMedium) }
+        if (wide) name(Modifier.weight(1f), if (c.reached || !c.joined && !fan) what else p.label)
+        // A Super Fan is always called that, however we noticed them.
+        else Column(Modifier.weight(1f)) { name(Modifier, what.takeIf { !c.reached && (c.joined || !fan) }); Line(if (c.reached) what else p.label, color = p.soft, style = t.labelMedium) }
         if (c.simulated) Line("Test", color = p.soft, style = t.labelSmall)
         val size = Modifier.size(if (wide) 20.dp else 26.dp)
         if (c.level != null && c.kind != AlertKind.GUEST) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { if (c.kind == AlertKind.MOD_HERE) Image(Icons.FanHeart, null, Modifier.size(if (wide) 14.dp else 17.dp)) else Image(p.icon, null, size); Line("${c.level}", style = if (wide) t.bodyMedium else t.bodyLarge, weight = strong) }
@@ -69,51 +69,8 @@ private val strong = FontWeight.Bold
     }
 }
 
-/** Somebody else is first among the tappers, in the pink of a like. */
-@Composable internal fun RankingCard(c: AlertCard, wide: Boolean, fromBottom: Boolean) { val t = MaterialTheme.typography; val rest = Color(0xFFFFE3E8)
-    @Composable fun row(i: Int, r: Place) { val lead = i == 0; val style = if (wide) t.bodySmall else if (lead) t.bodyLarge else t.bodyMedium; val ink = if (lead) Color.White else rest
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Line("${i + 1}", Modifier.widthIn(min = 11.dp), if (lead) Color(0xFFFF7C97) else rest, style, if (lead) strong else null); Line(r.name, Modifier.weight(1f), ink, style, if (lead) strong else null)
-            if (lead && !wide) Icon(Icons.Up, null, Modifier.size(15.dp), tint = Color(0xFF7FD6B0)); Line(Fmt.n(r.value), color = ink, style = style, weight = if (lead) strong else null) } }
-    val box = Modifier.dropping(fromBottom).fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clear(corner(wide), LocalSmoke.current, ROSE, 1.8.dp).gleam(corner(wide))
-    @Composable fun mark(size: Int) = Image(Icons.TapHeart, null, Modifier.size(size.dp))
-    if (wide) Row(box.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) { mark(22); Column(Modifier.weight(1f)) { c.rows.take(2).forEachIndexed { i, r -> row(i, r) } } }
-    else Column(box.padding(horizontal = 14.dp), verticalArrangement = Arrangement.Center) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { mark(17); Line("New Top Tapper", Modifier.weight(1f), Color(0xFFFFB3C2), t.labelLarge); if (c.simulated) Line("Test", color = rest, style = t.labelSmall) }
-        c.rows.take(3).forEachIndexed { i, r -> row(i, r) } }
-}
-
-/** How far the likes are from their goal, or that it is reached. */
-@Composable internal fun GoalBar(c: AlertCard, wide: Boolean, fromBottom: Boolean) { val t = MaterialTheme.typography; val done = c.likes >= c.goal; val box = Modifier.dropping(fromBottom).fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clear(corner(wide), LocalSmoke.current, ROSE, if (done) 2.4.dp else 1.8.dp).gleam(corner(wide))
-    if (done) Row(box, Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { Icon(Icons.HeartFull, null, Modifier.size(if (wide) 18.dp else 22.dp), tint = ROSE); Line("${Fmt.n(c.goal)} likes!", style = if (wide) t.titleSmall else t.titleLarge, weight = FontWeight.Bold); if (c.simulated) Line("Test", color = Color(0xFFFFD0DA), style = t.labelSmall) }
-    else Column(box.padding(horizontal = if (wide) 11.dp else 14.dp), Arrangement.spacedBy(if (wide) 3.dp else 5.dp, Alignment.CenterVertically)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(Icons.HeartFull, null, Modifier.size(if (wide) 13.dp else 16.dp), tint = Color(0xFFFF7C97)); Line("Like goal", Modifier.weight(1f), style = if (wide) t.bodySmall else t.bodyMedium, weight = strong); if (c.simulated) Line("Test", color = Color(0xFFFFD0DA), style = t.labelSmall); Line("${Fmt.n(c.likes)} / ${Fmt.n(c.goal)}", style = if (wide) t.bodySmall else t.bodyMedium) }
-        Box(Modifier.fillMaxWidth().height(if (wide) 6.dp else 8.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.24f))) { Box(Modifier.fillMaxWidth((c.likes.toFloat() / c.goal).coerceIn(0f, 1f)).fillMaxHeight().background(PINK)) } }
-}
-
-private val RAINBOW = listOf(Color(0xFFFF5C9A), Color(0xFFFFB020), Color(0xFF5DDC9A), Color(0xFF5AB4FF), Color(0xFFC08BFF))
-/** From 50 on a combo runs through all colours. */
-internal const val SPECIAL_COMBO = 50L
-/** Many gifts of one person in a row: the number is what counts, and the line at the lower edge is the time left for the next one. [still]: a fixed moment, for pictures. */
-@Composable internal fun ComboCard(c: AlertCard, wide: Boolean, still: Float? = null) { val t = MaterialTheme.typography; val special = c.count >= SPECIAL_COMBO
-    // Ten pictures a second are enough for a line that takes twenty seconds, and spare the battery.
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }; LaunchedEffect(c.id) { while (still == null) { now = System.currentTimeMillis(); delay(100) } }
-    val turn = (now % 4_000) / 800f; val tone = if (special) lerp(RAINBOW[turn.toInt()], RAINBOW[(turn.toInt() + 1) % 5], turn - turn.toInt()) else if (c.count >= 20) PINK else if (c.count >= 10) Color(0xFFFF8A1F) else Color(0xFF6E9BFF)
-    val left = still ?: if (c.lasts > 0) ((c.until - now).toFloat() / c.lasts).coerceIn(0f, 1f) else 0f; val seen = remember { Animatable(0f) }; LaunchedEffect(Unit) { seen.animateTo(1f, tween(160)) }
-    val jump = remember { Animatable(1f) }; LaunchedEffect(c.count) { jump.snapTo(1.35f); jump.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
-    Box(Modifier.graphicsLayer { alpha = seen.value }.fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp).clear(corner(wide), LocalSmoke.current, tone, if (special) 2.6.dp else 1.8.dp).gleam(corner(wide)).clip(RoundedCornerShape(corner(wide)))) {
-        Row(Modifier.fillMaxSize().padding(start = if (wide) 9.dp else 12.dp, end = if (wide) 11.dp else 15.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (wide) 7.dp else 10.dp)) {
-            Avatar(c.name, c.avatar, if (wide) 28 else 42, (if (special) Color.White else tone) to Color(0xFF14060B))
-            Column(Modifier.weight(1f)) { Line(c.name, style = if (wide) t.bodyMedium else t.bodyLarge, weight = strong)
-                if (!wide) Line(c.gifts.singleOrNull()?.let { "${it.name} combo" } ?: "Gift combo", color = Color(0xFFDCD0E4), style = t.bodyMedium) }
-            if (wide && c.gifts.size == 1) Line(c.gifts[0].name, Modifier.widthIn(max = 70.dp), Color(0xFFDCD0E4), t.bodySmall)
-            if (c.simulated) Line("Test", color = Color(0xFFDCD0E4), style = t.labelSmall)
-            val n = "×${Fmt.n(c.count)}"; val size = (if (wide) 25 else 36) * if (n.length > 5) 0.68f else if (n.length > 4) 0.8f else 1f
-            Clearly(n, Modifier.graphicsLayer { scaleX = jump.value; scaleY = jump.value; rotationZ = (jump.value - 1) * -11 }, lerp(tone, Color.White, 0.18f), TextStyle(fontSize = size.sp, lineHeight = size.sp), FontWeight.ExtraBold, align = TextAlign.End, edge = 3.dp) }
-        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(left).height(if (wide) 3.dp else 4.dp).background(tone)) }
-}
-
-/** How much paper flies for a pop-up: everything for a guest and for a goal, a little for a Super Fan. */
-internal fun papers(c: AlertCard, wide: Boolean) = when { c.kind == AlertKind.GUEST || c.kind == AlertKind.GOAL && c.likes >= c.goal || c.kind == AlertKind.COMBO && c.count >= SPECIAL_COMBO -> if (wide) 10 else 22; c.kind == AlertKind.SUPER_HERE -> if (wide) 5 else 9; else -> 0 }
+/** How much paper flies for a pop-up: everything for a guest and for a long combo, a little for a Super Fan. */
+internal fun papers(c: AlertCard, wide: Boolean) = when { c.kind == AlertKind.GUEST || c.kind == AlertKind.COMBO && c.count >= SPECIAL_COMBO -> if (wide) 10 else 22; c.kind == AlertKind.SUPER_HERE -> if (wide) 5 else 9; else -> 0 }
 /**
  * Paper that falls for a second and a half, once for every guest. It takes no room of its own: a window has to be tall
  * enough by itself ([PopupGeometry.confetti]). At the lower edge there is nothing to fall into, so it is thrown up instead.

@@ -1,5 +1,19 @@
 package app.liverelay.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import app.liverelay.core.monitor.Phase
+import app.liverelay.core.store.PeopleFilter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -20,44 +34,56 @@ import app.liverelay.core.store.Person
 import app.liverelay.core.team.*
 import kotlinx.coroutines.*
 
-/** People whose arrival is announced to the streamer: special guests are added by hand, the others are known by their badge. */
-@Composable fun GuestsScreen() { val app = LocalApp.current; val host = LocalHost.current; val all by app.guests.collectAsState(); val came by app.came.collectAsState(); val s by app.settings.collectAsState(); val testing by app.testing.collectAsState(); val closed by app.listsClosed.collectAsState(); val side = edge
-    var name by remember { mutableStateOf("") }; var wrong by remember { mutableStateOf(false) }; var drop by remember { mutableStateOf<Guest?>(null) }
-    val lane by app.lane.collectAsState(); var known by remember(lane) { mutableStateOf<Map<AlertKind, List<Person>>?>(null) }; var open by remember { mutableStateOf(emptySet<AlertKind>()) }
+/** People whose arrival is announced to the streamer: special guests are added by hand, the others are known by their badge. [openAll]: the page of viewers, with one kind of them. */
+@Composable fun GuestsScreen(openAll: (PeopleFilter) -> Unit = {}) { val app = LocalApp.current; val host = LocalHost.current; val all by app.guests.collectAsState(); val came by app.came.collectAsState(); val s by app.settings.collectAsState(); val side = edge; var drop by remember { mutableStateOf<Guest?>(null) }
+    val lane by app.lane.collectAsState(); var known by remember(lane) { mutableStateOf<Map<AlertKind, List<Person>>?>(null) }; var open by rememberSaveable { mutableStateOf(AlertKind.GUEST.name) }; val alerts = s.alertsOnThisDevice && s.alerts.enabled
     // During a LIVE new ones come in by themselves. Read again only when something was recorded since.
     LaunchedEffect(lane, all, came) { var seen = -1L; while (true) { val at = app.snapshot.value.takenAt; if (at != seen) { seen = at; known = withContext(Dispatchers.IO) { app.badged(lane) } }; delay(4_000) } }
-    fun add() { if (name.isBlank()) return; if (app.addGuest(name)) name = "" else wrong = true }
     drop?.let { g -> Ask("Remove @${g.handle}?", "Nobody is told any more when they join.", "Remove", true, { drop = null }) { app.removeGuest(g.handle) } }
-    Listing(Modifier.fillMaxSize()) {
-        item { Column(Modifier.padding(start = side, end = side, top = 4.dp).widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ListsClosed()
-            Text("Add special guests yourself. Super Fans, moderators and fans come into their list by the badge TikTok gives them.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
-            Panel(padding = PaddingValues(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) { val alerts = s.alertsOnThisDevice && s.alerts.enabled
-                Text("Show when they join", Modifier.padding(top = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall)
-                AlertKind.ARRIVALS.forEach { k -> Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (largeText) 6.dp else 11.dp)) { ArrivalMark(k, if (largeText) 30 else 36); Column(Modifier.weight(1f)) { Text(arrivalLabel(k), style = MaterialTheme.typography.titleSmall); Muted(if (k == AlertKind.GUEST) "Every time" else "Once in 30 minutes") }
-                    IconButton({ app.testGuest(k) }, Modifier.size(44.dp), enabled = !testing) { Icon(Icons.PlayArrow, "Try ${arrivalLabel(k)}", Modifier.size(20.dp), tint = if (testing) C.offText else C.link) }
-                    if (alerts || host.isPhone) Sw(s.alerts.rule(k).enabled, { v -> app.saveAlerts { it.with(k, it.rule(k).copy(enabled = v)) } }, enabled = alerts, about = arrivalLabel(k)) }; Line() }
-                Muted((if (!alerts && host.isPhone) "Alerts are switched off on this phone." else if (alerts && !s.alerts.popup.enabled) "Pop-ups are switched off." else if (host.isPhone) "A sound can be added in Settings, Sounds and pop-ups." else if (alerts) "The streamer's phone has switches of its own." else "Appears on the streamer's phone, which has a switch for each."), Modifier.padding(top = 9.dp)) }
-            KindTitle(AlertKind.GUEST, all.size)
-            if (!closed) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field(name, { name = it.take(200); wrong = false }, Modifier.weight(1f), hint = "TikTok username", prefix = "@", wrong = wrong, keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { add() })); Btn("Add", ::add, primary = true, enabled = name.isNotBlank(), icon = Icons.Add) }
-            if (wrong) Text("This is not a TikTok username. Use the @username, not the display name.", color = C.error, style = MaterialTheme.typography.bodySmall)
-            if (all.isEmpty()) Muted("Nobody yet. Add an agency boss, a big supporter or a friend.", Modifier.padding(bottom = 6.dp)) } }
-        items(all.size, key = { all[it].handle }) { i -> val g = all[i]; val c = came[g.handle]; Column(Modifier.padding(horizontal = side).widthIn(max = 760.dp)) { Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card") { app.showPersonCalled(g.handle) }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Avatar(c?.name ?: g.handle, c?.avatar, 42); Column(Modifier.weight(1f)) { Text(c?.name ?: "@${g.handle}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted((if (c?.name != null) "@${g.handle} · " else "") + if (c == null) "Not seen yet" else since(c.at, "Came", "Last came")) }
-            if (!closed) IconButton({ drop = g }) { Icon(Icons.Delete, "Remove @${g.handle}", Modifier.size(20.dp), tint = C.muted) } }; Line() } }
-        if (all.isNotEmpty()) item { SharedState(Modifier.padding(horizontal = side, vertical = 14.dp)) }
-        for (k in BADGED) { val list = known?.get(k).orEmpty(); val shown = if (k in open) list else list.take(FIRST)
-            item(key = k.name) { Column(Modifier.padding(start = side, end = side, top = 8.dp).widthIn(max = 760.dp)) { KindTitle(k, list.size); if (known != null && list.isEmpty()) Muted("Nobody yet. They come here by themselves when they are in a LIVE.", Modifier.padding(bottom = 6.dp)) } }
-            // What the title says already is not said again beside every name.
-            items(shown.size, key = { k.name + shown[it].userId }) { i -> val p = shown[i]; Box(Modifier.widthIn(max = 760.dp + side * 2)) { NameRow(p.displayName, p.avatar, since(p.lastAt, "Seen", "Last seen"), if (k == AlertKind.SUPER_HERE) p.badges.copy(superFan = false) else if (k == AlertKind.MOD_HERE) p.badges.copy(moderator = false) else p.badges, p.userId) } }
-            if (shown.size < list.size) item(key = "all" + k.name) { TextBtn("Show all ${Fmt.n(list.size)}", { open = open + k }, Modifier.padding(horizontal = side)) } }
-    }
+    val now = app.monitorState.collectAsState().value.phase == Phase.CONNECTED
+    fun people(k: AlertKind): List<Come> = if (k == AlertKind.GUEST) all.map { g -> val c = came[g.handle]; Come(g.handle, c?.name ?: "@${g.handle}", c?.avatar, c?.at, { app.showPersonCalled(g.handle) }, { drop = g }) } else known?.get(k).orEmpty().map { p -> Come(p.userId, p.displayName, p.avatar, p.lastAt, { app.showPerson(p.userId) }, null, p.badges.fanLevel.takeIf { k == AlertKind.FAN_HERE || k == AlertKind.SUPER_HERE }) }
+    val note = if (!alerts && host.isPhone) "Alerts are switched off on this phone." else if (alerts && !s.alerts.popup.enabled) "Pop-ups are switched off." else if (host.isPhone) "A sound can be added in Settings, Sounds and pop-ups." else if (alerts) "The streamer's phone has switches of its own." else "They appear on the streamer's phone, which has a switch for each."
+    BoxWithConstraints(Modifier.fillMaxSize()) { val width = maxWidth; val four = width >= 1100.dp && maxHeight >= 420.dp; val g = Arrangement.spacedBy(13.dp); /** Two rows and the note under them just fill the window. */ val tall = ((maxHeight - 100.dp) / 2).coerceIn(250.dp, 360.dp)
+        if (width >= 640.dp && !largeText) { val cards: @Composable (Modifier, List<AlertKind>) -> Unit = { m, l -> Row(m, g) { l.forEach { k -> KindCard(k, people(k), known != null || k == AlertKind.GUEST, alerts, now, Modifier.weight(1f).fillMaxHeight(), openAll) } } }
+            if (four) Column(Modifier.fillMaxSize().padding(start = side, end = side, bottom = 14.dp), Arrangement.spacedBy(10.dp)) { ListsClosed(); cards(Modifier.weight(1f), AlertKind.ARRIVALS); Row(verticalAlignment = Alignment.CenterVertically) { SharedState(Modifier.weight(1f)); Muted(note) } }
+            else Scrolling(gap = 13.dp, padding = PaddingValues(start = side, end = side, top = 4.dp, bottom = 20.dp)) { ListsClosed(); AlertKind.ARRIVALS.chunked(2).forEach { cards(Modifier.height(tall), it) }; SharedState(); Muted(note) } }
+        else { val k = AlertKind.valueOf(open); val list = people(k); Listing(Modifier.fillMaxSize()) {
+            item { Column(Modifier.padding(start = side, end = side, top = 4.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp)) { ListsClosed(); AlertKind.ARRIVALS.chunked(if (largeText) 1 else 2).forEach { l -> Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) { l.forEach { x -> KindTile(x, people(x).size, x == k, Modifier.weight(1f)) { open = x.name } } } }
+                Column(Modifier.fillMaxWidth().glass(cardRadius).padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) { KindHead(k, alerts, 40); if (k == AlertKind.GUEST) AddGuest(); if (list.isEmpty()) Muted(nobody(k)) }; Muted(note) } }
+            items(list.take(MOST).size, key = { k.name + list[it].id }) { ComeRow(list[it], now, side) }
+            if (list.size > MOST) item { Box(Modifier.fillMaxWidth(), Alignment.Center) { Btn("All ${Fmt.n(list.size)}", { openAll(FILTER.getValue(k)) }) } }
+            item { SharedState(Modifier.padding(horizontal = side, vertical = 14.dp)) } } } }
 }
-private val BADGED = AlertKind.ARRIVALS - AlertKind.GUEST; private const val FIRST = 10
-private fun since(at: Long, today: String, before: String) = if (Fmt.day(at) == Fmt.day(System.currentTimeMillis())) "$today at ${Fmt.time(at).take(5)}" else "$before ${Fmt.date(at)}"
-@Composable private fun KindTitle(k: AlertKind, n: Int) = Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    ArrivalMark(k, 28); Text(arrivalLabel(k) + "s", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium); if (n > 0) Muted(Fmt.n(n)) }
+private const val MOST = 30
+private val FILTER = mapOf(AlertKind.GUEST to PeopleFilter.ALL, AlertKind.SUPER_HERE to PeopleFilter.SUPER_FAN, AlertKind.MOD_HERE to PeopleFilter.MODERATOR, AlertKind.FAN_HERE to PeopleFilter.FAN)
+/** How each kind looks on the pages: its icon and colour. */
+internal fun arrivalSign(k: AlertKind) = when (k) { AlertKind.SUPER_HERE -> Icons.StarFull to Hue.ORANGE; AlertKind.MOD_HERE -> Icons.Shield to Hue.SHIELD; AlertKind.FAN_HERE -> Icons.HeartFull to Hue.RED; else -> Icons.Confetti to Hue.GOLD }
+private fun nobody(k: AlertKind) = if (k == AlertKind.GUEST) "Nobody yet. Add an agency boss, a big supporter or a friend." else "Nobody yet. They come here by themselves, by the badge TikTok gives them."
+private fun often(k: AlertKind) = if (k == AlertKind.GUEST || k == AlertKind.SUPER_HERE) "Every time" else "Once in 30 min"
+private class Come(val id: String, val name: String, val avatar: String?, val at: Long?, val open: () -> Unit, val remove: (() -> Unit)?, val level: Int? = null)
+private fun since(at: Long) = if (Fmt.day(at) == Fmt.day(System.currentTimeMillis())) "Came at ${Fmt.clock(at)}" else "Last came ${Fmt.day(at)}"
+
+/** What the kind is, how it looks on the screen, and whether it is shown. */
+@Composable private fun KindHead(k: AlertKind, alerts: Boolean, size: Int) { val app = LocalApp.current; val s by app.settings.collectAsState(); val testing by app.testing.collectAsState(); val (icon, hue) = arrivalSign(k)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) { HueTile(icon, hue, size); Column(Modifier.weight(1f)) { Text(arrivalLabel(k), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Muted(often(k)) }
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides if (LocalHost.current.isPhone) 44.dp else 34.dp) { Play("Try ${arrivalLabel(k)}", !testing) { app.testGuest(k) } }; if (alerts || LocalHost.current.isPhone) Sw(s.alerts.rule(k).enabled, { v -> app.saveAlerts { it.with(k, it.rule(k).copy(enabled = v)) } }, enabled = alerts, about = arrivalLabel(k)) } }
+@Composable private fun KindCard(k: AlertKind, list: List<Come>, known: Boolean, alerts: Boolean, now: Boolean, modifier: Modifier, openAll: (PeopleFilter) -> Unit) { val hue = Hue.mark(arrivalSign(k).second)
+    Column(modifier.tinted(hue).padding(top = 14.dp), Arrangement.spacedBy(9.dp)) { val inner = Modifier.padding(horizontal = 14.dp); Box(inner) { KindHead(k, alerts, 46) }
+        Row(inner, Arrangement.spacedBy(7.dp), Alignment.Bottom) { Text(Fmt.n(list.size), style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp, lineHeight = 34.sp)); Muted(if (list.size == 1) "person" else "people", Modifier.padding(bottom = 4.dp).weight(1f)); if (list.size > MOST) TextBtn("All ${Fmt.n(list.size)}", { openAll(FILTER.getValue(k)) }, more = true) }
+        if (k == AlertKind.GUEST) Box(inner) { AddGuest() }
+        if (list.isEmpty()) { if (known) Muted(nobody(k), inner) } else Listing(Modifier.weight(1f), padding = PaddingValues(bottom = 10.dp)) { items(list.take(MOST).size, key = { list[it].id }) { ComeRow(list[it], now, 14.dp) } } } }
+/** The same on a phone: only how many there are, until it is pressed. */
+@Composable private fun KindTile(k: AlertKind, n: Int, on: Boolean, modifier: Modifier, click: () -> Unit) { val (icon, hue) = arrivalSign(k); val c = Hue.mark(hue)
+    Column(modifier.tinted(c).then(if (on) Modifier.border(2.dp, c, RoundedCornerShape(cardRadius)) else Modifier).clip(RoundedCornerShape(cardRadius)).selectable(on, role = Role.Tab, onClick = click).padding(13.dp), Arrangement.spacedBy(8.dp)) { Row(verticalAlignment = Alignment.CenterVertically) { HueTile(icon, hue, 40); Text(Fmt.n(n), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp), textAlign = TextAlign.End) }; Text(arrivalLabel(k) + "s", style = MaterialTheme.typography.titleSmall, maxLines = 1) } }
+/** Glass that has a colour at its upper edge. */
+@Composable private fun Modifier.tinted(c: Color) = glass(cardRadius).clip(RoundedCornerShape(cardRadius)).drawBehind { drawRect(Brush.verticalGradient(listOf(c.copy(alpha = 0.20f), Color.Transparent), 0f, 190.dp.toPx())); drawRect(c, size = Size(size.width, 4.dp.toPx())) }
+@Composable private fun ComeRow(p: Come, now: Boolean, side: androidx.compose.ui.unit.Dp) { val here = now && p.at != null && System.currentTimeMillis() - p.at < 5 * 60_000
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card", onClick = p.open).padding(horizontal = side, vertical = 6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { Avatar(p.name, p.avatar, 38)
+        Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(p.name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); p.level?.let { Pill("$it", Hue.RED, icon = Icons.HeartFull) } }; if (here) Text("Here now", color = C.good, style = MaterialTheme.typography.labelMedium) else Muted(p.at?.let(::since) ?: "Not seen yet") }
+        if (p.remove != null && !LocalApp.current.listsClosed.collectAsState().value) IconButton(p.remove, Modifier.size(38.dp)) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(18.dp), tint = C.muted) } else if (here) Lamp(C.good, 9) } }
+@Composable private fun AddGuest() { val app = LocalApp.current; if (app.listsClosed.collectAsState().value) return; var name by remember { mutableStateOf("") }; var wrong by remember { mutableStateOf(false) }; fun add() { if (name.isBlank()) return; if (app.addGuest(name)) name = "" else wrong = true }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(name, { name = it.take(200); wrong = false }, Modifier.weight(1f), hint = "username", prefix = "@", wrong = wrong, keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { add() })); Btn("Add", ::add, primary = true, enabled = name.isNotBlank()) }
+        if (wrong) Text("This is not a TikTok username. Use the @username, not the display name.", color = C.error, style = MaterialTheme.typography.bodySmall) } }
 
 // -------------------------------------------------------------------- lists that two devices keep together
 

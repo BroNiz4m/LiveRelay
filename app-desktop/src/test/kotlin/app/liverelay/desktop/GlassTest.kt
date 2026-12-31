@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.liverelay.core.alerts.*
 import app.liverelay.core.app.*
-import app.liverelay.core.highlight.CommentCard
 import app.liverelay.core.players.*
 import app.liverelay.core.sim.*
 import app.liverelay.ui.*
@@ -53,18 +52,18 @@ class GlassTest {
 
     @Test fun `pop-ups and comments above a bright game and a dark one`() = runBlocking<Unit> {
         fun icon(id: String?) = id?.let { "https://p16-webcast.tiktokcdn.com/img/${if ("webcast-" in it) it else "maliva/webcast-va/$it"}~tplv-obj.webp" }
-        fun gift(id: String, who: String, g: SimGift, n: Long, k: AlertKind = AlertKind.GIFT, scene: Boolean = true) = AlertCard(id, k, who, null, listOf(GiftLine("${g.id}", g.name, icon(g.icon), n, g.coins)), scene = if (scene) GiftScene(id.hashCode().toLong(), "${g.id}", icon(g.icon), g.coins, g.streakable) else null)
+        fun gift(id: String, who: String, g: SimGift, n: Long, k: AlertKind = AlertKind.GIFT, scene: Boolean = true) = AlertCard(id, k, who, null, listOf(GiftLine("${g.id}", g.name, icon(g.icon), n, g.coins)), scene = if (scene) GiftScene(id.hashCode().toLong(), "${g.id}", icon(g.icon), g.coins, g.name, g.streakable) else null)
         val one = listOf(gift("1", "Aisyah", SimFactory.ROSE, 3), gift("2", "Danial 🎮 nama yang panjang sekali", SimFactory.GALAXY, 1, AlertKind.BIG_GIFT), AlertCard("3", AlertKind.FOLLOW, "Farah ✨", null, others = 12), AlertCard("4", AlertKind.SUPER_FAN, "Mei Ling", null), AlertCard("5", AlertKind.SUBSCRIBE, "Raj", null, simulated = true))
         val two = listOf(AlertCard("7", AlertKind.GUEST, "Haji Bakar", null), AlertCard("8", AlertKind.SUPER_HERE, "Farah ✨", null, level = 34), AlertCard("9", AlertKind.MOD_HERE, "Mira", null, level = 12), AlertCard("10", AlertKind.FAN_HERE, "Danish", null, level = 11, reached = true),
             AlertCard("c5", AlertKind.COMBO, "Ali", null, listOf(GiftLine("5655", "Rose", null, 12, 1)), count = 12, until = 0, lasts = 20_000), AlertCard("c9", AlertKind.COMBO, "Siti", null, listOf(GiftLine("5655", "Rose", null, 77, 1)), count = 77, until = 0, lasts = 20_000))
-        val three = listOf(AlertCard("14", AlertKind.TAPPER, "Siti", null, rows = listOf(Place("1", "Siti", 3_761), Place("2", "Ali", 2_900), Place("3", "Raj", 500))), AlertCard("15", AlertKind.GOAL, "", null, likes = 9_200, goal = 10_000), AlertCard("16", AlertKind.GOAL, "", null, likes = 10_004, goal = 10_000),
-            AlertCard("p", AlertKind.PLAYER, "", null, queue = PlayerQueue(listOf(Waiting("1", "Akim"), Waiting("2", "Mira", true), Waiting("3", "Raj")))), AlertCard("t", AlertKind.TOP, "Ali", null, duel = Duel(1, Place("1", "Ali", 1_240), Place("2", "Nama yang panjang", 990), 700, needs = 251)))
+        val three = listOf(AlertCard("15", AlertKind.GOAL, "", null, show = GoalShow(9_200, 10_000, 20_000, 10_000)),
+            AlertCard("p", AlertKind.PLAYER, "", null, queue = PlayerQueue(listOf(Waiting("1", "Akim"), Waiting("2", "Mira", true), Waiting("3", "Raj")))), AlertCard("t", AlertKind.TOP, "Ali", null, show = Duel(1, Place("1", "Ali", 1_240), Place("2", "Nama yang panjang", 990), 700, needs = 251)))
         val pages = listOf(one, two, three)
         for (dark in listOf(false, true)) for (wide in listOf(false, true)) { val n = "${if (wide) "sideways" else "upright"}-${if (dark) "dark" else "bright"}"
             shot("popups-$n", if (wide) 780 else 790, if (wide) 390 else 640, 1.5f, 32, false) { Game(dark) { Row(Modifier.graphicsLayer { alpha = 0.8f }.padding(8.dp), Arrangement.spacedBy(if (wide) 10.dp else 12.dp)) { pages.forEach { l -> PopupStack(l, PopupSize.MEDIUM, wide, false, Modifier.width(250.dp), still = if (l === three) 0.97f else null) } } } }
             val said = listOf("Akim" to "gg bang, mantap", "Farah ✨" to "lepas ni siapa main? aku nak join sekali boleh tak bang", "小雨" to "savage tadi lawa 🔥", "Mira" to "push tower dulu").mapIndexed { i, (a, b) -> ChatLine("$i", a, null, b, moderator = i == 3) }; val v = ChatView(said, likes = 7_914, viewers = 31)
             shot("chat-$n", if (wide) 780 else 390, if (wide) 360 else 700, 2f, 12, false) { Game(dark) { val c = ChatConfig(); Box(Modifier.padding(start = 10.dp, top = 120.dp)) { ChatLines(v, c, wide, Modifier.offset(y = 37.dp).graphicsLayer { alpha = 0.8f }); ChatBar(v, c, wide) }; if (wide) Box(Modifier.padding(start = 380.dp, top = 40.dp)) { ChatBar(v.copy(folded = true, fresh = 3), c, true) }
-                CommentPopup(CommentCard("1", "Akim", null, "Bang lepas ni main hero apa? Aku nak tengok Ling pulak"), PopupSize.MEDIUM, wide, {}, Modifier.align(Alignment.BottomEnd).padding(10.dp).width(330.dp)) } } }
+                } } }
         println("GLASS RENDERS " + out.list()!!.size)
     }
 }

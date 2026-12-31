@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.security.MessageDigest
 
-/** What a moderator wants to happen to the comment in the middle of the streamer's screen. */
+/** What a moderator wants to happen to the comment on the streamer's screen. */
 sealed interface HighlightCommand {
     /** The text on both sides of the command. Answering a comment in TikTok puts the name first: "@Razlan !show mvp". */
     data class Show(val before: String, val after: String) : HighlightCommand

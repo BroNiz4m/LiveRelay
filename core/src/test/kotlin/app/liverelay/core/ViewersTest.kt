@@ -88,10 +88,11 @@ class ViewersTest {
         assertEquals(mapOf("2" to mod, "3" to Badges(superFan = true, fanLevel = 6), "4" to Badges(subscriber = true)), s.badged().associate { it.userId to it.badges }); assertEquals(2, s.badged().single { it.userId == "3" }.lives)
     }
 
+    private fun room(free: () -> Boolean) = object : Screen { override fun shows(kind: AlertKind) = true; override fun free(kind: AlertKind, who: String?) = free() }
     @Test fun `whoever gives more takes one of the first three places`() {
-        val rows = ArrayList<Place>(); var kept = Led(); var free = true; var whole = true; fun watch(led: Led = Led()) = LiveWatch({ rows.sortedByDescending { it.value } }, { emptyList() }, { LikeGoal(0) }, led, { free }, { whole }) { kept = it }
+        val rows = ArrayList<Place>(); var kept = Led(); var free = true; var whole = true; fun watch(led: Led = Led()) = LiveWatch({ rows.sortedByDescending { it.value } }, { emptyList() }, { LikeGoal(0) }, led, room { free }, { whole }) { kept = it }
         var w = watch(); var now = T0; fun name(p: Place) = listOf("a", "b", "c", "d").getOrElse(rows.map { it.id }.sorted().indexOf(p.id)) { "?" }
-        fun news(): String? { now += 500; return w.look(now).singleOrNull()?.let { (it as News.Throne).duel }?.run { "$rank ${name(winner)}${loser?.let { " over " + name(it) } ?: ""}, $before to ${winner.value}, needs $needs" + (if (back) ", back" else "") + if (first) ", first" else "" } }
+        fun news(): String? { now += 500; return w.look(now).singleOrNull()?.let { it as Duel }?.run { "$rank ${name(winner)}${loser?.let { " over " + name(it) } ?: ""}, $before to ${winner.value}, needs $needs" + (if (back) ", back" else "") + if (first) ", first" else "" } }
         fun gives(who: Int, coins: Long, live: Boolean = true): String? { val id = "${u[who].id}"; val i = rows.indexOfFirst { it.id == id }; rows[i] = rows[i].copy(value = rows[i].value + coins); if (live) w.see(ev(f.gift(u[who], SimFactory.ROSE))); return news() }
         for (i in 1..4) rows += Place("${u[i].id}", u[i].nickname, 0); val (a, b, c, d) = (1..4).sortedBy { "${u[it].id}" }
         // The places fill up. With as many coins the first one keeps the place.
@@ -107,27 +108,60 @@ class ViewersTest {
     @Test fun `knights fight one after the other and leave room for the rest`() {
         var now = 1_000_000L; var quiet = true; var room = 2; val e = AlertEngine(AlertConfig(), { now }, { room }, quiet = { quiet }); fun wait(ms: Long) = repeat((ms / 100).toInt()) { now += 100; e.tick() }
         fun kinds() = e.cards.value.map { it.kind }
-        val id = "${u[1].id}"; fun fight(rank: Int, back: Boolean = false) = Duel(rank, Place(id, "Mira", 140), Place("x", "Hafiz", 110), 40, back = back, needs = 31).also { e.duel(it, ROOM) }
-        assertEquals(listOf(3_000L, 2_000, 1_500, 1_500, 2_000), listOf(Duel(1, Place("", "", 1), Place("", "", 1), 0), Duel(2, Place("", "", 1), Place("", "", 1), 0), Duel(3, Place("", "", 1), Place("", "", 1), 0), Duel(1, Place("", "", 1), Place("", "", 1), 0, back = true), Duel(1, Place("", "", 1), null, 0)).map { it.length })
+        val id = "${u[1].id}"; fun fight(rank: Int, back: Boolean = false) = Duel(rank, Place(id, "Mira", 140), Place("x", "Hafiz", 110), 40, back = back, needs = 31).also { e.play(it, ROOM) }
+        assertEquals(listOf(6_000L, 4_500, 3_500, 3_500, 2_000), listOf(Duel(1, Place("", "", 1), Place("", "", 1), 0), Duel(2, Place("", "", 1), Place("", "", 1), 0), Duel(3, Place("", "", 1), Place("", "", 1), 0), Duel(1, Place("", "", 1), Place("", "", 1), 0, back = true), Duel(1, Place("", "", 1), null, 0)).map { it.length })
         // First the gift, then the fight alone, then those who came meanwhile.
-        e.offer(ev(f.gift(u[1], SimFactory.ROSE))); assertEquals(listOf(AlertKind.GIFT), kinds()); assertFalse(e.mayFight(id)); wait(2_100); assertTrue(e.mayFight(id)); val d = fight(1); assertEquals(d, e.cards.value.single().duel)
-        e.offer(ev(f.follow(u[3]))); e.offer(ev(f.gift(u[4], SimFactory.ROSE))); wait(3_200); assertEquals(listOf(AlertKind.TOP), kinds()); assertFalse(e.mayFight(id)); e.duelOver(d.copy(id = 9)); assertEquals(listOf(AlertKind.TOP), kinds(), "of another one"); e.duelOver(d); assertEquals(setOf(AlertKind.FOLLOW, AlertKind.GIFT), kinds().toSet()); assertFalse(e.mayFight(id)); wait(4_900); assertFalse(e.mayFight(id)); wait(100); assertTrue(e.mayFight(id)); wait(8_000); assertTrue(kinds().isEmpty())
+        e.offer(ev(f.gift(u[1], SimFactory.ROSE))); assertEquals(listOf(AlertKind.GIFT), kinds()); assertFalse(e.free(AlertKind.TOP, id)); wait(3_000); assertFalse(e.free(AlertKind.TOP, id), "its animation, and time to read it"); wait(100); assertTrue(e.free(AlertKind.TOP, id)); val d = fight(1); assertEquals(d, e.cards.value.single().show)
+        e.offer(ev(f.follow(u[3]))); e.offer(ev(f.gift(u[4], SimFactory.ROSE))); wait(3_200); assertEquals(listOf(AlertKind.TOP), kinds()); assertFalse(e.free(AlertKind.TOP, id)); e.over(d.copy(id = 9)); assertEquals(listOf(AlertKind.TOP), kinds(), "of another one"); e.over(d); assertEquals(setOf(AlertKind.FOLLOW, AlertKind.GIFT), kinds().toSet()); assertFalse(e.free(AlertKind.TOP, id)); wait(4_900); assertFalse(e.free(AlertKind.TOP, id)); wait(100); assertTrue(e.free(AlertKind.TOP, id)); wait(8_000); assertTrue(kinds().isEmpty())
         // Not into a donation, a special guest, or where there is no room. A screen that says nothing does not hold the others up for long.
-        quiet = false; assertFalse(e.mayFight(id)); fight(3); wait(9_000); assertTrue(kinds().isEmpty()); quiet = true; wait(100); assertEquals(listOf(AlertKind.TOP), kinds()); wait(4_000); assertTrue(kinds().isEmpty()); wait(5_000); room = 0; assertFalse(e.mayFight(id)); room = 2
-        e.guest("Dato Amir", null, "4", ROOM, null, true); assertFalse(e.mayFight(id)); wait(9_000); assertTrue(e.mayFight(id)); fight(2, true); e.guest("Dato Amir", null, "5", ROOM, null, true); assertEquals(listOf(AlertKind.TOP), kinds()); wait(4_000); assertEquals(listOf(AlertKind.GUEST), kinds())
-        wait(9_000); room = 1; e.offer(ev(f.follow(u[5]))); e.offer(ev(f.gift(u[1], SimFactory.ROSE))); wait(2_900); assertEquals(listOf(AlertKind.FOLLOW), kinds()); assertFalse(e.mayFight(id), "its gift has not been seen yet"); wait(300); assertEquals(listOf(AlertKind.GIFT), kinds()); assertFalse(e.mayFight(id)); wait(2_100); assertTrue(e.mayFight(id))
+        quiet = false; assertFalse(e.free(AlertKind.TOP, id)); fight(3); wait(9_000); assertTrue(kinds().isEmpty()); quiet = true; wait(100); assertEquals(listOf(AlertKind.TOP), kinds()); wait(5_900); assertEquals(listOf(AlertKind.TOP), kinds()); wait(100); assertTrue(kinds().isEmpty()); wait(5_000); room = 0; assertFalse(e.free(AlertKind.TOP, id)); room = 2
+        e.guest("Dato Amir", null, "4", ROOM, null, true); assertFalse(e.free(AlertKind.TOP, id)); wait(9_000); assertTrue(e.free(AlertKind.TOP, id)); fight(2, true); e.guest("Dato Amir", null, "5", ROOM, null, true); assertEquals(listOf(AlertKind.TOP), kinds()); wait(6_000); assertEquals(listOf(AlertKind.GUEST), kinds())
+        wait(9_000); room = 1; e.offer(ev(f.follow(u[5]))); e.offer(ev(f.gift(u[1], SimFactory.ROSE))); wait(2_900); assertEquals(listOf(AlertKind.FOLLOW), kinds()); assertFalse(e.free(AlertKind.TOP, id), "its gift has not been seen yet"); wait(300); assertEquals(listOf(AlertKind.GIFT), kinds()); assertFalse(e.free(AlertKind.TOP, id)); wait(3_100); assertTrue(e.free(AlertKind.TOP, id))
         // Switched off, the places still change hands, without a picture.
-        e.configure(AlertConfig(top = AlertRule(enabled = false))); assertTrue(e.mayFight(id)); fight(1); wait(100); assertFalse(AlertKind.TOP in kinds())
+        e.configure(AlertConfig(top = AlertRule(enabled = false))); assertTrue(e.free(AlertKind.TOP, id)); fight(1); wait(100); assertFalse(AlertKind.TOP in kinds())
     }
     @Test fun `the like goal is announced when it is near and when it is reached, and the next one follows`() {
-        var g = LikeGoal(10_000); val w = LiveWatch({ emptyList() }, { emptyList() }, { g }); var now = T0; fun likes(n: Long, room: String = ROOM): Pair<Long, Long>? { w.see(ev(f.like(u[1], 5, n), room)); return w.look(now).singleOrNull()?.let { (it as News.Goal).likes to it.goal } }
-        assertNull(likes(15)); assertNull(likes(8_999)); assertEquals(9_005L to 10_000L, likes(9_005)); assertNull(likes(9_400), "once"); assertEquals(10_020L to 10_000L, likes(10_020)); assertNull(likes(10_030)); now += 61_000; assertEquals(19_100L to 20_000L, likes(19_100))
+        var g = LikeGoal(10_000); val w = LiveWatch({ emptyList() }, { emptyList() }, { g }); var now = T0; fun likes(n: Long, room: String = ROOM): Pair<Long, Long>? { w.see(ev(f.like(u[1], 5, n), room)); return w.look(now).singleOrNull()?.let { (it as GoalShow).likes to it.goal } }
+        assertNull(likes(15)); assertNull(likes(8_999)); assertEquals(9_005L to 10_000L, likes(9_005)); assertNull(likes(9_400), "once"); assertNull(likes(9_740)); assertEquals(9_760L to 10_000L, likes(9_760), "and once more just before the end"); assertNull(likes(9_900)); assertEquals(10_020L to 10_000L, likes(10_020)); assertNull(likes(10_030)); now += 61_000; assertEquals(19_100L to 20_000L, likes(19_100))
         // Typed after the first one was reached; the time without a connection may have skipped several.
         g = LikeGoal(10_000, 25_000, 19_200); assertEquals(24_990L to 25_000L, likes(24_990)); assertEquals(41_000L to 40_000L, likes(41_000))
         assertNull(likes(12_000, r1), "a start in the middle of a LIVE says nothing about when it was reached"); g = LikeGoal(0); assertNull(likes(20_500, r1)); assertNull(likes(90_500, r1))
         // Goals that follow by themselves come at most once a minute; the one that was typed is always told.
         g = LikeGoal(1_000); assertEquals(92_000L to 92_000L, likes(92_000, r1)); now += 20_000; assertNull(likes(92_950, r1)); assertNull(likes(93_000, r1)); g = LikeGoal(1_000, 93_500, 93_100); assertEquals(93_500L to 93_500L, likes(93_500, r1))
         now += 61_000; assertEquals(94_000L to 94_000L, likes(94_000, r1))
+    }
+
+    /** A LIVE in which only taps count. What is told comes back as short words. */
+    private inner class Tapping { val rows = LinkedHashMap<String, Place>(); var kept = Led(); var now = T0; var free = true; var battles = true; var whole = true; var room = ROOM; var w = watch(Led())
+        fun watch(led: Led) = LiveWatch({ emptyList() }, { rows.values.sortedByDescending { it.value }.take(10) }, { LikeGoal(0) }, led, object : Screen { override fun shows(kind: AlertKind) = kind != AlertKind.TAPPER || battles; override fun free(kind: AlertKind, who: String?) = free }, { whole }, { rows[it] }, { rows.size }) { kept = it }
+        fun news(after: Long = 0): List<String> { now += after; return w.look(now).map { when (it) { is Step -> "${it.who.name} ${it.taps}" + if (it.alone) " alone" else ""; is Lead -> "${it.who.name} over ${it.rival?.name}, ${it.from} to ${it.who.value}, needs ${it.needs}" + if (it.first) ", first" else ""; else -> "?" } } }
+        fun add(name: String, n: Int) { val i = 1 + "abcdef".indexOf(name); val id = "${u[i].id}"; rows[id] = Place(id, name, (rows[id]?.value ?: 0) + n) }
+        fun taps(name: String, n: Int, after: Long = 0): List<String> { now += after; add(name, n); w.see(ev(f.like(u[1 + "abcdef".indexOf(name)], n, 1, now), room)); return news() } }
+    @Test fun `everybody is told every 500 taps, and only the highest step`() = Tapping().run {
+        assertEquals(emptyList(), taps("a", 300)); assertEquals(listOf("a over null, 0 to 550, needs 0, first"), taps("a", 250), "the first of all says more than 500 taps"); assertEquals(emptyList(), news(5_000))
+        assertEquals(emptyList(), taps("b", 499)); assertEquals(listOf("b 500"), taps("b", 11)); assertEquals(emptyList(), taps("b", 5)); assertEquals(listOf("a 1500"), taps("a", 1_000), "not the thousand as well"); assertEquals(listOf("c 500"), taps("c", 500))
+        // The large ones need the screen for themselves. They wait, one after the other, and a small one does not take their place.
+        free = false; assertEquals(emptyList(), taps("c", 4_600)); assertEquals(emptyList(), taps("c", 500)); assertEquals(listOf("d 500"), taps("d", 600)); assertEquals(emptyList(), taps("b", 4_500)); assertEquals(now + 300, w.next())
+        free = true; assertEquals(emptyList(), news(200), "too early to look again"); assertEquals(listOf("c 5000 alone"), news(100)); assertEquals(listOf("b 5000 alone"), news(300)); assertEquals(emptyList(), news(300)); assertEquals(listOf("c 6000"), taps("c", 400))
+        // What was there before LiveRelay came, or while it was not connected, is no news. Who is the first of all is.
+        w = watch(kept); assertEquals(listOf("c over a, 1550 to 6010, needs 4461"), taps("c", 10)); assertEquals(emptyList(), taps("a", 10)); assertEquals(listOf("a 2000"), taps("a", 450)); add("d", 2_000); assertEquals(emptyList(), taps("d", 5)); assertEquals(listOf("d 3000"), taps("d", 500)); Unit }
+    @Test fun `whoever taps the most is told once in three minutes, instead of the 500 taps`() = Tapping().run {
+        assertEquals(listOf("a over null, 0 to 600, needs 0, first"), taps("a", 600)); assertEquals(listOf("b 500"), taps("b", 700), "too soon for the first place"); assertEquals(T0 + 180_000, w.next())
+        assertEquals(emptyList(), news(179_900)); assertEquals(listOf("b over a, 0 to 700, needs 101"), news(100)); assertEquals(emptyList(), news(300))
+        // While there is no room the 500 taps of the new first one wait too, and are not told afterwards.
+        assertEquals(emptyList(), taps("a", 50, 200_000)); free = false; assertEquals(emptyList(), taps("a", 400)); assertEquals(emptyList(), news(300)); free = true; assertEquals(listOf("a over b, 600 to 1050, needs 351"), news(300), "from where they began to tap again"); assertEquals(emptyList(), news(300))
+        // Taps that were recovered change the first place without a word.
+        add("c", 3_000); assertEquals(emptyList(), taps("b", 10, 200_000)); assertEquals(listOf("b 2000"), taps("b", 1_500)); assertEquals(listOf("b over c, 700 to 4210, needs 1211"), taps("b", 2_000))
+        // Without the battle the 500 taps are told as always. After a restart nobody is told again.
+        battles = false; assertEquals(listOf("c over b, 3000 to 4500, needs 291", "c 4500"), taps("c", 1_500, 200_000)); w = watch(kept); assertEquals(emptyList(), taps("c", 5))
+        // In another LIVE it begins again. Who came too late does not know who was the first of all.
+        room = r1; whole = false; assertEquals(listOf("c over null, 4505 to 4510, needs 0"), taps("c", 5)); Unit }
+    @Test fun `a goal that is reached waits for room and shows who tapped`() {
+        val all = (1..5).map { Place("${u[it].id}", "N$it", 100L - it) }; var free = false; var crowd = 40; val w = LiveWatch({ emptyList() }, { all }, { LikeGoal(10_000) }, Led(), room { free }, tapsOf = { null }, crowd = { crowd }); var now = T0
+        fun likes(n: Long): GoalShow? { w.see(ev(f.like(u[1], 5, n))); return w.look(now).singleOrNull() as GoalShow? }
+        assertNull(likes(8_000)); val near = likes(9_100)!!; assertFalse(near.reached || near.alone); assertEquals(listOf("N1", "N2", "N3") to 37, near.faces.map { it.name } to near.others)
+        assertNull(likes(10_010)); assertEquals(now + 300, w.next()); now += 300; assertNull(likes(10_400)); free = true; now += 300; val told = w.look(now).single() as GoalShow; assertTrue(told.reached && told.alone); assertEquals(listOf(10_400L, 10_000L, 20_000L, 10_000L), listOf(told.likes, told.goal, told.next, told.size)); assertTrue(w.look(now + 300).isEmpty())
+        crowd = 2; now += 61_000; assertEquals(0, likes(19_200)!!.others, "never fewer than nobody")
     }
 
     @Test fun `gifts in a row become a combo that ends by itself`() {
@@ -155,8 +189,10 @@ class ViewersTest {
     @Test fun `bars, cards and the goal take turns with the rest`() {
         var now = 1_000_000L; val e = AlertEngine(AlertConfig(), { now }); fun wait(ms: Long) = repeat((ms / 100).toInt()) { now += 100; e.tick() }
         fun kinds() = e.cards.value.map { it.kind }
-        e.arrival(AlertKind.FAN_HERE, "Danish", null, "1", ROOM, null, true, 4); e.ranking(AlertKind.TAPPER, listOf(Place("2", "Ali", 520), Place("3", "Farah", 500)), ROOM); e.goal(9_200, 10_000, ROOM); assertEquals(3, kinds().size); e.guest("Dato Amir", null, "4", ROOM, null, true); assertEquals(AlertKind.GUEST, kinds().first()); assertEquals(3, kinds().size)
-        e.likes(9_800, ROOM); wait(3_000); e.goal(10_050, 10_000, ROOM); wait(100); val g = e.cards.value.single { it.kind == AlertKind.GOAL }; assertEquals(10_050L to 10_000L, g.likes to g.goal); e.likes(10_400, ROOM); assertEquals(10_050, e.cards.value.single { it.kind == AlertKind.GOAL }.likes); wait(7_000); assertTrue(AlertKind.GOAL in kinds(), "reached: its time begins anew"); wait(12_000); assertTrue(kinds().isEmpty())
+        fun goal() = e.cards.value.single { it.kind == AlertKind.GOAL }.show as GoalShow
+        val near = GoalShow(9_200, 10_000, 20_000, 10_000, id = 2)
+        e.arrival(AlertKind.FAN_HERE, "Danish", null, "1", ROOM, null, true, 4); e.play(Step(Place("2", "Ali", 500), 500, 1), ROOM); e.play(near, ROOM); assertEquals(3, kinds().size); e.guest("Dato Amir", null, "4", ROOM, null, true); assertEquals(AlertKind.GUEST, kinds().first()); assertEquals(3, kinds().size); assertFalse(e.free(AlertKind.GOAL, null), "not into a special guest")
+        e.likes(9_800, ROOM); assertEquals(9_800, goal().likes); wait(9_000); assertTrue(e.free(AlertKind.GOAL, null)); e.offer(ev(f.follow(u[7]))); e.play(near.copy(likes = 10_050, id = 3), ROOM); assertEquals(listOf(AlertKind.GOAL), kinds(), "reached: it has the screen for itself"); e.likes(10_400, ROOM); assertEquals(10_050, goal().likes); wait(9_300); assertEquals(listOf(AlertKind.GOAL), kinds()); wait(100); assertEquals(listOf(AlertKind.FOLLOW), kinds()); wait(12_000); assertTrue(kinds().isEmpty())
         repeat(40) { e.arrival(AlertKind.FAN_HERE, "Fan $it", null, "f$it", ROOM, null, true, 4) }; wait(12_000); assertTrue(e.cards.value.any { it.others > 5 }, "a rush of fans does not block the rest"); for (k in AlertKind.entries) { val off = AlertConfig().with(k, AlertRule(enabled = false)); assertFalse(off.rule(k).enabled); assertEquals(AlertConfig(), off.with(k, AlertConfig().rule(k))) }
     }
 }

@@ -1,9 +1,27 @@
 package app.liverelay.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,56 +51,61 @@ import kotlinx.coroutines.delay
 /** People a moderator chose in the LIVE chat, in the order they were chosen. */
 @Composable fun PlayersScreen() {
     val app = LocalApp.current; val list by app.players.collectAsState(); val lane by app.lane.collectAsState(); val ignored by lane.store.ignoredCommands.collectAsState(); val side = edge
-    var adding by remember { mutableStateOf(false) }; var setup by remember { mutableStateOf(false) }; var open by remember { mutableStateOf<Player?>(null) }; var part by rememberSaveable { mutableIntStateOf(0) }; val vips by app.vips.collectAsState()
+    var adding by remember { mutableStateOf(false) }; var setup by remember { mutableStateOf(false) }; var open by remember { mutableStateOf<Player?>(null) }; var part by rememberSaveable { mutableIntStateOf(0) }; var newVip by remember { mutableStateOf(false) }; val vips by app.vips.collectAsState()
     val here = ignored.filter { it.sessionId == list.sessionId }; val refused = here.filter { it.why == IgnoredCommand.Why.NOT_ALLOWED }; val problem = here.firstOrNull { it.why != IgnoredCommand.Why.NOT_ALLOWED }
     if (adding) AddPlayers(list) { adding = false }; if (setup) PlayerSetup(refused) { setup = false }
     open?.let { p -> PlayerDetails(p, list.vip(p), { open = null }) { app.setPlayer(p.game_id, PlayerState.REMOVED); open = null } }
-    BoxWithConstraints(Modifier.fillMaxSize()) { val wide = maxWidth >= 840.dp && list.done.isNotEmpty(); val inner = if (wide) 12.dp else side - 8.dp
+    val active = vips.count { it.active(list.since ?: System.currentTimeMillis()) }; val phone = LocalHead.current == null; val tabs = listOf(0 to if (list.waiting.isEmpty()) "Players" else "Players · ${Fmt.n(list.waiting.size)}", 1 to if (active == 0) "VIP" else "VIP · ${Fmt.n(active)}")
+    val tools: @Composable RowScope.() -> Unit = { if (part == 0) { Btn("Add", { adding = true }, primary = true, enabled = list.sessionId != null, icon = Icons.Add); IconBtn(Icons.Settings, "Commands and who can use them") { setup = true } } else { val closed by app.listsClosed.collectAsState(); if (!closed) Btn("Add a VIP", { newVip = true }, primary = true, icon = Icons.Add) } }
+    if (!phone) Top({ m -> Segments(part, tabs, m.widthIn(max = 280.dp)) { part = it } }) { tools() }
+    val next = list.waiting.firstOrNull(); val after = list.waiting.drop(1); val done: (Player) -> Unit = { app.setPlayer(it.game_id, PlayerState.DONE) }; val back: (Player) -> Unit = { app.setPlayer(it.game_id, PlayerState.WAITING) }
+    BoxWithConstraints(Modifier.fillMaxSize()) { val width = maxWidth; val wide = width >= 860.dp; val high = maxHeight
         Column(Modifier.fillMaxSize()) {
-            Segments(part, listOf(0 to "Players", 1 to vips.count { it.active(list.since ?: System.currentTimeMillis()) }.let { if (it == 0) "VIP" else "VIP · ${Fmt.n(it)}" }), Modifier.padding(start = side, end = side, top = 2.dp, bottom = 8.dp).widthIn(max = 560.dp)) { part = it }
-            if (part == 1) VipPage(vips, list.since, Modifier.weight(1f)) else {
-            Row(Modifier.fillMaxWidth().padding(start = side, end = side, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("${Fmt.n(list.waiting.size)} waiting", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Btn("Add", { adding = true }, primary = true, enabled = list.sessionId != null, icon = Icons.Add); IconBtn(Icons.Settings, "Commands and who can use them") { setup = true } }
+            if (phone) Row(Modifier.fillMaxWidth().padding(start = side, end = side, top = 2.dp, bottom = 11.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { if (!largeText && width >= 340.dp) { Segments(part, tabs, Modifier.weight(1f).widthIn(max = 560.dp)) { part = it }; tools() } else Column(verticalArrangement = Arrangement.spacedBy(9.dp)) { Segments(part, tabs) { part = it }; Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) { tools() } } }
+            if (part == 1) { VipPage(vips, list.since, Modifier.weight(1f), newVip) { newVip = false }; return@Column }
             Column(Modifier.padding(horizontal = side)) { val gap = Modifier.padding(bottom = 10.dp); ListsClosed(gap)
                 if (problem != null) Banner(problem(problem), Tone.WARN, gap, Icons.Warning, "Close", true, { lane.store.forgetIgnored(problem.user.id) })
                 if (list.earlier.isNotEmpty()) Banner(if (list.earlier.size == 1) "${list.earlier[0].displayName} was still waiting when the last LIVE stopped." else "${list.earlier.size} players were still waiting when the last LIVE stopped.", Tone.INFO, gap, Icons.History, "Bring here", true, { app.bringPlayers() })
                 if (refused.isNotEmpty() && list.waiting.isEmpty() && list.done.isEmpty()) Banner((if (refused.size == 1) "${who(refused[0].user)} wrote a command, but has no moderator mark." else "${refused.size} people without a moderator mark wrote a command."), Tone.INFO, gap, Icons.Info, "Choose", true, { setup = true }) }
-            Row(Modifier.weight(1f).padding(start = if (wide) side else 0.dp, end = if (wide) side else 0.dp, bottom = if (wide) 18.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                val waiting: @Composable (Modifier) -> Unit = { m -> Listing(m, padding = PaddingValues(top = if (wide) 8.dp else 0.dp, bottom = 20.dp)) {
-                    if (list.waiting.isEmpty()) item { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { Empty(if (list.sessionId == null) "No LIVE right now" else "Nobody is waiting", "When a moderator or the owner of the LIVE writes this in the chat, the player appears here:", icon = Icons.SportsEsports)
-                        Text("${PlayerCommands.ADD} Akim 737373737", Modifier.background(C.tonal, MaterialTheme.shapes.small).padding(horizontal = 16.dp, vertical = 11.dp), color = C.link, style = MaterialTheme.typography.titleSmall); Spacer(Modifier.height(24.dp)) } }
-                    itemsIndexed(list.waiting, key = { _, p -> "w" + p.game_id }) { i, p -> PlayerRow("${i + 1}", p, list.vip(p), inner, i == 0, { open = p }) { Btn("Done", { app.setPlayer(p.game_id, PlayerState.DONE) }, primary = i == 0) } }
-                    if (!wide) played(list, side, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) }
-                    if (list.waiting.isNotEmpty() || list.done.isNotEmpty()) item { SharedState(Modifier.padding(start = if (wide) 20.dp else side, end = side, top = 14.dp)) } } }
-                if (!wide) waiting(Modifier.fillMaxSize()) else {
-                    waiting(Modifier.weight(3f).fillMaxHeight().glass(cardRadius)); Listing(Modifier.weight(2f).fillMaxHeight().glass(cardRadius), padding = PaddingValues(bottom = 12.dp)) { played(list, 20.dp, inner, { open = it }) { app.setPlayer(it.game_id, PlayerState.WAITING) } } }
-            }
-            }
-        }
+            val nobody: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Empty(if (list.sessionId == null) "No LIVE right now" else "Nobody is waiting", "When a moderator or the owner of the LIVE writes this in the chat, the player appears here:", icon = Icons.SportsEsports)
+                Text("${PlayerCommands.ADD} Akim 737373737", Modifier.background(C.tonal, MaterialTheme.shapes.small).padding(horizontal = 16.dp, vertical = 11.dp), color = C.link, style = MaterialTheme.typography.titleSmall); Spacer(Modifier.height(24.dp)) } }
+            // The others: two beside each other where there is room.
+            val others: androidx.compose.foundation.lazy.LazyListScope.(Int, Dp) -> Unit = { n, s -> val m = Modifier.padding(horizontal = s, vertical = 5.dp); val gap = Arrangement.spacedBy(11.dp)
+                if (after.isNotEmpty()) item(key = "next") { Head("Next", null, modifier = Modifier.padding(horizontal = s)) { Muted("${Fmt.n(after.size)} waiting") } }
+                val rows = after.withIndex().chunked(n); items(rows.size, key = { "w" + rows[it][0].value.game_id }) { r -> Row(m.height(IntrinsicSize.Max), gap) { rows[r].forEach { (i, p) -> PlayerCard(i + 2, p, list.vip(p), Modifier.weight(1f).fillMaxHeight(), { open = p }) { IconBtn(Icons.Check, "Done") { done(p) } } }; repeat(n - rows[r].size) { Spacer(Modifier.weight(1f)) } } }
+                if (list.done.isNotEmpty()) item(key = "played") { Head("Already played", null, modifier = Modifier.padding(start = s, end = s, top = 10.dp)) { Muted(Fmt.n(list.done.size)) } }
+                val old = list.done.chunked(n); items(old.size, key = { "d" + old[it][0].game_id }) { r -> Row(m.height(IntrinsicSize.Max), gap) { old[r].forEach { p -> PlayerCard(null, p, list.vip(p), Modifier.weight(1f).fillMaxHeight(), { open = p }) { TextBtn("Undo", { back(p) }) } }; repeat(n - old[r].size) { Spacer(Modifier.weight(1f)) } } }
+                if (next != null || list.done.isNotEmpty()) item(key = "same") { SharedState(Modifier.padding(horizontal = s, vertical = 12.dp)) } }
+            if (next == null && list.done.isEmpty()) { Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) { nobody(Modifier.fillMaxWidth()) }; return@Column }
+            if (wide) Row(Modifier.weight(1f).padding(start = side, end = side, bottom = 16.dp), Arrangement.spacedBy(16.dp)) { Box(Modifier.weight(5f).fillMaxHeight()) { if (next == null) nobody(Modifier.fillMaxSize().glass(cardRadius)) else NowPlaying(next, list.vip(next), Modifier.fillMaxSize(), if (high < 460.dp) 1 else 2, { open = next }) { done(next) } }; Listing(Modifier.weight(7f).fillMaxHeight(), padding = PaddingValues(end = 14.dp, bottom = 8.dp)) { others(if (width >= 1280.dp) 2 else 1, 0.dp) } }
+            else Listing(Modifier.weight(1f)) { item(key = "now") { if (next == null) nobody(Modifier.fillMaxWidth()) else NowPlaying(next, list.vip(next), Modifier.padding(start = side, end = side, bottom = 8.dp).fillMaxWidth(), if (width >= 560.dp) 0 else 1, { open = next }) { done(next) } }; others(if (width >= 760.dp) 2 else 1, side) } }
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.played(list: PlayerList, side: Dp, inner: Dp, open: (Player) -> Unit, undo: (Player) -> Unit) {
-    val done = list.done; if (done.isEmpty()) return
-    item { Section("Already played · ${Fmt.n(done.size)}", Modifier.padding(start = side, end = side, top = 14.dp)) {} }
-    itemsIndexed(done, key = { _, p -> "d" + p.game_id }) { _, p -> PlayerRow(null, p, list.vip(p), inner, false, { open(p) }) { TextBtn("Undo", { undo(p) }) } }
-}
+/** Whose turn it is: it has to be found at a glance, and the ID is typed into the game from here. [size]: 0 is one line, 2 fills a large card. */
+@Composable private fun NowPlaying(p: Player, vip: Vip?, modifier: Modifier, size: Int, open: () -> Unit, done: () -> Unit) { val shape = RoundedCornerShape(cardRadius); val gold = vip != null
+    val frame = modifier.glass(cardRadius).clip(shape).background(Brush.linearGradient(listOf((if (gold) C.gold else C.accent).copy(alpha = if (C.dark) 0.34f else 0.26f), Color.Transparent), Offset.Zero, Offset(700f, 900f))).clickable(onClickLabel = "Details", onClick = open)
+    val name: @Composable (Boolean) -> Unit = { mid -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp, if (mid) Alignment.CenterHorizontally else Alignment.Start)) { Text(p.displayName, Modifier.weight(1f, false), style = MaterialTheme.typography.headlineSmall.copy(fontSize = if (size == 2) 28.sp else 22.sp, lineHeight = if (size == 2) 34.sp else 28.sp), maxLines = 1, overflow = TextOverflow.Ellipsis); if (gold) Icon(Icons.Crown, "VIP", Modifier.size(24.dp), tint = C.gold) } }
+    val id: @Composable (Modifier, TextAlign, Int) -> Unit = { m, a, n -> Column(m) { Number(p.game_id, n, Modifier.fillMaxWidth(), C.text, a); p.server?.let { Text("Server $it", Modifier.fillMaxWidth(), color = C.muted, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium, fontSize = if (size == 2) 18.sp else 15.sp), textAlign = a) } } }
+    if (size == 0) Row(frame.padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) { Avatar(p.displayName, null, 60); Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) { Pill("Playing now", Hue.BLUE); name(false); if (vip != null) VipLeft(vip) }; id(Modifier.width(210.dp), TextAlign.End, 32); CopyBtn(p.game_id); Btn("Done", done, primary = true, icon = Icons.Check) }
+    else Column(frame.padding(if (size == 2) 20.dp else 16.dp), Arrangement.spacedBy(if (size == 2) 12.dp else 9.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) { Pill("Playing now", Hue.BLUE)
+        Box(if (gold) Modifier.border(3.dp, C.gold, androidx.compose.foundation.shape.CircleShape).padding(5.dp) else Modifier) { Avatar(p.displayName, null, if (size == 2) 92 else 68) }; name(true); id(Modifier.fillMaxWidth(), TextAlign.Center, if (size == 2) 46 else 38); if (vip != null) VipLeft(vip)
+        Row(Modifier.padding(top = if (size == 2) 8.dp else 3.dp), Arrangement.spacedBy(10.dp)) { CopyBtn(p.game_id); Btn("Done", done, primary = true, icon = Icons.Check) } } }
+@Composable private fun CopyBtn(text: String) { val host = LocalHost.current; var done by remember { mutableIntStateOf(0) }; LaunchedEffect(done) { if (done > 0) { delay(1_500); done = 0 } }; Btn(if (done > 0) "Copied" else "Copy ID", { host.copy(text); done++ }, icon = if (done > 0) Icons.CheckCircle else Icons.ContentCopy, color = C.raised) }
 
-/** [next]: whose turn it is, which has to be found at a glance. */
-@Composable private fun PlayerRow(number: String?, p: Player, vip: Vip?, side: Dp, next: Boolean, open: () -> Unit, action: @Composable () -> Unit) = Column(Modifier.padding(horizontal = side)) {
-    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(if (next) C.surface2 else androidx.compose.ui.graphics.Color.Transparent).clickable(onClickLabel = "Details", onClick = open).padding(start = 8.dp, end = 8.dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (number != null) Text(number, Modifier.widthIn(min = 22.dp).padding(end = 9.dp), color = if (next) C.link else C.muted, style = MaterialTheme.typography.titleSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        Column(Modifier.weight(1f)) {
-            NameLine(p.displayName, vip != null, if (number == null || p.name.isEmpty()) C.muted else C.text, if (number == null) FontWeight.Medium else FontWeight.SemiBold)
-            // On a narrow screen with large letters the server goes to a second line: an ID that is cut off is useless.
-            Text(buildAnnotatedString { append(p.game_id); p.server?.let { withStyle(SpanStyle(C.muted, fontWeight = FontWeight.Normal)) { append(" ($it)") } } }, color = if (number == null) C.muted else C.link, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (vip != null) VipLeft(vip)
-        }
-        CopyButton(p.game_id); action()
-    }
-    if (!next) Line(Modifier.padding(horizontal = 8.dp)) else Spacer(Modifier.height(4.dp))
-}
+/** Somebody who waits, with their place in the queue, or without a number somebody who has played. */
+@Composable private fun PlayerCard(number: Int?, p: Player, vip: Vip?, modifier: Modifier, open: () -> Unit, action: @Composable () -> Unit) { val old = number == null; val shape = RoundedCornerShape(cardRadius); val slim = LocalHost.current.isPhone && !old
+    val frame = modifier.glass(cardRadius).clip(shape).then(if (vip != null && !old) Modifier.background(C.gold.copy(alpha = 0.12f)).border(1.5.dp, C.gold.copy(alpha = 0.7f), shape) else Modifier).clickable(onClickLabel = "Details", onClick = open).padding(start = 13.dp, end = 9.dp, top = 11.dp, bottom = 11.dp)
+    val line: @Composable (Modifier) -> Unit = { m -> Row(m, Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
+        if (number != null && !slim) Fixed { Text("$number", Modifier.widthIn(min = 22.dp), color = if (number == 2) C.link else C.muted, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center) }; Box(Modifier.graphicsLayer { alpha = if (old) 0.6f else 1f }) { Avatar(p.displayName, null, if (old) 36 else if (slim) 48 else 44); if (slim) Fixed { Box(Modifier.align(Alignment.BottomStart).offset((-6).dp, 5.dp).heightIn(min = 23.dp).widthIn(min = 23.dp).background(if (number == 2) C.accent else C.raised, CircleShape).border(1.5.dp, if (number == 2) C.raised else C.line, CircleShape).padding(horizontal = 5.dp), Alignment.Center) { Text("$number", color = if (number == 2) C.onAccent else C.text, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), maxLines = 1) } } }
+        Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(p.displayName, Modifier.weight(1f, false), color = if (old) C.muted else C.text, style = MaterialTheme.typography.titleSmall.copy(fontSize = if (old) 15.sp else 16.sp), maxLines = 1, overflow = TextOverflow.Ellipsis); if (vip != null) Icon(Icons.Crown, "VIP", Modifier.size(17.dp), tint = C.gold) }
+            // An ID that is cut off or broken in two is useless, so it is written smaller where it does not fit, and the server goes below it.
+            val below = slim && androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.12f; val server = p.server; val size = MaterialTheme.typography.bodyLarge
+            BasicText(buildAnnotatedString { append(p.game_id); if (server != null && !below) withStyle(SpanStyle(C.muted, fontWeight = FontWeight.Normal)) { append(" ($server)") } }, Modifier.fillMaxWidth(), size.copy(color = if (old) C.muted else C.link, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(10.sp, 15.5.sp, 0.5.sp))
+            if (server != null && below) Muted("Server $server")
+            if (vip != null && !slim) VipLeft(vip) }
+        if (slim) Row { CopyButton(p.game_id); action() } else { CopyButton(p.game_id); action() } } }
+    if (slim && vip != null) Column(frame) { line(Modifier.fillMaxWidth()); val app = LocalApp.current; Row(Modifier.fillMaxWidth().padding(start = 59.dp, end = 6.dp, top = if (vip.matches != null) 0.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) { Text(vipStatus(vip, true), Modifier.weight(1f), color = if (vipEndsSoon(vip)) C.warn else C.muted, style = MaterialTheme.typography.bodySmall); if (vip.matches != null) TextBtn("−1 match", { app.useVipMatch(vip.id) }) } } else line(frame) }
 
 /** Says for a moment that it worked: not every phone shows that by itself. */
 @Composable private fun CopyButton(text: String) { val host = LocalHost.current; var done by remember { mutableIntStateOf(0) }; LaunchedEffect(done) { if (done > 0) { delay(1_500); done = 0 } }
@@ -125,12 +148,6 @@ private fun problem(c: IgnoredCommand) = "“${c.text.trim().take(60)}” from $
 
 // -------------------------------------------------------------------- VIP
 
-@Composable private fun NameLine(name: String, vip: Boolean, color: androidx.compose.ui.graphics.Color, weight: FontWeight) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-    Text(name, Modifier.weight(1f, fill = false), color = color, style = MaterialTheme.typography.titleSmall.copy(fontWeight = weight), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    if (vip) Row(Modifier.background(C.warnBg, MaterialTheme.shapes.extraSmall).padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Icon(Icons.StarFull, null, Modifier.size(12.dp), tint = C.gold); Text("VIP", color = C.warn, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1) }
-}
-
 /** [active]: still a VIP, perhaps only because the LIVE in which the last day ended is not over. */
 private fun vipStatus(v: Vip, active: Boolean): String { val now = System.currentTimeMillis(); val m = v.matches; val u = v.until
     return if (m != null) (if (m > 0) "${Fmt.n(m)} ${if (m == 1) "match" else "matches"} left" else "Ended, no matches left")
@@ -142,32 +159,30 @@ private fun vipEndsSoon(v: Vip) = v.matches?.let { it <= 1 } ?: (Vips.daysLeft(v
 @OptIn(ExperimentalLayoutApi::class) @Composable private fun VipLeft(v: Vip) { val app = LocalApp.current
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { Text(vipStatus(v, true), Modifier.align(Alignment.CenterVertically), color = if (vipEndsSoon(v)) C.warn else C.muted, style = MaterialTheme.typography.bodySmall); if (v.matches != null) TextBtn("−1 match", { app.useVipMatch(v.id) }) } }
 
-/** The players the owner of the LIVE lets go first, typed in by hand. */
-@Composable private fun VipPage(all: List<Vip>, since: Long?, modifier: Modifier) { val app = LocalApp.current; val side = edge; val at = since ?: System.currentTimeMillis()
-    var adding by remember { mutableStateOf(false) }; var edit by remember { mutableStateOf<Vip?>(null) }; var find by remember { mutableStateOf("") }
-    if (adding) VipForm(null, { adding = false }); edit?.let { v -> VipForm(v, { edit = null }) }
-    val shown = if (find.isBlank()) all else all.filter { it.name.contains(find.trim(), true) || it.note.contains(find.trim(), true) || Vips.nameKey(find).let { k -> k.isNotEmpty() && k in Vips.nameKey(it.name) } }; val (active, ended) = shown.partition { it.active(at) }
-    Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(start = side, end = side, top = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) { Text(all.count { it.active(at) }.let { "${Fmt.n(it)} ${if (it == 1) "VIP" else "VIPs"}" }, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1); Btn("Add a VIP", { adding = true }, primary = true, icon = Icons.Add) }
-        ListsClosed(Modifier.padding(start = side, end = side, bottom = 10.dp))
-        if (all.size > 8) SearchField(find, "Name or note", Modifier.fillMaxWidth().padding(start = side, end = side, bottom = 8.dp)) { find = it }
-        Listing(Modifier.fillMaxWidth().weight(1f)) {
-            if (all.isEmpty()) item { Empty("No VIPs yet", "Players who go first, for some days or a number of matches.", icon = Icons.Star) }
-            else if (shown.isEmpty()) item { Empty("Nobody found", "No VIP has this name or note.", icon = Icons.Search) }
-            items(active.size, key = { "v" + active[it].id }) { i -> VipRow(active[i], true, side - 8.dp, { edit = active[i] }) { app.useVipMatch(active[i].id) } }
-            if (ended.isNotEmpty()) { item { Section("Ended · ${Fmt.n(ended.size)}", Modifier.padding(start = side, end = side, top = 14.dp)) {} }; items(ended.size, key = { "e" + ended[it].id }) { i -> VipRow(ended[i], false, side - 8.dp, { edit = ended[i] }) {} } }
-            if (all.isNotEmpty()) item { SharedState(Modifier.padding(horizontal = side, vertical = 14.dp)) }
-        }
-    }
-}
-@Composable private fun VipRow(v: Vip, active: Boolean, side: Dp, edit: () -> Unit, use: () -> Unit) = Column(Modifier.padding(horizontal = side)) {
-    Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).clickable(onClickLabel = "Edit", onClick = edit).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Column(Modifier.weight(1f)) { NameLine(v.displayName, active, if (active) C.text else C.muted, FontWeight.SemiBold)
-            Text(vipStatus(v, active) + if (v.note.isEmpty()) "" else " · ${v.note}", color = if (active && vipEndsSoon(v)) C.warn else C.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-        if (active && v.matches != null) Btn("−1", use); TextBtn(if (active) "Edit" else "Renew", edit)
-    }
-    Line(Modifier.padding(horizontal = 8.dp))
-}
+/** The players the owner of the LIVE lets go first, typed in by hand: a card for each member. */
+@Composable private fun VipPage(all: List<Vip>, since: Long?, modifier: Modifier, adding: Boolean, added: () -> Unit) { val app = LocalApp.current; val side = edge; val at = since ?: System.currentTimeMillis(); val closed by app.listsClosed.collectAsState(); var new by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf<Vip?>(null) }; var find by remember { mutableStateOf("") }
+    if (adding || new) VipForm(null, { new = false; added() }); edit?.let { v -> VipForm(v, { edit = null }) }
+    val shown = if (find.isBlank()) all else all.filter { it.name.contains(find.trim(), true) || it.note.contains(find.trim(), true) || Vips.nameKey(find).let { k -> k.isNotEmpty() && k in Vips.nameKey(it.name) } }; val (active, ended) = shown.partition { it.active(at) }; val grid = rememberLazyGridState(); val phone = LocalHost.current.isPhone
+    Column(modifier.fillMaxWidth()) { ListsClosed(Modifier.padding(start = side, end = side, bottom = 10.dp))
+        if (all.size > 8) SearchField(find, "Name or note", Modifier.fillMaxWidth().padding(start = side, end = side, bottom = 10.dp)) { find = it }
+        Box(Modifier.fillMaxWidth().weight(1f)) { LazyVerticalGrid(GridCells.Adaptive(if (phone) 300.dp else 310.dp), Modifier.fillMaxSize(), grid, PaddingValues(start = side, end = side, top = 2.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) { val whole: (androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope.() -> GridItemSpan) = { GridItemSpan(maxLineSpan) }
+            if (all.isEmpty()) item(span = whole) { Empty("No VIPs yet", "Players who go first, for some days or a number of matches.", icon = Icons.Crown) } else if (shown.isEmpty()) item(span = whole) { Empty("Nobody found", "No VIP has this name or note.", icon = Icons.Search) }
+            items(active.size, key = { "v" + active[it].id }) { i -> VipCard(active[i], true, { edit = active[i] }) { app.useVipMatch(active[i].id) } }
+            if (find.isBlank() && !closed) item(key = "new") { val c = C.gold; Row(Modifier.fillMaxWidth().heightIn(min = 92.dp).clip(RoundedCornerShape(cardRadius)).drawBehind { drawRoundRect(c.copy(alpha = 0.8f), style = Stroke(2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 6.dp.toPx()))), cornerRadius = CornerRadius(20.dp.toPx()), topLeft = Offset(1.dp.toPx(), 1.dp.toPx()), size = Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx())) }.clickable(role = Role.Button) { new = true }.padding(16.dp), Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { Icon(Icons.Add, null, Modifier.size(22.dp), tint = C.coins); Text("Add a VIP", color = C.coins, style = MaterialTheme.typography.titleSmall) } }
+            if (ended.isNotEmpty()) { item(span = whole) { Head("Ended", null, modifier = Modifier.padding(top = 6.dp)) { Muted(Fmt.n(ended.size)) } }; items(ended.size, key = { "e" + ended[it].id }) { i -> VipCard(ended[i], false, { edit = ended[i] }) {} } }
+            if (all.isNotEmpty()) item(span = whole) { SharedState(Modifier.padding(vertical = 4.dp)) } }
+            LocalBar.current(grid, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) } } }
+/** Days left as a ring that empties, matches left as so many gamepads. */
+@OptIn(ExperimentalLayoutApi::class) @Composable private fun VipCard(v: Vip, active: Boolean, edit: () -> Unit, use: () -> Unit) { val shape = RoundedCornerShape(cardRadius); val soon = active && vipEndsSoon(v); val now = System.currentTimeMillis(); val c = C.gold
+    val m = v.matches
+    Row(Modifier.fillMaxWidth().heightIn(min = 104.dp).glass(cardRadius).clip(shape).then(if (active) Modifier.background(Brush.linearGradient(listOf(c.copy(alpha = if (C.dark) 0.26f else 0.30f), c.copy(alpha = 0.04f)))).border(1.5.dp, c.copy(alpha = 0.65f), shape) else Modifier).clickable(onClickLabel = "Edit", onClick = edit).padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.graphicsLayer { alpha = if (active) 1f else 0.55f }) { Avatar(v.displayName, null, 50) }
+        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { Text(v.displayName, Modifier.weight(1f, false), color = if (active) C.text else C.muted, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis); if (active) Icon(Icons.Crown, "VIP", Modifier.size(18.dp), tint = c) }
+            Text(vipStatus(v, active) + if (v.note.isEmpty()) "" else " · ${v.note}", color = if (soon) C.warn else C.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (active && m != null && m in 1..6) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { repeat(m) { Icon(Icons.SportsEsports, null, Modifier.size(19.dp), tint = if (soon) C.warn else C.coins) } }
+            FlowRow(Modifier.padding(top = 2.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(4.dp)) { if (active && m != null) Btn("−1 match", use); Btn(if (active) "Edit" else "Renew", edit, primary = !active) } }
+        val u = v.until; if (active && u != null) { val left = Vips.daysLeft(u, now); val whole = Vips.daysLeft(u, minOf(v.addedAt.takeIf { it > 0 } ?: now, now)).coerceAtLeast(1); Ring(left.toFloat() / whole, if (soon) Hue.RED else Hue.GOLD, "$left", if (left == 1) "day" else "days") } else if (active && m != null) Column(Modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally) { Fixed { Text(Fmt.n(m), style = MaterialTheme.typography.displaySmall.copy(fontSize = 34.sp, lineHeight = 36.sp), color = if (soon) C.warn else C.text) }; Fixed { Text(if (m == 1) "match" else "matches", color = C.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1) } } } }
 
 /** [old]: the VIP to change, or null for a new one, which may start with a player's [name0] and [id0]. */
 @Composable private fun VipForm(old: Vip?, close: () -> Unit, name0: String = "", id0: String = "") { val app = LocalApp.current; val all by app.vips.collectAsState(); val now = remember { System.currentTimeMillis() }

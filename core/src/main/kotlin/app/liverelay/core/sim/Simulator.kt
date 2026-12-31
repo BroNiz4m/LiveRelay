@@ -41,7 +41,7 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
     fun gift(u: SimUser, g: SimGift, repeat: Int = 1, end: Boolean = !g.streakable, groupId: Long? = nextGroup(), time: Long = now(), groupCount: Int = 1) =
         raw("WebcastGiftMessage", time) { c ->
             msg(1, c); long(2, g.id); int(4, groupCount); int(5, repeat); user(7, u); bool(9, end); long(11, groupId)
-            msg(15) { g.icon?.let { i -> msg(1) { str(1, "https://p16-webcast.tiktokcdn.com/img/${if ("webcast-" in i) i else "maliva/webcast-va/$i"}~tplv-obj.webp") } }; long(5, g.id); bool(10, g.streakable); int(11, if (g.streakable) 1 else 2); int(12, g.coins); if (g.animated) long(14, g.id); str(16, g.name) }
+            msg(15) { picture(g)?.let { p -> msg(1) { str(1, p) } }; long(5, g.id); bool(10, g.streakable); int(11, if (g.streakable) 1 else 2); int(12, g.coins); if (g.animated) long(14, g.id); str(16, g.name) }
         }
 
     /** A full streak: counts 1..n, then the end marker. */
@@ -63,7 +63,12 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
     fun join(u: SimUser, time: Long = now()) = raw("WebcastMemberMessage", time) { c -> msg(1, c); user(2, u) }
 
     companion object {
+        /** Where TikTok keeps the picture of a gift. */
+        fun picture(g: SimGift) = g.icon?.let { i -> "https://p16-webcast.tiktokcdn.com/img/${if ("webcast-" in i) i else "maliva/webcast-va/$i"}~tplv-obj.webp" }
         val ROSE = SimGift(5655, "Rose", 1, true, "eba3a9bb85c33e017f3648eaf88d7189")
+        val TWINKLE = SimGift(1499230, "Happy Twinkle", 1, true, "alisg/webcast-sg/resource/35bb531b2fb701c7b36376a54fa8ac95.png")
+        val VOTE = SimGift(13651, "Popular Vote", 1, true, "alisg/webcast-sg/resource/b342e28d73dac6547e0b3e2ad57f6597.png")
+        val ROSA = SimGift(8913, "Rosa", 10, true, "eb77ead5c3abb6da6034d3cf6cfeb438")
         val FINGER_HEART = SimGift(5487, "Finger Heart", 5, true, "a4c4dc437fd3a6632aba149769491f49.png")
         val DONUT = SimGift(5879, "Doughnut", 30, true, "4e7ad6bdf0a1d860c538f38026d4e812")
         val HAT = SimGift(6104, "Hat and Mustache", 99, false, "2f1e4f3f5c728ffbfa35705b480fdc92")
@@ -71,6 +76,7 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
         val MONEY_GUN = SimGift(7168, "Money Gun", 500, false, "e0589e95a2b41970f0f30f6202f5fce6")
         val GALAXY = SimGift(11046, "Galaxy", 1000, false, "resource/79a02148079526539f7599150da9fd28.png")
         val LION = SimGift(6369, "Lion", 29999, false, "4fb89af2082a290b37d704e20f4fe729")
+        /** Those whose picture is known without a connection to a LIVE. */ val KNOWN = listOf(ROSE, FINGER_HEART, ROSA, TWINKLE, VOTE, DONUT, HAT, HAND_HEART, MONEY_GUN, GALAXY, LION)
         val GIFTS = listOf(ROSE, FINGER_HEART, DONUT, HAT, GALAXY, LION)
         /** What invented viewers write. */
         val SAID = listOf("gg bang, mantap", "lepas ni siapa main?", "savage tadi lawa 🔥", "hi abang, baru sampai", "push tower dulu bang", "bang main lagi tak", "nice 👍", "map dah nampak musuh", "jom like sampai 8k", "skin apa tu?", "terbaik la abang ni", "😂😂😂", "boleh join tak lepas ni?")

@@ -72,24 +72,24 @@ private class Key(val t: Int, val x: Float, val pose: Pose, val ease: Ease = Eas
 /** What happens at which moment, in milliseconds. The one who comes from the left always wins: the coins have decided it. */
 internal class Fight(val d: Duel) {
     val rank = d.rank; val empty = d.loser == null; val metal = METAL[rank - 1]; val length = d.length.toFloat(); private val quick = d.back || rank == 3
-    val win = when { empty -> 760f; quick -> 430f; rank == 2 -> 900f; else -> 1_400f }
-    val hits = when { empty -> floatArrayOf(); quick -> floatArrayOf(430f); rank == 2 -> floatArrayOf(480f, 900f); else -> floatArrayOf(520f, 860f, 1_400f) }
+    val win = when { empty -> 760f; quick -> 1_900f; rank == 2 -> 2_600f; else -> 3_700f }
+    val hits = when { empty -> floatArrayOf(); quick -> floatArrayOf(800f, 1_350f, 1_900f); rank == 2 -> floatArrayOf(750f, 1_350f, 1_950f, 2_600f); else -> floatArrayOf(900f, 1_500f, 2_050f, 2_350f, 2_650f, 3_700f) }
     /** Everything can be seen now, and it is over. For somebody who does not want animations. */
     val result = win + 900
     val left = if (d.back || empty) RED else BLUE; val right = if (d.back) BLUE else RED
     private val a = when { empty -> listOf(Key(0, -200f, MARCH), Key(430, -14f, MARCH, Ease.OUT), Key(520, -12f, PROUD), Key(640, -10f, PLANT, Ease.IN), Key(900, -10f, PLANT), Key(1_050, -10f, PROUD))
-        quick -> listOf(Key(0, -215f, READY), Key(250, -70f, READY, Ease.OUT), Key(330, -52f, WIND, Ease.OUT), Key(430, -20f, STRIKE, Ease.IN), Key(570, -18f, STRIKE), Key(770, -14f, CHEER, Ease.BACK))
-        rank == 2 -> listOf(Key(0, -215f, READY), Key(340, -40f, READY, Ease.OUT), Key(400, -42f, WIND), Key(480, -34f, CLASH, Ease.IN), Key(600, -44f, READY, Ease.OUT), Key(790, -46f, WIND), Key(900, -22f, STRIKE, Ease.IN), Key(1_030, -20f, STRIKE), Key(1_230, -14f, CHEER, Ease.BACK))
-        else -> listOf(Key(0, -215f, READY), Key(380, -40f, READY, Ease.OUT), Key(440, -42f, WIND), Key(520, -34f, CLASH, Ease.IN), Key(640, -42f, READY, Ease.OUT), Key(770, -44f, WIND), Key(860, -32f, CLASH, Ease.IN), Key(960, -46f, READY, Ease.OUT), Key(1_120, -54f, READY), Key(1_290, -44f, LEAP, Ease.OUT), Key(1_400, -22f, STRIKE, Ease.IN), Key(1_560, -20f, STRIKE), Key(1_760, -16f, READY), Key(1_950, -12f, CHEER, Ease.BACK)) }
+        quick -> listOf(Key(0, -215f, READY), Key(620, -54f, READY, Ease.OUT), Key(710, -44f, WIND), Key(800, -34f, CLASH, Ease.IN), Key(980, -46f, READY, Ease.OUT), Key(1_180, -46f, GUARD), Key(1_350, -43f, GUARD), Key(1_450, -54f, GUARD, Ease.OUT), Key(1_720, -48f, WIND), Key(1_900, -22f, STRIKE, Ease.IN), Key(2_080, -20f, STRIKE), Key(2_320, -14f, CHEER, Ease.BACK))
+        rank == 2 -> listOf(Key(0, -215f, READY), Key(580, -56f, READY, Ease.OUT), Key(670, -44f, WIND), Key(750, -34f, CLASH, Ease.IN), Key(930, -46f, READY, Ease.OUT), Key(1_180, -46f, GUARD), Key(1_350, -43f, GUARD), Key(1_460, -56f, GUARD, Ease.OUT), Key(1_820, -44f, WIND), Key(1_950, -33f, CLASH, Ease.IN), Key(2_130, -48f, READY, Ease.OUT), Key(2_430, -46f, WIND), Key(2_600, -22f, STRIKE, Ease.IN), Key(2_800, -20f, STRIKE), Key(3_050, -14f, CHEER, Ease.BACK), Key(3_500, -14f, READY), Key(3_720, -14f, CHEER, Ease.BACK))
+        else -> listOf(Key(0, -215f, READY), Key(680, -60f, READY, Ease.OUT), Key(810, -44f, WIND), Key(900, -34f, CLASH, Ease.IN), Key(1_080, -46f, READY, Ease.OUT), Key(1_320, -46f, GUARD), Key(1_500, -43f, GUARD), Key(1_610, -58f, GUARD, Ease.OUT), Key(1_900, -46f, WIND), Key(2_050, -33f, CLASH, Ease.IN), Key(2_350, -26f, CLASH), Key(2_650, -39f, CLASH), Key(2_900, -30f, CLASH), Key(3_040, -64f, READY, Ease.OUT), Key(3_280, -60f, READY), Key(3_560, -44f, LEAP, Ease.OUT), Key(3_700, -22f, STRIKE, Ease.IN), Key(3_920, -20f, STRIKE), Key(4_150, -16f, READY), Key(4_400, -12f, CHEER, Ease.BACK), Key(4_900, -12f, READY), Key(5_120, -12f, CHEER, Ease.BACK)) }
     private val b = when { empty -> emptyList()
-        quick -> listOf(Key(0, 40f, IDLE), Key(300, 40f, GUARD), Key(430, 42f, GUARD), Key(500, 56f, HIT, Ease.OUT), Key(740, 72f, KNEEL))
-        rank == 2 -> listOf(Key(0, 40f, IDLE), Key(300, 40f, READY), Key(400, 42f, WIND), Key(480, 34f, CLASH, Ease.IN), Key(600, 42f, READY, Ease.OUT), Key(800, 40f, GUARD), Key(900, 42f, GUARD), Key(970, 56f, HIT, Ease.OUT), Key(1_220, 72f, KNEEL))
-        else -> listOf(Key(0, 40f, IDLE), Key(340, 40f, READY), Key(440, 42f, WIND), Key(520, 34f, CLASH, Ease.IN), Key(640, 42f, READY, Ease.OUT), Key(770, 43f, WIND), Key(860, 33f, CLASH, Ease.IN), Key(960, 42f, READY, Ease.OUT), Key(1_290, 40f, GUARD), Key(1_400, 42f, GUARD), Key(1_470, 56f, HIT, Ease.OUT), Key(1_760, 72f, KNEEL)) }
+        quick -> listOf(Key(0, 40f, IDLE), Key(520, 40f, READY), Key(710, 42f, WIND), Key(800, 34f, CLASH, Ease.IN), Key(980, 42f, READY, Ease.OUT), Key(1_210, 44f, WIND), Key(1_350, 24f, STRIKE, Ease.IN), Key(1_480, 28f, STRIKE), Key(1_700, 42f, GUARD, Ease.OUT), Key(1_900, 42f, GUARD), Key(1_980, 56f, HIT, Ease.OUT), Key(2_250, 72f, KNEEL))
+        rank == 2 -> listOf(Key(0, 40f, IDLE), Key(480, 40f, READY), Key(670, 42f, WIND), Key(750, 34f, CLASH, Ease.IN), Key(930, 42f, READY, Ease.OUT), Key(1_220, 44f, WIND), Key(1_350, 24f, STRIKE, Ease.IN), Key(1_480, 28f, STRIKE), Key(1_680, 42f, READY, Ease.OUT), Key(1_830, 42f, WIND), Key(1_950, 33f, CLASH, Ease.IN), Key(2_130, 42f, READY, Ease.OUT), Key(2_400, 41f, GUARD), Key(2_600, 42f, GUARD), Key(2_680, 56f, HIT, Ease.OUT), Key(2_980, 72f, KNEEL))
+        else -> listOf(Key(0, 40f, IDLE), Key(560, 40f, READY), Key(810, 42f, WIND), Key(900, 34f, CLASH, Ease.IN), Key(1_080, 42f, READY, Ease.OUT), Key(1_370, 44f, WIND), Key(1_500, 24f, STRIKE, Ease.IN), Key(1_630, 28f, STRIKE), Key(1_800, 42f, READY, Ease.OUT), Key(1_930, 42f, WIND), Key(2_050, 33f, CLASH, Ease.IN), Key(2_350, 40f, CLASH), Key(2_650, 27f, CLASH), Key(2_900, 37f, CLASH), Key(3_040, 60f, READY, Ease.OUT), Key(3_300, 56f, READY), Key(3_560, 44f, GUARD), Key(3_700, 44f, GUARD), Key(3_780, 58f, HIT, Ease.OUT), Key(4_120, 74f, KNEEL)) }
     /** Where the podium of each of them stands. */
     val home = a.last().x; val away = 40f
-    val high = floatArrayOf(25f, 19f, 15f)[rank - 1]; private val runs = when { empty -> 400f; quick -> 240f; rank == 2 -> 320f; else -> 360f }
+    val high = floatArrayOf(25f, 19f, 15f)[rank - 1]; /** So long the one who comes is running. */ val runs = when { empty -> 400f; quick -> 600f; rank == 2 -> 560f; else -> 660f }
     /** How high the podium is under the one who was there, and under the winner. */
-    fun held(t: Float) = if (empty) 0f else { val from = if (hits.size == 3) 230f else 130f; val to = if (hits.size == 3) 400f else 290f; high * (1 - Ease.IO(part((t - from) / (to - from)))) }
+    fun held(t: Float) = if (empty) 0f else { val from = if (quick) 440f else if (rank == 2) 420f else 520f; val to = from + if (rank == 1) 220 else 200; high * (1 - Ease.IO(part((t - from) / (to - from)))) }
     fun won(t: Float) = high * Ease.BACK(part((t - win - if (empty) 200 else 260) / 260))
 
     private fun at(keys: List<Key>, t: Float): Pair<Float, Pose> { var k = keys[0]; for (i in 1 until keys.size) { val n = keys[i]; if (t < n.t) { val f = n.ease(part((t - k.t) / (n.t - k.t))); return mid(k.x, n.x, f) to k.pose.to(n.pose, f) }; k = n }; return k.x to k.pose.to(k.pose, 0f) }
@@ -212,7 +212,7 @@ internal class ThroneArt(val u: Float, private val dp: Float, val fight: Fight, 
     /** In front of it: 0,0 is the ground. */
     fun DrawScope.front(t: Float, now: List<Knight>, wide: Boolean, start: Offset, gift: ImageBitmap?) { val win = fight.win; val point = dp / u
         for (k in now) put(shadow, k.x, point)
-        for (j in 0..6) { val f = (t - j * 48) / 330; if (f > 0 && f < 1) put(dots[1], fight.footstep(j * 48f) - 12, (-3 - f * 9) * point, 0f, 0.5f * (1 - f), (2 + f * 5) * 1.3f / DOT) }
+        for (j in 0 until if (fight.empty) 7 else 13) { val f = (t - j * 48) / 330; if (f > 0 && f < 1) put(dots[1], fight.footstep(j * 48f) - 12, (-3 - f * 9) * point, 0f, 0.5f * (1 - f), (2 + f * 5) * 1.3f / DOT) }
         for ((x, h) in listOf(fight.away to fight.held(t), fight.home to fight.won(t))) if (h >= 5) put(block, x, -h, height = min(block.h, ((h + 8) * u).toInt()))
         val crown = fight.crown(t, now, wide); for (i in now.indices.reversed()) knight(now[i], i == 1, t)
         for (h in fight.hits) if (t > h - 110 && t < h + 70) { val was = List(5) { fight.people(max(0f, t - it * 21)) }; for (w in 0..1) { if (w == 1 && t > win - 120 || (was[0][w].tip - was[2][w].tip).getDistance() < 24) continue

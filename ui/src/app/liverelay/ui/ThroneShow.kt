@@ -49,7 +49,7 @@ private class ThronePlay(val fight: Fight) {
  * with their pictures and coins in it, the gift becomes the strength of the sword, and at the end the pop-up says who has
  * the place and what it takes to win it back: a viewer has never seen LiveRelay. [still]: a fixed moment, for pictures.
  */
-@Composable internal fun ThroneShow(c: AlertCard, wide: Boolean, still: Float? = null) { val d = c.duel ?: return; val density = LocalDensity.current; val dp = density.density; val phone = LocalHost.current.isPhone; val app = LocalApp.current; val u = dp * if (wide) 0.58f else 0.86f
+@Composable internal fun ThroneShow(c: AlertCard, wide: Boolean, still: Float? = null) { val d = c.show as? Duel ?: return; val density = LocalDensity.current; val dp = density.density; val phone = LocalHost.current.isPhone; val app = LocalApp.current; val u = dp * if (wide) 0.58f else 0.86f
     val play = remember(c.id, d) { ThronePlay(Fight(d)) }; val fight = play.fight; val gift = picture(d.gift); val one = picture(d.winner.avatar); val two = picture(d.loser?.avatar)
     val ready = rememberUpdatedState((gift != null || d.gift == null) && (one != null || d.winner.avatar == null) && (two != null || d.loser?.avatar == null))
     val style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, color = fight.metal.ink, lineHeight = TextUnit.Unspecified); val pen = rememberTextMeasurer(); val fixed = Density(dp, 1f)
@@ -57,9 +57,9 @@ private class ThronePlay(val fight: Fight) {
     val z = u / dp; val onFlag = remember(play, u) { word("${d.rank}", 22 * z) }; val onBlock = remember(play, u) { word("${d.rank}", (if (d.rank == 3) 13 else 16) * z) }
     val titles = remember(play, u) { listOf(if (d.loser == null) "TOP GIFTER" else "TOP GIFTER BATTLE", if (d.back) "REVENGE!" else if (d.first) "FIRST TOP GIFTER" else "NEW TOP ${d.rank} GIFTER").map { word(it, if (wide) 11.5f else 15f, if (wide) 0.6f else 0.9f) } }
     LaunchedEffect(play, u) { val since = System.nanoTime(); val art = withContext(Dispatchers.Default) { ThroneArt(u, dp, fight, wide, titles, onBlock, onFlag) }; if (play.art == null) withTimeoutOrNull(if (still == null) (PATIENCE - (System.nanoTime() - since) / 1_000_000).coerceAtLeast(1) else 5_000) { snapshotFlow { ready.value }.first { it } }; val again = play.art != null; play.art = art
-        if (still != null) { play.ms = still * fight.length; return@LaunchedEffect }; if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) { play.ms = fight.result; delay(d.length + 500); app.duelOver(d); return@LaunchedEffect }
+        if (still != null) { play.ms = still * fight.length; return@LaunchedEffect }; if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) { play.ms = fight.result; delay(d.length + 500); app.over(d); return@LaunchedEffect }
         val begin = withFrameMillis { it } - if (again) play.ms.toLong() else 0; var last = -100L
-        while (true) { val now = withFrameMillis { it } - begin; if (now >= fight.length) break; if (now - last >= if (phone) 30 else 15) { play.ms = now.toFloat(); last = now } }; play.ms = fight.length; app.duelOver(d) }
+        while (true) { val now = withFrameMillis { it } - begin; if (now >= fight.length) break; if (now - last >= if (phone) 30 else 15) { play.ms = now.toFloat(); last = now } }; play.ms = fight.length; app.over(d) }
     val high = if (wide) 44 else 62; val below = if (wide) PopupGeometry.TITLE_BELOW else 0f
     BoxWithConstraints(Modifier.fillMaxWidth().height(PopupGeometry.height(c.kind, wide).dp)) { val narrow = maxWidth < 270.dp
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = play.seen }.drawWithContent { val art = play.art ?: return@drawWithContent; val t = play.ms; if (t >= fight.length) return@drawWithContent; val now = fight.people(t); val shake = fight.shake(t) * dp; val card = size.height - (high + below) * dp; val x = size.width / 2

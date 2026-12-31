@@ -113,7 +113,7 @@ class TeamTest {
         val who = f.users[3]; val on = setOf(who.handle); val w = GuestWatch(); fun see(m: RawMessage, room: String = ROOM) = w.see(ev(m, room), on, mapOf("${f.users[9].id}" to who.handle))
         fun guest(joined: Boolean, tell: Boolean) = Sight(AlertKind.GUEST, who.handle, joined, tell)
         val sec = 1_000L; val min = 60 * sec
-        assertNull(see(f.join(f.users[4], T0))); assertEquals(guest(true, true), see(f.join(who, T0))); assertNull(see(f.chat(who, "hai", T0 + min))); assertNull(see(f.chat(who, "hai", T0 + 50 * min)), "still the same visit")
+        assertNull(see(f.join(f.users[4], T0))); assertEquals(guest(true, true), see(f.join(who, T0))); assertNull(see(f.chat(who, "hai", T0 + min))); assertNull(see(f.chat(who, "hai", T0 + 10 * min)), "still the same visit"); assertEquals(guest(false, true), see(f.chat(who, "hai", T0 + 50 * min)), "TikTok does not report every join: who was quiet for so long was gone")
         // Out and in again: the owner came back three times and was announced once until 1.10.
         assertEquals(true, see(f.join(who, T0 + 51 * min))?.tell); assertEquals(true, see(f.join(who, T0 + 53 * min))?.tell)
         for (n in 1..5) assertEquals(false, see(f.join(who, T0 + 53 * min + n * 20 * sec))?.tell, "a line that drops is no new visit"); assertEquals(true, see(f.join(who, T0 + 56 * min))?.tell)
@@ -121,7 +121,7 @@ class TeamTest {
         val other = "7000000000000000002"; assertNull(see(f.viewers(5, T0 + 80 * min), other)); assertEquals(guest(false, true), see(f.like(who, 5, 5, T0 + 90 * min), other)); assertNull(see(f.gift(who, SimFactory.ROSE, time = T0 + 91 * min), other))
         assertEquals(who.handle, see(f.join(f.users[9], T0 + 200 * min))?.handle, "renamed, but known by TikTok's number"); assertNull(GuestWatch().see(ev(f.join(who, T0)), emptySet(), emptyMap()))
         // After a restart in the middle of a LIVE nobody is announced a second time.
-        var kept = emptyMap<String, Long>(); GuestWatch(save = { kept = it }).see(ev(f.join(who, T0)), on, emptyMap()); assertNull(GuestWatch(kept).see(ev(f.chat(who, "hai", T0 + 40 * min)), on, emptyMap()))
+        var kept = emptyMap<String, Long>(); GuestWatch(save = { kept = it }).see(ev(f.join(who, T0)), on, emptyMap()); assertNull(GuestWatch(kept).see(ev(f.chat(who, "hai", T0 + 40 * min)), on, emptyMap()), "nobody knows how long they were quiet")
     }
     @Test fun `Super Fans, moderators and fans are known by their badge, and the list wins`() {
         val min = 60_000L; val w = GuestWatch(); fun who(n: Int, b: Badges) = f.users[n].copy(badges = b)
@@ -130,7 +130,7 @@ class TeamTest {
         assertEquals(Sight(AlertKind.SUPER_HERE, null, true, true, 11), see(both, 0)); assertEquals(Sight(AlertKind.MOD_HERE, null, true, true, 7), see(mod, 0)); assertEquals(Sight(AlertKind.FAN_HERE, null, true, true, 4), see(fan, 0)); assertNull(see(who(9, Badges(subscriber = true)), 0), "nobody special")
         assertEquals(AlertKind.GUEST, see(fan, 1 * min, setOf(fan.handle), watch = GuestWatch())?.kind); assertNull(see(SimUser(5, "Streamer", "S", Badges(moderator = true)), 0), "not in their own LIVE")
         // They may come and go: once in half an hour is enough. Without a join, once in a LIVE.
-        assertNull(see(fan, 5 * min)); assertNull(see(fan, 29 * min)); assertNull(see(fan, 45 * min, join = false)); assertEquals(true, see(fan, 46 * min)?.tell); assertEquals(false, see(both, 80 * min, join = false, room = "7000000000000000002")?.joined)
+        assertNull(see(fan, 5 * min)); assertNull(see(fan, 29 * min)); assertNull(see(fan, 45 * min, join = false)); assertEquals(true, see(fan, 46 * min)?.tell); assertEquals(true, see(both, 1 * min)?.tell, "a Super Fan every time, like a guest"); assertNull(see(both, 1 * min + 20_000)); assertEquals(true, see(both, 2 * min)?.tell); assertNull(see(both, 11 * min, join = false)); assertEquals(Sight(AlertKind.SUPER_HERE, null, false, true, 11), see(both, 21 * min, join = false)); assertNull(see(mod, 40 * min, join = false), "a moderator is not told so often"); assertEquals(false, see(both, 80 * min, join = false, room = "7000000000000000002")?.joined)
         // A level higher than the last one known, from this LIVE or an earlier one, is news at any time, once.
         val g = GuestWatch(); val id = "${fan.id}"; assertEquals(true, see(who(6, Badges(fanLevel = 5)), 0, known = mapOf(id to 4), watch = g)?.reached); assertNull(see(who(6, Badges(fanLevel = 5)), min, watch = g)); assertEquals(6 to true, see(who(6, Badges(fanLevel = 6)), 2 * min, join = false, watch = g)?.let { it.level to it.reached })
         assertEquals(false, see(who(7, Badges(fanLevel = 9)), 0, watch = g)?.reached, "the first level we see is no news"); assertNull(see(fan, 3 * min, watch = g), "an older badge")

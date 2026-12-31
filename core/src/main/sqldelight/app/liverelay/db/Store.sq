@@ -403,6 +403,10 @@ lastStampIn:
 SELECT MAX(stamp) FROM viewer WHERE session_id = ?;
 topTappers:
 SELECT * FROM viewer WHERE session_id = :id AND taps > 0 AND user_id != COALESCE((SELECT streamer_user_id FROM session WHERE id = :id), '') ORDER BY taps DESC, user_id LIMIT :limit;
+tapper:
+SELECT * FROM viewer WHERE session_id = :id AND user_id = :user AND taps > 0 AND user_id != COALESCE((SELECT streamer_user_id FROM session WHERE id = :id), '');
+countTappers:
+SELECT COUNT(*) FROM viewer WHERE session_id = :id AND taps > 0 AND user_id != COALESCE((SELECT streamer_user_id FROM session WHERE id = :id), '');
 visits:
 SELECT * FROM viewer WHERE user_id = ? ORDER BY first_at DESC;
 userCalled:

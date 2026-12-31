@@ -50,7 +50,6 @@ private const val REST = 350L
 /** So long it waits for the picture. Without internet a plain gift does it. */
 private const val PATIENCE = 700L; private const val SHORT = 180L
 private val PLAIN = Color(0xFF0F55EE); private val PAPER_GOLD = Color(0xFFFFC83C)
-private fun out(x: Float) = 1 - (1 - x) * (1 - x) * (1 - x)
 
 /** [still]: a fixed moment from 0 to 1, for pictures. */
 @Composable internal fun giftPlay(c: AlertCard, still: Float? = null): GiftPlay? {
@@ -98,10 +97,12 @@ internal class GiftArt(val tone: Color, tier: Int) {
 
 @Composable internal fun GiftShow(play: GiftPlay, kind: AlertKind, wide: Boolean, up: Boolean, modifier: Modifier = Modifier) {
     val plain = rememberVectorPainter(Icons.CardGiftcard); val tier = play.scene.tier; val sparks = remember(play, wide) { sparks(tier, wide) }; val round = remember { Path() }; val art = play.art
+    val act = play.scene.act?.let(Act::of); val easel = rememberEasel(gift = play.picture)
     if (art == null || play.over) return
+    if (act != null) { Drawing(modifier) { own(play, act, easel, PopupGeometry.height(kind, wide).dp.toPx(), PopupGeometry.gift(tier, wide).dp.toPx(), (if (wide) 26 else 36).dp.toPx(), (if (wide) 24 else 32).dp.toPx(), up) }; return }
     Drawing(modifier) { val t = play.ms; val f = play.landed; val card = PopupGeometry.height(kind, wide).dp.toPx(); val large = PopupGeometry.gift(tier, wide).dp.toPx(); val small = (if (wide) 26 else 36).dp.toPx(); fun edge(y: Float) = if (up) size.height - y else y
         // Hanging from the pop-up, as far down as it takes to be seen whole, and then to where the picture belongs.
-        val middle = Offset(size.width / 2, edge(max(large * 0.62f, card / 2))); val home = Offset((if (kind == AlertKind.COMBO) (if (wide) 23 else 33) else if (wide) 24 else 32).dp.toPx(), edge(card / 2)); val at = lerp(middle, home, f)
+        val middle = Offset(size.width / 2, edge(max(large * 0.62f, card / 2))); val home = Offset((if (wide) 24 else 32).dp.toPx(), edge(card / 2)); val at = lerp(middle, home, f)
         val p = (t / if (tier == 0) 190 else 300).coerceIn(0f, 1f) - 1; val pop = (1 + 2.2f * p * p * p + 1.2f * p * p).coerceAtLeast(0f); val beat = 1 + 0.07f * sin(max(0f, t - 300) / 1000 * 10.7f) * (1 - f); val z = (large + (small - large) * f) * pop * beat; val begin = (t / if (tier == 0) 120 else 260).coerceIn(0f, 1f)
         if (f < 1f) { val above = if (up) size.height - at.y else at.y
             val r = min(z * 0.95f, above * 1.08f); if (r > 1f) withTransform({ translate(at.x, at.y); scale(r, r, Offset.Zero) }) { drawCircle(art.glow, 1f, Offset.Zero, alpha = begin * (1 - f)) }
@@ -120,4 +121,11 @@ internal class GiftArt(val tone: Color, tier: Int) {
             clipPath(round) { withTransform({ translate(-half + w * (size.width + 2 * half), top); scale(half, 1f, Offset.Zero) }) { drawRect(art.shine, Offset(-1f, 0f), Size(2f, card)) } } }
     }
 }
+/** One of the gifts that move in a way of their own. [large]: its picture, [small]: when it has landed at [home]. */
+private fun DrawScope.own(play: GiftPlay, act: Act, e: Easel, card: Float, large: Float, small: Float, home: Float, up: Boolean) { val t = play.ms; val len = play.scene.large.toFloat(); val f = io(cl((t - len) / play.scene.landing)); val k = large / Act.BIG; val y = max(large * 0.62f, card / 2).let { if (up) size.height - it else it }; val end = if (up) size.height - card / 2 else card / 2
+    // Its own drawing has the picture at 380,96. The last pictures are on the way to the place in the pop-up.
+    fun around(paint: Easel.() -> Unit) = withTransform({ translate(size.width / 2, y); scale(k, k, Offset.Zero); translate(-Act.CX, -Act.CY) }) { e.draw(this, paint) }
+    around { if (f < 1f) glow(this, Act.CX, Act.CY, 100f, act.tone, (1 - f) * cl(t / 300) * 0.75f); act.behind(this, t) }
+    if (f < 1f) { val p = act.at(min(t, len)); withTransform({ translate(mix(size.width / 2 + p.x * k, home, f), mix(y + p.y * k, end, f) - sin(f * PIF) * 16 * k); }) { e.draw(this) { pic(this, 0f, 0f, mix(p.z * k, small, f), mix(p.r, 0f, f), mix(p.sx, 1f, f), mix(p.sy, 1f, f)) } } }
+    around { act.front(this, t) } }
 private fun lerp(a: Offset, b: Offset, f: Float) = Offset(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)

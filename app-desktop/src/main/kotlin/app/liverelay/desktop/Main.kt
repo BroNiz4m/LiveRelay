@@ -51,12 +51,13 @@ import java.io.RandomAccessFile
 import javax.swing.JOptionPane
 import kotlin.system.exitProcess
 
-enum class Tab(val label: String, val icon: ImageVector) {
-    Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Viewers("Viewers", Icons.Groups), Top("Top 10", Icons.Leaderboard), Guests("Special guests", Icons.Confetti), Sociabuzz("Sociabuzz", Icons.Heart), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Sessions("Sessions", Icons.History),
-    Recovery("Pairing", Icons.Sync), Settings("Settings", Icons.Settings), Updates("Updates", Icons.SystemUpdate), Testing("Testing", Icons.Science), Diagnostics("Diagnostics", Icons.MonitorHeart)
+/** Pages that belong together have one colour and stand together: the LIVE, the people, what was recorded, and LiveRelay itself. */
+enum class Tab(val label: String, val icon: ImageVector, val hue: Int) {
+    Dashboard("Dashboard", Icons.Dashboard, Hue.BLUE), Players("Players", Icons.SportsEsports, Hue.BLUE), Activity("Activity", Icons.ListAlt, Hue.BLUE),
+    Viewers("Viewers", Icons.Groups, Hue.PINK), Top("Top 10", Icons.Leaderboard, Hue.PINK), Guests("Special guests", Icons.Confetti, Hue.PINK), Sociabuzz("Sociabuzz", Icons.Heart, Hue.PINK),
+    Sessions("Sessions", Icons.History, Hue.GREEN), Analytics("Analytics", Icons.ShowChart, Hue.GREEN),
+    Recovery("Pairing", Icons.Link, Hue.VIOLET), Settings("Settings", Icons.Settings, Hue.VIOLET), Updates("Updates", Icons.SystemUpdate, Hue.VIOLET), Testing("Testing", Icons.Science, Hue.VIOLET), Diagnostics("Diagnostics", Icons.MonitorHeart, Hue.VIOLET)
 }
-/** The first of the second group: below it are the pages that are needed only now and then. */
-private val seldom = Tab.Recovery
 
 fun dataFolder() = File(System.getenv("LIVERELAY_HOME")?.takeIf { it.isNotBlank() } ?: ((System.getenv("APPDATA") ?: System.getProperty("user.home")) + File.separator + "LiveRelay"))
 
@@ -102,29 +103,29 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
     val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES) tab = Tab.Updates else if (goal == AppCore.PAIRING) tab = Tab.Recovery; if (goal != null) { delay(50); app.goTo.value = null } }; val new by app.newVersion.collectAsState()
     // In Settings the pop-up is as see-through as it is set, or the slider would seem to do nothing.
     val front = LocalWindowInfo.current.isWindowFocused && tab != Tab.Settings; DisposableEffect(front) { app.inFront.value = front; onDispose { app.inFront.value = false } }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val slot = remember { HeadSlot() }; CompositionLocalProvider(LocalHead provides slot) { BoxWithConstraints(Modifier.fillMaxSize()) {
         // The usual window is 1280 wide including its frame, and has room for the names beside the icons.
         val full = maxWidth >= 1160.dp; val low = maxHeight < 620.dp
         // All entries are to be seen without scrolling, in the usual window and in the smallest one.
-        val air = if (maxHeight >= 740.dp) 9.dp else if (!low) 7.dp else if (maxHeight >= 590.dp) 6.dp else 4.dp
+        val air = if (maxHeight >= 740.dp) 5.dp else if (maxHeight >= 680.dp) 4.dp else if (!low) 2.5.dp else if (maxHeight >= 590.dp) 2.dp else 0.5.dp
         Row(Modifier.fillMaxSize()) {
             Column(Modifier.padding(start = 12.dp, top = 2.dp, bottom = 12.dp).width(if (full) 206.dp else 66.dp).fillMaxHeight().glass(24.dp)) {
                 Row(Modifier.padding(start = if (full) 20.dp else 17.dp, top = if (low) 12.dp else 18.dp, bottom = if (low) 6.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) { Image(rememberVectorPainter(Icons.Mark), if (full) null else "LiveRelay", Modifier.size(34.dp)); if (full) Text("LiveRelay", Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleLarge) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t == seldom) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 4.dp else 7.dp)); NavItem(t, t == tab, full, air, if (t == Tab.Players) players.waiting.size else 0, t == Tab.Updates && new != null) { tab = t; mods = false; gifters = false } } }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Tab.entries.forEach { t -> if (t.ordinal > 0 && Tab.entries[t.ordinal - 1].hue != t.hue) Line(Modifier.padding(horizontal = 18.dp, vertical = if (low) 2.dp else 5.dp)); NavItem(t, t == tab, full, air, if (t == Tab.Players) players.waiting.size else 0, t == Tab.Updates && new != null) { tab = t; mods = false; gifters = false } } }
                 if (full) Column(Modifier.padding(10.dp).fillMaxWidth().background(C.surface2.copy(alpha = 0.55f), RoundedCornerShape(16.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StateBadge(state); BackupBadge(peers, state.roomId) }
                 else Box(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = state.phase.label }, contentAlignment = Alignment.Center) { val c = when (state.phase) { Phase.CONNECTED -> C.accent; Phase.RECONNECTING -> C.warn; Phase.FAILED -> C.error; else -> C.offText }; Box(Modifier.size(22.dp).background(c.copy(alpha = 0.18f), CircleShape), Alignment.Center) { Box(Modifier.size(11.dp).background(c, CircleShape)) } }
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) { Text(tab.label, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                    Row(Modifier.drop(18.dp, C.raised.copy(alpha = 0.7f), false).clip(CircleShape).clickable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Search, null, Modifier.size(16.dp), tint = C.muted); Text("Go to…", Modifier.padding(start = 8.dp, end = 26.dp), color = C.muted, style = MaterialTheme.typography.bodySmall); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
+                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) { Text(tab.label, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, maxLines = 1); Box(Modifier.weight(1f)) { slot.middle?.invoke() }; slot.end?.invoke(); val roomy = slot.end == null
+                    Row(Modifier.drop(18.dp, C.raised.copy(alpha = 0.7f), false).clip(CircleShape).clickable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.ArrowForward, if (roomy) null else "Go to…", Modifier.size(16.dp), tint = C.muted); if (roomy) Text("Go to…", Modifier.padding(start = 8.dp, end = 18.dp), color = C.muted, style = MaterialTheme.typography.bodySmall) else Spacer(Modifier.width(7.dp)); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
                 ModeBanner(); EndedBar { tab = Tab.Dashboard }; NoticeBar()
                 Box(Modifier.weight(1f).melt(6.dp, 14.dp)) { when (tab) {
                     Tab.Dashboard -> DashboardScreen({ gifters = true; tab = Tab.Viewers }, { view = PeopleView.GIFTS; tab = Tab.Top }, { mods = false; tab = Tab.Activity }, { mods = true; tab = Tab.Activity }, { tab = Tab.Sessions })
                     Tab.Viewers -> ViewersScreen(PeopleView.ALL, listOf(PeopleView.ALL), gifters) {}; Tab.Players -> PlayersScreen(); Tab.Top -> ViewersScreen(view, listOf(PeopleView.GIFTS, PeopleView.TAPS)) { view = it }
-                    Tab.Guests -> GuestsScreen(); Tab.Sociabuzz -> SociabuzzScreen(); Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(mods); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsTab()
+                    Tab.Guests -> GuestsScreen { peopleAsked.value = it; tab = Tab.Viewers }; Tab.Sociabuzz -> SociabuzzScreen(); Tab.Sessions -> SessionsScreen { tab = Tab.Dashboard }; Tab.Activity -> ActivityScreen(mods); Tab.Analytics -> AnalyticsScreen(); Tab.Diagnostics -> DiagnosticsScreen(); Tab.Testing -> TestingScreen(); Tab.Recovery -> RecoveryScreen(); Tab.Updates -> UpdatesScreen(); Tab.Settings -> SettingsScreen()
                 } } }
         }
-    }
+    } }
     if (palette) Palette({ setPalette(false) }) { t, p -> if (t != null) tab = t; app.showPerson(p); setPalette(false) }; ViewerCardHost()
 }
 
@@ -132,21 +133,16 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
     when (s) { is LazyListState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look); is LazyGridState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look); is ScrollState -> VerticalScrollbar(rememberScrollbarAdapter(s), at, style = look) } }
 
 @Composable private fun NavItem(t: Tab, on: Boolean, full: Boolean, air: androidx.compose.ui.unit.Dp, count: Int, news: Boolean, click: () -> Unit) {
-    val ink = if (on) C.link else C.muted; val number = if (count > 99) "99+" else "$count"
-    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).then(if (on) Modifier.drop(16.dp, C.selected.copy(alpha = 0.85f), false, false) else Modifier).clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 12.dp else 14.dp, vertical = air), verticalAlignment = Alignment.CenterVertically) {
-        val icon: @Composable () -> Unit = { Icon(t.icon, if (full) null else t.label, Modifier.size(20.dp), tint = ink) }
+    val number = if (count > 99) "99+" else "$count"
+    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).then(if (on) Modifier.drop(16.dp, C.selected.copy(alpha = 0.85f), false, false) else Modifier).clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 9.dp else 10.dp, vertical = air), verticalAlignment = Alignment.CenterVertically) {
+        val icon: @Composable () -> Unit = { Box(if (full) Modifier else Modifier.semantics { contentDescription = t.label }) { HueTile(t.icon, t.hue, if (air < 1.dp) 23 else 26) } }
         val pill: @Composable (Modifier) -> Unit = { m -> Badge(m, containerColor = C.accent, contentColor = C.onAccent) { Text(number, Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold) } }
         // With icons only, the number has to be on the icon.
         val dot: @Composable (Modifier) -> Unit = { m -> Box(m.size(8.dp).background(C.accent, CircleShape).semantics { contentDescription = "New version" }) }
         if (full || count == 0 && !news) icon() else BadgedBox({ if (news) dot(Modifier) else pill(Modifier.offset(5.dp, (-3).dp)) }) { icon() }
-        if (full) { Text(t.label, Modifier.padding(start = 12.dp).weight(1f), color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier); if (news) dot(Modifier.padding(end = 0.dp)) } } }
+        if (full) { Text(t.label, Modifier.padding(start = 11.dp).weight(1f), color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier); if (news) dot(Modifier.padding(end = 0.dp)) } } }
     @OptIn(ExperimentalMaterial3Api::class) if (full) row() else TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(if (count > 0) "${t.label} · $count waiting" else if (news) "${t.label} · new version" else t.label) } }, rememberTooltipState()) { row() }
 }
-
-private enum class Part(val label: String) { ALERTS("Sounds and pop-ups"), DATA("Connection and data"), LOOK("Appearance") }
-@Composable private fun SettingsTab() { var part by remember { mutableStateOf(Part.ALERTS) }
-    Column(Modifier.fillMaxSize()) { AboutSection(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)); Segments(part, Part.entries.map { it to it.label }, Modifier.padding(start = 24.dp, bottom = 8.dp).widthIn(max = 560.dp)) { part = it }
-        when (part) { Part.ALERTS -> AlertsScreen(); Part.DATA -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { DataSettings() } }; Part.LOOK -> Scrolling(gap = 20.dp) { Column(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { LookSection() } } } } }
 
 /** Ctrl+K: jump to a screen, a viewer, or connect to a username. */
 @Composable private fun Palette(close: () -> Unit, go: (Tab?, String?) -> Unit) { val app = LocalApp.current; val snap by app.snapshot.collectAsState(); var q by remember { mutableStateOf("") }; val people by produceState(emptyList<Person>()) { value = withContext(Dispatchers.IO) { app.lane.value.store.people() } }; val focus = remember { FocusRequester() }; CursorAt(focus)
