@@ -1,5 +1,6 @@
 package app.liverelay.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -11,10 +12,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.liverelay.core.alerts.AlertKind
 import app.liverelay.core.app.*
 import app.liverelay.core.team.*
 
-/** People whose arrival is announced to the streamer: a gold bar with confetti. */
+/** People whose arrival is announced to the streamer: special guests are added by hand, the others are known by their badge. */
 @Composable fun GuestsScreen() { val app = LocalApp.current; val host = LocalHost.current; val all by app.guests.collectAsState(); val came by app.came.collectAsState(); val s by app.settings.collectAsState(); val testing by app.testing.collectAsState(); val closed by app.listsClosed.collectAsState(); val side = edge
     var name by remember { mutableStateOf("") }; var wrong by remember { mutableStateOf(false) }; var drop by remember { mutableStateOf<Guest?>(null) }
     fun add() { if (name.isBlank()) return; if (app.addGuest(name)) name = "" else wrong = true }
@@ -22,15 +24,19 @@ import app.liverelay.core.team.*
     Listing(Modifier.fillMaxSize()) {
         item { Column(Modifier.padding(start = side, end = side, top = 4.dp).widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ListsClosed()
-            Text("A gold bar with confetti when an important person joins your LIVE.".let { if (host.isPhone) it else it.replace("your LIVE", "the LIVE") }, color = C.muted, style = MaterialTheme.typography.bodyMedium)
+            Text("Add the important people yourself. Super Fans, moderators and fans are known by the badge TikTok gives them.", color = C.muted, style = MaterialTheme.typography.bodyMedium)
             if (!closed) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field(name, { name = it.take(200); wrong = false }, Modifier.weight(1f), hint = "TikTok username", prefix = "@", wrong = wrong, keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { add() })); Btn("Add", ::add, primary = true, enabled = name.isNotBlank(), icon = Icons.Add) }
             if (wrong) Text("This is not a TikTok username. Use the @username, not the display name.", color = C.error, style = MaterialTheme.typography.bodySmall)
-            Panel(padding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) { val alerts = s.alertsOnThisDevice && s.alerts.enabled
-                if (alerts || host.isPhone) { Toggle("Show when they join", if (!alerts) "Alerts are switched off on this ${if (host.isPhone) "phone" else "computer"}" else if (!s.alerts.popup.enabled) "Pop-ups are switched off" else "Not again within 30 minutes", s.alerts.guest.enabled, alerts) { v -> app.saveAlerts { it.copy(guest = it.guest.copy(enabled = v)) } }; Line() }
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Muted(if (host.isPhone) "A sound can be added in Settings, Sounds and pop-ups." else if (alerts) "The streamer's phone has a switch of its own." else "Appears on the streamer's phone.", Modifier.weight(1f)); Btn("Test", { app.testGuest() }, enabled = !testing, icon = Icons.PlayArrow) } } } }
+            Panel(padding = PaddingValues(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) { val alerts = s.alertsOnThisDevice && s.alerts.enabled
+                Text("Show when they join", Modifier.padding(top = 6.dp, bottom = 2.dp), style = MaterialTheme.typography.titleSmall)
+                AlertKind.ARRIVALS.forEach { k -> Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (largeText) 6.dp else 11.dp)) { ArrivalMark(k, if (largeText) 30 else 36); Column(Modifier.weight(1f)) { Text(arrivalLabel(k), style = MaterialTheme.typography.titleSmall); Muted(if (k == AlertKind.GUEST) "Every time" else "Once in 30 minutes") }
+                    IconButton({ app.testGuest(k) }, Modifier.size(44.dp), enabled = !testing) { Icon(Icons.PlayArrow, "Try ${arrivalLabel(k)}", Modifier.size(20.dp), tint = if (testing) C.offText else C.link) }
+                    if (alerts || host.isPhone) Sw(s.alerts.rule(k).enabled, { v -> app.saveAlerts { it.with(k, it.rule(k).copy(enabled = v)) } }, enabled = alerts, about = arrivalLabel(k)) }; Line() }
+                Muted((if (!alerts && host.isPhone) "Alerts are switched off on this phone." else if (alerts && !s.alerts.popup.enabled) "Pop-ups are switched off." else if (host.isPhone) "A sound can be added in Settings, Sounds and pop-ups." else if (alerts) "The streamer's phone has switches of its own." else "Appears on the streamer's phone, which has a switch for each."), Modifier.padding(top = 9.dp)) }
+            Section("Special guests", Modifier.padding(top = 2.dp)) {} } }
         if (all.isEmpty()) item { Empty("No special guests yet", "Add the @username of an agency boss, a big supporter or a friend.", icon = Icons.Confetti) }
-        items(all.size, key = { all[it].handle }) { i -> val g = all[i]; val c = came[g.handle]; Column(Modifier.padding(horizontal = side).widthIn(max = 760.dp)) { Row(Modifier.fillMaxWidth().padding(top = if (i == 0) 8.dp else 0.dp).padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(all.size, key = { all[it].handle }) { i -> val g = all[i]; val c = came[g.handle]; Column(Modifier.padding(horizontal = side).widthIn(max = 760.dp)) { Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card") { app.showPersonCalled(g.handle) }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Avatar(c?.name ?: g.handle, c?.avatar, 42); Column(Modifier.weight(1f)) { Text(c?.name ?: "@${g.handle}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted((if (c?.name != null) "@${g.handle} · " else "") + if (c == null) "Not seen yet" else if (Fmt.day(c.at) == Fmt.day(System.currentTimeMillis())) "Came at ${Fmt.time(c.at).take(5)}" else "Last came ${Fmt.date(c.at)}") }
             if (!closed) IconButton({ drop = g }) { Icon(Icons.Delete, "Remove @${g.handle}", Modifier.size(20.dp), tint = C.muted) } }; Line() } }
         if (all.isNotEmpty()) item { SharedState(Modifier.padding(horizontal = side, vertical = 14.dp)) }

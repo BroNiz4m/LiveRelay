@@ -101,7 +101,8 @@ class SimConnector(private val eventsPerSecond: Double, private val dropAfterSec
     }
 
     private fun random(): List<RawMessage> = with(factory) {
-        val u = users[(rnd.nextDouble() * rnd.nextDouble() * 400).toInt()]
+        // Every third invented user is a fan. In a real LIVE they are rare, and each of them is announced.
+        val n = (rnd.nextDouble() * rnd.nextDouble() * 400).toInt(); val u = users[if (n % 3 == 2 && rnd.nextInt(8) != 0) n - 2 else n]
         when (rnd.nextInt(100)) {
             in 0..34 -> { val n = rnd.nextInt(1, 40); likes += n; listOf(like(u, n, likes)) }
             in 35..54 -> listOf(chat(u, "Hello!"))

@@ -35,7 +35,7 @@ fun workArea(): Rectangle { val g = GraphicsEnvironment.getLocalGraphicsEnvironm
     val cards by app.popups.collectAsState(); val placing by app.placing.collectAsState(); val solid by app.inFront.collectAsState(); val settings by app.settings.collectAsState(); val popup = settings.alerts.popup
     if (cards.isEmpty() && !placing) return
     val area = remember(cards.isEmpty()) { workArea() }; val at = popup.place(false); val w = PopupGeometry.width(area.width.toFloat(), false, popup.size); val card = PopupGeometry.card(false, popup.size); val up = PopupGeometry.fromBottom(at)
-    val h = if (placing) card else 3 * card + 2 * PopupGeometry.GAP * popup.size.scale + 2; val (x, y) = PopupGeometry.offset(at, area.width.toFloat(), area.height.toFloat(), w, card)
+    val h = if (placing) card else PopupGeometry.TALLEST * popup.size.scale + 2; val (x, y) = PopupGeometry.offset(at, area.width.toFloat(), area.height.toFloat(), w, card)
     val position = WindowPosition((area.x + x).dp, (if (up) area.y + area.height - y - h else area.y + y).dp); val state = rememberWindowState(position = position, size = DpSize(w.dp, h.dp))
     LaunchedEffect(position, h, w) { state.position = position; state.size = DpSize(w.dp, h.dp) }
     val host = remember { DesktopDrawing() }

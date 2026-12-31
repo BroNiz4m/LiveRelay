@@ -1,4 +1,4 @@
--- LiveRelay database schema v3. See docs/DATABASE_SCHEMA.md.
+-- LiveRelay database schema. See docs/DATABASE_SCHEMA.md.
 -- L0: raw messages exactly as received (kept so a decoder fix can be re-run).
 CREATE TABLE raw_frame (
   id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -100,6 +100,26 @@ CREATE TABLE gifter (
   badges TEXT,
   PRIMARY KEY (session_id, user_id)
 );
+
+-- Everybody who was seen in a LIVE, whatever they did. taps is the sum of the likes in event. first_at and last_at also know
+-- what a paired app saw, because joins and comments are not exchanged as events. stamp rises with every change of a row.
+CREATE TABLE viewer (
+  session_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  handle TEXT,
+  nickname TEXT,
+  avatar_url TEXT,
+  badges TEXT,
+  level INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  taps INTEGER NOT NULL,
+  stamp INTEGER NOT NULL,
+  PRIMARY KEY (session_id, user_id)
+);
+CREATE INDEX viewer_taps ON viewer(session_id, taps);
+CREATE INDEX viewer_user ON viewer(user_id);
+CREATE INDEX viewer_stamp ON viewer(session_id, stamp);
 
 CREATE TABLE alert_delivery (
   id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -360,6 +380,54 @@ gifterTotals:
 SELECT COUNT(*) AS gifters, SUM(gift_count) AS gifts, SUM(total_coins) AS coins, SUM(unknown_value_tx) AS unknown_tx FROM gifter WHERE session_id = ?;
 deleteGiftersFor:
 DELETE FROM gifter WHERE session_id = ?;
+
+-- ---------- everybody ----------
+viewer:
+SELECT * FROM viewer WHERE session_id = ? AND user_id = ?;
+putViewer:
+INSERT OR REPLACE INTO viewer VALUES ?;
+lastViewerStamp:
+SELECT MAX(stamp) FROM viewer;
+viewersIn:
+SELECT * FROM viewer WHERE session_id = ?;
+viewersAfter:
+SELECT * FROM viewer WHERE session_id = ? AND stamp > ? ORDER BY stamp LIMIT ?;
+lastStampIn:
+SELECT MAX(stamp) FROM viewer WHERE session_id = ?;
+topTappers:
+SELECT * FROM viewer WHERE session_id = :id AND taps > 0 AND user_id != COALESCE((SELECT streamer_user_id FROM session WHERE id = :id), '') ORDER BY taps DESC, user_id LIMIT :limit;
+visits:
+SELECT * FROM viewer WHERE user_id = ? ORDER BY first_at DESC;
+userCalled:
+SELECT user_id FROM viewer WHERE lower(handle) = ? ORDER BY last_at DESC LIMIT 1;
+everybody:
+SELECT v.user_id, COUNT(*) AS lives, SUM(v.taps) AS taps, MIN(v.first_at) AS first_at, MAX(v.last_at) AS last_at, MAX(v.level) AS level,
+  MAX(CASE WHEN v.badges LIKE '%SUPER_FAN%' THEN 1 ELSE 0 END) AS super_fan, MAX(CASE WHEN v.badges LIKE '%SUBSCRIBER%' THEN 1 ELSE 0 END) AS subscriber,
+  MAX(CASE WHEN v.badges LIKE '%MODERATOR%' THEN 1 ELSE 0 END) AS moderator
+FROM viewer v GROUP BY v.user_id;
+-- With a single MAX, SQLite takes the other columns from the row that has it: the newest name of everybody.
+newestNames:
+SELECT user_id, handle, nickname, avatar_url, MAX(last_at) AS last_at FROM viewer GROUP BY user_id;
+allGifts:
+SELECT user_id, SUM(gift_count) AS gifts, SUM(total_coins) AS coins FROM gifter GROUP BY user_id;
+streamers:
+SELECT DISTINCT streamer_user_id FROM session WHERE streamer_user_id IS NOT NULL;
+giftsFrom:
+SELECT gift_id, gift_name, gift_icon, unit_coins, SUM(quantity) AS quantity, MAX(last_time) AS last_time FROM gift_tx
+WHERE session_id IN (SELECT v.session_id FROM viewer v WHERE v.user_id = :user) AND user_id = :user GROUP BY gift_id;
+gifterRows:
+SELECT * FROM gifter WHERE session_id IN (SELECT v.session_id FROM viewer v WHERE v.user_id = :user) AND user_id = :user;
+-- Fan levels belong to the fan club of one streamer.
+levels:
+SELECT v.user_id, MAX(v.level) AS level FROM viewer v WHERE v.level > 0 AND v.session_id IN (SELECT id FROM session WHERE lower(streamer_handle) = lower(?) AND id != ?) GROUP BY v.user_id;
+lastEventSeq:
+SELECT MAX(seq) FROM event;
+eventsWithUser:
+SELECT seq, session_id, body FROM event WHERE seq > ? AND seq <= ? AND user_id IS NOT NULL ORDER BY seq LIMIT ?;
+recoverableCount:
+SELECT COUNT(*) FROM event WHERE session_id = ? AND provenance = 'LOCAL' AND type IN ?;
+deleteViewersFor:
+DELETE FROM viewer WHERE session_id = ?;
 
 -- ---------- players ----------
 players:

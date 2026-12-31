@@ -75,6 +75,8 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true, val simulationAlerts: Boolean = true, val shareDiagnostics: Boolean = false, val alerts: AlertConfig = AlertConfig(),
     /** The user does not want to be asked again to allow pop-ups. */
     val popupHintOff: Boolean = false,
+    /** Somebody has opened a card, or does not want to be told that it can be opened. */
+    val cardHintOff: Boolean = false,
     /** TikTok usernames that may use the player commands without being a moderator. */
     val playerHelpers: List<String> = emptyList(),
     val look: Look = Look.LIGHT,
@@ -88,6 +90,8 @@ data class Snapshot(
     val giftTypes: List<GiftTypeTotals>, val viewers: List<Pair<Long, Long>>, val giftTimes: List<Pair<Long, Long>>, val takenAt: Long,
     /** This LIVE is being recorded right now. */
     val recording: Boolean = false,
+    /** Ten people who tapped most in this LIVE. */
+    val tappers: List<Viewer> = emptyList(),
 ) {
     /** Length of the LIVE so far, or of what we watched when TikTok did not say when it began. */
     val durationMs: Long? get() = session?.let { s -> val start = s.live_started_at ?: coverage.segments.firstOrNull()?.from ?: return@let null
@@ -123,6 +127,9 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val monitor: Monitor = Monitor(store, connector, bg, diag)
         internal val watch = if (mode != Mode.PRODUCTION) GuestWatch() else GuestWatch(store.setting(GUESTS_TOLD)?.let { runCatching { LiveJson.decodeFromString(TOLD_AT, it) }.getOrNull() }.orEmpty()) { store.putSetting(GUESTS_TOLD, LiveJson.encodeToString(TOLD_AT, it)) }
         val alerts = AlertEngine(AlertConfig(), slots = ::places) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
+        internal val firsts = LiveWatch({ places(AlertKind.TOP) }, { places(AlertKind.TAPPER) }, { team.goal(it.takeIf { mode == Mode.PRODUCTION }) },
+            if (mode != Mode.PRODUCTION) Led() else store.setting(LED)?.let { runCatching { LiveJson.decodeFromString(Led.serializer(), it) }.getOrNull() } ?: Led()) { if (mode == Mode.PRODUCTION) store.putSetting(LED, LiveJson.encodeToString(Led.serializer(), it)) }
+        private fun places(k: AlertKind): List<Place> { val id = monitor.state.value.sessionId ?: return emptyList(); return if (k == AlertKind.TOP) store.top(id, 2).map { Place(it.user_id, it.displayName, it.total_coins) } else store.topTappers(id, 3).map { Place(it.user_id, it.displayName, it.taps) } }
         internal fun log(key: String?, kind: AlertKind, outcome: AlertOutcome, detail: String?) = store.update { it.insertDelivery(monitor.state.value.sessionId, key, kind.name, outcome.name, store.clock(), detail) }
     }
     /** How many pop-ups fit on the screen at once. Set by the platform: three upright, two sideways. */
@@ -149,6 +156,18 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** Returns false when this is no TikTok username. */
     fun addGuest(username: String): Boolean { val h = Monitor.cleanUsername(username) ?: return false; change { team.addGuest(h) }; return true }
     fun removeGuest(handle: String) = change { team.removeGuest(handle) }
+    /** Whose card is open, above any page. */
+    val personCard = MutableStateFlow<String?>(null)
+    fun showPerson(userId: String?) { if (userId.isNullOrBlank() || userId == LiveStore.UNKNOWN_USER) return; personCard.value = userId; if (!settings.value.cardHintOff) saveSettings { it.copy(cardHintOff = true) } }
+    /** The same for somebody of whom only the username is known. */
+    fun showPersonCalled(handle: String) { bg.launch { lane.value.store.userCalled(handle)?.let(::showPerson) ?: run { notice.value = Notice("@$handle is in no recorded LIVE yet") } } }
+    /** The goal for the likes of the LIVE in [room], which has [likes] now. 0 when there is none. */
+    fun likeGoal(room: String?, likes: Long): Long = team.goal(room).let { if (it.on) it.at(likes).second else 0 }
+    /** Moves when a like goal was typed here or on the paired app. */
+    val likeGoals = team.goals
+    /** Returns what is wrong with the number, or null. 0 switches the goal off. */
+    fun setLikeGoal(goal: Long, room: String?, likes: Long): String? { if (goal !in 0..LikeGoal.MOST) return "Please type a smaller number."; if (goal in 1 until LikeGoal.LEAST) return "The smallest goal is ${"%,d".format(LikeGoal.LEAST)} likes."; if (goal in 1..likes) return "There are ${"%,d".format(likes)} likes already. Please type a higher number."
+        if (goal != likeGoal(room, likes)) change { team.setGoal(goal, room, likes) }; return null }
     /** The streamer has closed the lists, so this app may only look at them. */
     val listsClosed: StateFlow<Boolean> by lazy { peers.peers.map { l -> l.any { it.locked } }.stateIn(bg, SharingStarted.Eagerly, false) }
     private fun change(f: () -> Unit) { if (listsClosed.value) notice.value = Notice(CLOSED, true) else f() }
@@ -199,7 +218,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** Every sound the streamer added, as used in [AlertRule.sound]. */
     val sounds = MutableStateFlow(library.list())
     /** Tries out settings: same rules, same pop-ups, same sounds, nothing stored. */
-    private val trial = AlertEngine(AlertConfig(), slots = ::places)
+    private val trial = AlertEngine(AlertConfig(), slots = ::places, comboMs = 5_000)
     /** Two sounds never play over each other, whatever they belong to. */
     private val speaker = Mutex()
     /** True while the streamer drags the pop-up to where it should be. */
@@ -210,7 +229,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val inFront = MutableStateFlow(false)
     /** What is to be drawn above everything else right now. */
     val popups: StateFlow<List<AlertCard>> = combine(production.alerts.cards, trial.cards, simState.flatMapLatest { it?.alerts?.cards ?: flowOf(emptyList()) }, popupsInTheWay) { real, test, sim, hide ->
-        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id, simulated = it.kind == AlertKind.GUEST) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(places()) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
+        if (hide) emptyList() else (real + test.map { it.copy(id = "t" + it.id, simulated = it.kind.isArrival) } + sim.map { it.copy(id = "s" + it.id, simulated = true) }).take(places()) }.stateIn(bg, SharingStarted.Eagerly, emptyList())
 
     // ------------------------------------------------------------------ highlighted comments
 
@@ -451,7 +470,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val state = l.monitor.state.value
         val id = shown(l, viewed) ?: return Snapshot.empty(l.mode).copy(takenAt = System.currentTimeMillis())
         val now = System.currentTimeMillis() + state.serverOffset
-        return Snapshot(l.mode, l.store.session(id), l.store.stats(id), l.store.gifters(id), l.store.activity(id, 200), l.store.coverage(id, now), l.store.giftTypes(id), l.store.viewerSeries(id), l.store.giftTimes(id), now, state.recording && state.sessionId == id)
+        return Snapshot(l.mode, l.store.session(id), l.store.stats(id), l.store.gifters(id), l.store.activity(id, 200), l.store.coverage(id, now), l.store.giftTypes(id), l.store.viewerSeries(id), l.store.giftTimes(id), now, state.recording && state.sessionId == id, l.store.topTappers(id))
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -473,7 +492,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch { merge(team.revision, production.store.playersRevision, settings.map { it.listsLocked }.distinctUntilChanged()).collect { peers.tell() } }
         bg.launch(Dispatchers.IO) { passSociabuzz() }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() }; production.store.forgetLostPlayers() }
-        bg.launch(Dispatchers.IO) { peers.start() }
+        // Everybody in the LIVEs of older versions first, so that the paired app is told about them at once. In a very long history it goes on beside the connection.
+        bg.launch(Dispatchers.IO) { val all = launch { while (production.store.fillViewers()) yield() }; withTimeoutOrNull(10_000) { all.join() }; peers.start() }
         bg.launch { sociabuzz.fresh.collect { d -> runCatching { donated(d) }.onFailure { diag.warn("sociabuzz", "Pop-up: ${it.javaClass.simpleName}") } } }; sociabuzz.start()
         val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
         update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
@@ -538,23 +558,29 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         // One after the other, but beside the alerts: looking for an old comment in a fast chat takes a moment.
         val commands = kotlinx.coroutines.channels.Channel<Pair<CanonicalEvent, HighlightCommand>>(64, kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
         launch(Dispatchers.IO) { for ((e, c) in commands) runCatching { highlight(l, e, c) }.onFailure { diag.warn("alerts", "Highlight: ${it.javaClass.simpleName} ${it.message}") } }
-        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
+        // Reading the first places takes a moment too, and in a rush of likes twice a second is enough.
+        val soon = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        launch(Dispatchers.IO) { while (true) { val at = l.firsts.next(); if (at == null) soon.receive() else withTimeoutOrNull((at - System.currentTimeMillis()).coerceAtLeast(1)) { soon.receive() }
+            runCatching { val room = l.monitor.state.value.roomId; for (n in l.firsts.look(System.currentTimeMillis())) if (room != null) when (n) { is News.Top -> l.alerts.ranking(n.kind, n.rows, room); is News.Goal -> l.alerts.goal(n.likes, n.goal, room) } }.onFailure { diag.warn("alerts", "First places: ${it.javaClass.simpleName} ${it.message}") }
+            delay(500) } }
+        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && PlayerCommands.parse(e.text).isNotEmpty()) l.store.playersFrom(e).forEach { p -> l.alerts.player(p.displayName, p.game_id, e.roomId, e.key) }
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
 
     /** Real LIVEs only are remembered: a guest in a simulation has not come. */
-    private fun guest(l: Lane, e: CanonicalEvent) { val on = guests.value; if (on.isEmpty()) return; val seen = came.value
-        val s = l.watch.see(e, on.mapTo(HashSet()) { it.handle }, buildMap { for ((h, c) in seen) c.userId?.let { put(it, h) } }) ?: return; val u = e.user!!; val name = u.nickname?.takeIf { it.isNotBlank() } ?: "@${s.handle}"
-        if (l === production) team.came(s.handle, Came(e.serverTime, u.nickname?.take(80), u.avatar?.takeIf(::picture), u.id.take(40)))
-        if (s.tell) l.alerts.guest(name, u.avatar, u.id, e.roomId, e.key, s.joined) }
+    private fun guest(l: Lane, e: CanonicalEvent) { val on = guests.value; val seen = if (on.isEmpty()) emptyMap() else came.value; val owner = l.monitor.state.value.username
+        val s = l.watch.see(e, on.mapTo(HashSet()) { it.handle }, buildMap { for ((h, c) in seen) c.userId?.let { put(it, h) } }, owner) { if (owner == null) emptyMap() else l.store.levels(owner, l.store.sessionId(e.roomId)) } ?: return; val u = e.user!!; val name = u.nickname?.takeIf { it.isNotBlank() } ?: (s.handle ?: u.handle)?.let { "@$it" } ?: "Someone"
+        if (l === production && s.handle != null) team.came(s.handle, Came(e.serverTime, u.nickname?.take(80), u.avatar?.takeIf(::picture), u.id.take(40)))
+        if (s.tell) l.alerts.arrival(s.kind, name, u.avatar, u.id, e.roomId, e.key, s.joined, s.level, s.reached) }
     /** The newest guest, as an example of how it looks. Nothing is stored. */
     private fun guestExample(): Pair<String, String?> = guests.value.firstOrNull()?.let { g -> came.value[g.handle]?.let { c -> c.name?.let { it to c.avatar } } ?: ("@${g.handle}" to null) } ?: ("Dato Amir" to null)
     /** Test: on the paired phone when it is there, because that is the screen of the LIVE. */
-    fun testGuest() = bg.launch { val (name, avatar) = guestExample()
-        val r = if (platform.isHost) peers.showGuest(GuestAsk(name, avatar)) else emptyList(); val there = r.filter { it.second == null }.map { it.first }
-        if (there.isNotEmpty()) notice.value = Notice("On the screen of ${there.joinToString(" and ")}") else { r.firstOrNull()?.let { (who, why) -> notice.value = Notice(when (why) { "NO_PERMISSION" -> "$who is not allowed to show pop-ups above TikTok. LiveRelay asks for it there under Sounds and pop-ups."; "UNSUPPORTED" -> "$who needs the newest LiveRelay first."; "OFF" -> "Pop-ups for special guests are switched off on $who."; "BUSY" -> "$who is still showing a test."; else -> "$who did not answer." }, true); return@launch }; previewAlert(AlertKind.GUEST) } }
-    private fun guestFrom(name: String, g: GuestAsk) { val s = settings.value; if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.popup.enabled || !s.alerts.guest.enabled) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION"); if (_testing.value) throw PeerError("BUSY")
-        diag.info("alerts", "$name tests the pop-up for special guests"); showGuest(g.name.take(80), g.avatar?.takeIf(::picture)) }
-    private fun showGuest(name: String, avatar: String?) = test(::trialBusy) { trial.configure(settings.value.alerts.let { it.copy(guest = it.guest.copy(enabled = true)) }); trial.guest(name, avatar, "example${samples++}", "0", null, true) }
+    fun testGuest(kind: AlertKind = AlertKind.GUEST) = bg.launch { val (name, avatar) = arrivalExample(kind); val level = LEVELS[kind]
+        val r = if (platform.isHost) peers.showGuest(GuestAsk(name, avatar, kind.name.takeIf { kind != AlertKind.GUEST }, level)) else emptyList(); val there = r.filter { it.second == null }.map { it.first }
+        if (there.isNotEmpty()) notice.value = Notice("On the screen of ${there.joinToString(" and ")}") else { r.firstOrNull()?.let { (who, why) -> notice.value = Notice(when (why) { "NO_PERMISSION" -> "$who is not allowed to show pop-ups above TikTok. LiveRelay asks for it there under Sounds and pop-ups."; "UNSUPPORTED" -> "$who needs the newest LiveRelay first."; "OFF" -> "This pop-up is switched off on $who."; "BUSY" -> "$who is still showing a test."; else -> "$who did not answer." }, true); return@launch }; previewAlert(kind) } }
+    private fun arrivalExample(kind: AlertKind): Pair<String, String?> = if (kind == AlertKind.GUEST) guestExample() else mapOf(AlertKind.SUPER_HERE to "Farah", AlertKind.MOD_HERE to "Mira").getOrDefault(kind, "Danish") to null
+    private fun guestFrom(name: String, g: GuestAsk) { val s = settings.value; val kind = AlertKind.ARRIVALS.find { it.name == g.kind } ?: AlertKind.GUEST; if (!s.alertsOnThisDevice || !s.alerts.enabled || !s.alerts.popup.enabled || !s.alerts.rule(kind).enabled) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION"); if (_testing.value) throw PeerError("BUSY")
+        diag.info("alerts", "$name tests the pop-up: ${kind.label}"); showArrival(kind, g.name.take(80), g.avatar?.takeIf(::picture), g.level?.takeIf { it in 1..1_000 }) }
+    private fun showArrival(kind: AlertKind, name: String, avatar: String?, level: Int?) = test(::trialBusy) { trial.configure(settings.value.alerts.let { it.with(kind, it.rule(kind).copy(enabled = true)) }); trial.arrival(kind, name, avatar, "example${samples++}", "0", null, true, level) }
 
     /** Moves the pop-ups and plays the sounds of one engine. Sleeps while nothing happens. */
     private fun CoroutineScope.perform(e: AlertEngine, l: Lane?) {
@@ -603,12 +629,20 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     /** Shows and plays one alert exactly as a real one, also when it is switched off, without storing anything. [instead]: ends a test that is still running. */
     fun previewAlert(kind: AlertKind, rule: AlertRule = settings.value.alerts.rule(kind), giftName: String? = null, instead: Boolean = false) = bg.launch {
-        if (instead) endTest(); if (kind == AlertKind.DONATION) { previewDonation(); return@launch }; if (kind == AlertKind.GUEST) { guestExample().let { (n, a) -> showGuest(n, a) }; return@launch }
+        if (instead) endTest(); if (kind == AlertKind.DONATION) { previewDonation(); return@launch }; if (kind.isArrival) { arrivalExample(kind).let { (n, a) -> showArrival(kind, n, a, LEVELS[kind]) }; return@launch }
         test(::trialBusy) {
             if (kind == AlertKind.PLAYER) { trial.configure(settings.value.alerts.let { it.copy(player = it.player.copy(enabled = true)) }); trial.player(sample.users[samples++ % 12].nickname, "${737_373_000 + samples}", "0", null); return@test }
+            val on = settings.value.alerts.let { it.with(kind, rule.copy(enabled = true)) }; val room = "${samples++}"
+            when (kind) {
+                AlertKind.TOP -> { trial.configure(on); trial.ranking(kind, listOf(Place("1", "Ali", 520), Place("2", "Farah", 500)), room); return@test }
+                AlertKind.TAPPER -> { trial.configure(on); trial.ranking(kind, listOf(Place("1", "Farah", 3_761), Place("2", "Danish", 3_540), Place("3", "Ali", 842)), room); return@test }
+                AlertKind.GOAL -> { trial.configure(on); val g = team.goal(null).first.takeIf { it > 0 } ?: LikeGoal.DEFAULT; trial.goal(g * 92 / 100, g, room); for (n in 93..99) { delay(400); trial.likes(g * n / 100, room) }; delay(400); trial.goal(g, g, room); return@test }
+                AlertKind.COMBO -> { val a = on.copy(minGiftCoins = 0, giftRules = emptyList()); val who = SimUser(6_800_000_000_000_000_001L, "ali", "Ali"); val id = sample.nextGroup(); for (n in 1..50) { trySettings(a, sample.gift(who, SimFactory.ROSE, n, n == 50, id)); delay(if (n < 8) 330 else 130) }; return@test }
+                else -> {}
+            }
             val u = sample.users[samples % 12].copy(id = 6_700_000_000_000_000_000L + samples++); val a = settings.value.alerts
             val c = a.copy(minGiftCoins = 0, giftRules = if (giftName == null) emptyList() else listOf(GiftRule(giftName, rule))).let { if (giftName == null) it.with(kind, rule.copy(enabled = true)) else it }
-            trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); AlertKind.PLAYER, AlertKind.DONATION, AlertKind.GUEST -> chat(u, "") } })
+            trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); else -> chat(u, "") } })
         }
     }
     /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */
@@ -712,7 +746,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     fun databaseBytes() = File(platform.dataDir, Mode.PRODUCTION.file).length() + File(platform.dataDir, Mode.PRODUCTION.file + "-wal").length()
 
-    companion object { const val UPDATES = "updates"; const val PAIRING = "pairing"; private const val DONATIONS_SEEN = "donations_seen"; private const val ENDED_SEEN = "ended_seen"; private const val LONGEST_VOICE = 60_000L; private const val LONGEST_VIDEO = 90_000L; private const val SETTINGS = "app_settings"; private const val GUESTS_TOLD = "guests_told"; private const val GIVEN = "sociabuzz_given:"; const val CLOSED = "The streamer has closed the lists. They can only be changed on the phone."
+    companion object { const val UPDATES = "updates"; const val PAIRING = "pairing"; private const val DONATIONS_SEEN = "donations_seen"; private const val ENDED_SEEN = "ended_seen"; private const val LONGEST_VOICE = 60_000L; private const val LONGEST_VIDEO = 90_000L; private const val SETTINGS = "app_settings"; private const val GUESTS_TOLD = "guests_told"; private const val LED = "first_places"; private val LEVELS = mapOf(AlertKind.SUPER_HERE to 11, AlertKind.MOD_HERE to 7, AlertKind.FAN_HERE to 4); private const val GIVEN = "sociabuzz_given:"; const val CLOSED = "The streamer has closed the lists. They can only be changed on the phone."
         private val TOLD_AT = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<Long>())
         private const val STARTER = "starter_sounds"; private const val TOLD = "version_told" }
 }

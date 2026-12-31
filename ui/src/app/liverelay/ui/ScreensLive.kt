@@ -29,7 +29,6 @@ import app.liverelay.core.highlight.Highlights
 import app.liverelay.core.model.*
 import app.liverelay.core.monitor.*
 import app.liverelay.core.store.*
-import app.liverelay.db.Gifter
 import kotlinx.coroutines.*
 
 /** Which LIVE is recorded, or the field to start with one. [wide]: everything in one line, for a laptop. */
@@ -97,7 +96,7 @@ private fun counts(s: Snapshot, all: Boolean): List<Pair<String, String>> { val 
     return (if (all) listOf("Gifts" to Fmt.n(x?.giftCount), "Follows" to Fmt.n(x?.follows)) else emptyList()) + listOf("Shares" to Fmt.n(x?.shares), "Likes" to Fmt.n(x?.likesRoomTotal), "Subscribers" to Fmt.n(x?.subscriptions), "New Super Fans" to Fmt.n(x?.superFans)) + listOfNotNull(x?.guestGifts?.takeIf { it > 0 }?.let { "Gifts to guests" to Fmt.n(it) }) }
 
 private const val NO_MODS = "What moderators write appears here."
-@OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openModerators: () -> Unit, openSessions: () -> Unit, openPeople: (Gifter) -> Unit) {
+@OptIn(ExperimentalLayoutApi::class) @Composable fun DashboardScreen(openGifters: () -> Unit, openTop: () -> Unit, openActivity: () -> Unit, openModerators: () -> Unit, openSessions: () -> Unit) {
     val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val peers by app.peers.peers.collectAsState(); val state by app.monitorState.collectAsState(); val viewing by app.viewing.collectAsState()
     val font = LocalDensity.current.fontScale; val side = edge; val session = snap.session; val card = MaterialTheme.shapes.large
     val marked = app.highlighted.collectAsState().value?.comment?.key; val highlight: ((CanonicalEvent) -> Unit)? = if (session?.status == LiveStore.ACTIVE) { e -> app.highlight(e) } else null; HighlightSheet(); val mods by app.moderators.collectAsState()
@@ -120,7 +119,7 @@ private const val NO_MODS = "What moderators write appears here."
                     frame(if (three) 0.38f else 0.58f) { if (three) Section("Recent activity", inside, trailing = { TextBtn("Full log", openActivity, more = true) }) {} else Row(inside, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Segments(said, listOf(false to "Recent activity", true to "Moderators"), Modifier.weight(1f)) { said = it }; TextBtn(if (said) "See all" else "Full log", if (said) openModerators else openActivity, more = true) }
                         if (said && !three) moderators() else if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize(), feedState(list.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(list.take(100), key = { it.seq }) { ActivityRow(it, 16.dp, it.event.key == marked, highlight) } } }
                     if (three) frame(0.34f) { Section("Moderators", inside, trailing = { TextBtn("See all", openModerators, more = true) }) {}; moderators() }
-                    frame(if (three) 0.28f else 0.42f) { Section(if (three) "Top 10" else "Top 10 gifters", inside, trailing = { TextBtn("All ${Fmt.n(snap.gifters.size)}", openGifters, more = true) }) {}; if (snap.gifters.isEmpty()) Muted("No gifts yet", Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 8.dp)) { itemsIndexed(snap.gifters.take(10)) { i, g -> GifterRow(i + 1, g, side = 16.dp) { openPeople(g) } } } }
+                    frame(if (three) 0.28f else 0.42f) { Section(if (three) "Top 10" else "Top 10 gifters", inside, trailing = { TextBtn("All ${Fmt.n(snap.gifters.size)}", openGifters, more = true) }) {}; if (snap.gifters.isEmpty()) Muted("No gifts yet", Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 8.dp)) { itemsIndexed(snap.gifters.take(10)) { i, g -> GifterRow(i + 1, g, 16.dp) } } }
                 }
             }
         } else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 20.dp)) {
@@ -131,63 +130,12 @@ private const val NO_MODS = "What moderators write appears here."
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), maxItemsInEachRow = if (width >= 560.dp) 7 else 4) { all.forEach { (l, v) -> Count(l, v, Modifier.widthIn(min = if (width >= 560.dp) 70.dp else room - 1.dp)) } }
                     coverage(Modifier) } } }
             if (session == null) item { none() } else {
-                if (snap.gifters.isNotEmpty()) { item { Section("Top gifters", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("See Top 10", openTop, more = true) }) {} }; itemsIndexed(snap.gifters.take(3), key = { _, g -> "g" + g.user_id }) { i, g -> GifterRow(i + 1, g) { openPeople(g) } } }
+                if (snap.gifters.isNotEmpty()) { item { Section("Top gifters", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("See Top 10", openTop, more = true) }) {} }; itemsIndexed(snap.gifters.take(3), key = { _, g -> "g" + g.user_id }) { i, g -> GifterRow(i + 1, g) } }
                 item { Section("Moderators", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { if (mods.isNotEmpty()) TextBtn("See all", openModerators, more = true) }) { if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(bottom = 6.dp)) } }; items(mods.take(3), key = { "m" + it.seq }) { ModeratorRow(it, marked = it.event.key == marked, highlight = highlight) }
                 item { Section("Recent activity", Modifier.padding(start = side, end = side - 10.dp, top = 14.dp), trailing = { TextBtn("Full log", openActivity, more = true) }) {} }
                 if (list.isEmpty()) item { none() } else items(list.take(50), key = { it.seq }) { ActivityRow(it, marked = it.event.key == marked, highlight = highlight) }
             }
         }
-    }
-}
-
-@Composable fun GiftersScreen(top: Boolean, setTop: ((Boolean) -> Unit)?, selected: String?, select: (String?) -> Unit) {
-    val app = LocalApp.current; val host = LocalHost.current; val snap by app.snapshot.collectAsState(); val scope = rememberCoroutineScope(); val side = edge
-    var f by remember { mutableStateOf(GifterFilter()) }; val list = remember(snap.gifters, f, top) { if (top) snap.gifters.take(10) else snap.gifters.apply(f) }; val rank = remember(snap.gifters) { snap.gifters.withIndex().associate { it.value.user_id to it.index + 1 } }
-    fun export() { scope.launch { val r = runCatching { host.saveFile("gifters-${snap.session?.streamer_handle ?: "live"}-${java.time.LocalDate.now()}.csv", ("\uFEFF" + list.toCsv()).toByteArray()) }; r.getOrNull()?.let { app.notice.value = Notice("Saved ${list.size} gifters to $it") }; r.exceptionOrNull()?.let { app.notice.value = Notice("Not saved: ${it.message}", true) } } }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 840.dp; val person = selected?.let { id -> snap.gifters.find { it.user_id == id } }
-        if (!wide && person != null) { GifterDetail(person, rank[person.user_id] ?: 0, null); return@BoxWithConstraints }
-        val search: @Composable (Modifier) -> Unit = { SearchField(f.query, "Search by name or @username", it) { q -> f = f.copy(query = q) } }
-        val sort: @Composable (Modifier) -> Unit = { Choice("Sort", f.sort, GifterSort.entries, { it.label }, it) { v -> f = f.copy(sort = v) } }; val show: @Composable (Modifier) -> Unit = { Choice("Show", f.source, SourceFilter.entries, { it.label }, it) { v -> f = f.copy(source = v) } }
-        val who: @Composable (Modifier) -> Unit = { Choice("Who", f.people, PeopleFilter.entries, { it.label }, it) { v -> f = f.copy(people = v) } }; val least: @Composable (Modifier) -> Unit = { Choice("At least", f.minCoins, listOf(0L, 100L, 1000L, 10_000L), { if (it == 0L) "any value" else "${Fmt.n(it)} coins" }, it) { v -> f = f.copy(minCoins = v) } }
-        val csv: @Composable () -> Unit = { Btn("Export CSV", ::export, enabled = list.isNotEmpty(), icon = Icons.FileDownload) }
-        val head: @Composable () -> Unit = { Column(Modifier.padding(start = side, end = side, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            if (setTop != null) Segments(top, listOf(false to "All (${Fmt.n(snap.gifters.size)})", true to "Top 10"), change = setTop)
-            if (!top) { val g = Arrangement.spacedBy(9.dp); if (wide) { val roomy = this@BoxWithConstraints.maxWidth >= 1080.dp && person == null
-                    Row(horizontalArrangement = g, verticalAlignment = Alignment.CenterVertically) { search(Modifier.weight(1f)); if (roomy) { sort(Modifier.width(140.dp)); show(Modifier.width(140.dp)); who(Modifier.width(140.dp)); least(Modifier.width(140.dp)) }; csv() }
-                    if (!roomy) Row(horizontalArrangement = g) { sort(Modifier.weight(1f)); show(Modifier.weight(1f)); who(Modifier.weight(1f)); least(Modifier.weight(1f)) } }
-                else if (this@BoxWithConstraints.maxWidth >= 560.dp) { search(Modifier.fillMaxWidth()); Row(horizontalArrangement = g) { sort(Modifier.weight(1f)); show(Modifier.weight(1f)); who(Modifier.weight(1f)); least(Modifier.weight(1f)) }; csv() }
-                else if (LocalDensity.current.fontScale >= 1.6f) { val m = Modifier.fillMaxWidth(); search(m); sort(m); show(m); who(m); least(m); csv() }
-                else { search(Modifier.fillMaxWidth()); Row(horizontalArrangement = g) { sort(Modifier.weight(1f)); show(Modifier.weight(1f)) }; Row(horizontalArrangement = g) { who(Modifier.weight(1f)); least(Modifier.weight(1f)) }; csv() } } } }
-        val none: @Composable () -> Unit = { Empty(if (snap.session == null) "No LIVE right now" else if (snap.gifters.isEmpty()) "No gifters yet" else "Nobody matches", if (snap.session == null) "Past LIVEs are in Sessions." else if (snap.gifters.isEmpty()) "Everyone who sends a gift is listed here, not only the biggest." else "Change the search or the filters.", icon = if (snap.gifters.isEmpty()) Icons.CardGiftcard else Icons.Search) }
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f)) {
-                // On a phone the filters scroll away with the list, otherwise little of it would be left to see.
-                if (wide) { if (!top) head(); if (list.isEmpty()) none() else Listing(Modifier.fillMaxSize()) { items(list) { g -> GifterRow(rank[g.user_id] ?: 0, g, g.user_id == selected) { select(if (g.user_id == selected) null else g.user_id) } } } }
-                else Listing(Modifier.fillMaxSize()) { item { head() }; if (list.isEmpty()) item { none() } else items(list) { g -> GifterRow(rank[g.user_id] ?: 0, g) { select(g.user_id) } } }
-            }
-            if (wide && person != null) Box(Modifier.width(390.dp).fillMaxHeight().padding(end = side, bottom = 18.dp).clip(MaterialTheme.shapes.large).background(C.surface)) { GifterDetail(person, rank[person.user_id] ?: 0) { select(null) } }
-        }
-    }
-}
-
-/** Everything one person gave. [close] is for the panel beside the list; on a phone the page has its own way back. */
-@Composable fun GifterDetail(g: Gifter, rank: Int, close: (() -> Unit)?) {
-    val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val id = snap.session?.id; val side = if (close == null) edge else 18.dp; val card = if (close == null) C.surface else C.raised
-    val tx by produceState(emptyList<app.liverelay.db.Gift_tx>(), g, id) { if (id != null) value = withContext(Dispatchers.IO) { app.lane.value.store.transactions(id, g.user_id) } }
-    val kinds = remember(tx) { tx.groupBy { it.gift_id }.values.sortedByDescending { l -> l.sumOf { it.quantity * (it.unit_coins ?: 0) } } }
-    Listing(Modifier.fillMaxSize(), padding = PaddingValues(start = side, end = side, top = if (close == null) 4.dp else 18.dp, bottom = 24.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) { Avatar(g.displayName, g.avatar_url, 54); Column(Modifier.weight(1f)) { Text(g.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Muted(listOfNotNull(g.handle?.let { "@$it" }, "#$rank").joinToString(" · ")); PersonTags(g.badgeSet, Modifier.padding(top = 5.dp)) }; if (close != null) IconButton(close) { Icon(Icons.Close, "Close", Modifier.size(20.dp), tint = C.muted) } }
-            Row(Modifier.padding(top = 14.dp).height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) { listOf("Coin value" to g.total_coins, "Gifts" to g.gift_count).forEach { (l, v) -> Panel(Modifier.weight(1f).fillMaxHeight(), card, padding = PaddingValues(horizontal = 15.dp, vertical = 12.dp)) { Muted(l); Text(Fmt.n(v), style = MaterialTheme.typography.headlineSmall, maxLines = 1) } } }
-            Spacer(Modifier.height(8.dp)); KeyValue("First gift", Fmt.time(g.first_gift_at)); KeyValue("Latest gift", Fmt.time(g.last_gift_at)); if (g.unknown_value_tx > 0) KeyValue("Without a known price", Fmt.n(g.unknown_value_tx), C.warn)
-            if (g.has_peer_data != 0L) Badge(null, "Partly recovered from a paired app", C.info, Modifier.padding(top = 12.dp))
-            g.handle?.let { h -> val guests by app.guests.collectAsState(); val on = guests.any { it.handle == h.lowercase() }; if (on) Badge(Icons.Confetti, "Special guest", C.warn, Modifier.padding(top = 14.dp)) else Btn("Make a special guest", { if (app.addGuest(h)) app.notice.value = Notice("You are told when ${g.displayName} joins") }, Modifier.padding(top = 12.dp), icon = Icons.Confetti) }
-            Section("By gift", Modifier.padding(top = 10.dp)) {}
-        }
-        items(kinds, key = { "t" + it.first().gift_id }) { l -> Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) { Tiled(36, if (close == null) C.surface2 else C.raised) { GiftPicture(l.firstNotNullOfOrNull { it.gift_icon }, 27) }; Text((l.firstNotNullOfOrNull { it.gift_name } ?: "Gift ${l.first().gift_id}") + " × ${Fmt.n(l.sumOf { it.quantity })}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Text(l.first().unit_coins?.let { _ -> Fmt.n(l.sumOf { it.quantity * (it.unit_coins ?: 0) }) } ?: "unknown", style = MaterialTheme.typography.titleSmall) }; Line() }
-        item { Section("Every gift", Modifier.padding(top = 10.dp)) {} }
-        items(tx, key = { it.tx_key }) { t -> Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) { Text("${t.quantity} × ${t.gift_name ?: "Gift ${t.gift_id}"}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); if (t.provenance != "LOCAL") RecoveredDot(Modifier.padding(end = 8.dp)); if (t.to_guest != 0L) Muted("to a guest  "); if (t.state == "OPEN") Muted("running  "); Muted(Fmt.time(t.first_time)) }; Line() }
     }
 }
 

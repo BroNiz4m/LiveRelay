@@ -1,5 +1,6 @@
 package app.liverelay.core.team
 
+import app.liverelay.core.alerts.LikeGoal
 import app.liverelay.core.model.LiveJson
 import app.liverelay.core.players.PlayerState
 import app.liverelay.core.players.Vip
@@ -23,11 +24,13 @@ import kotlinx.serialization.builtins.ListSerializer
 @Serializable data class Guest(val handle: String, val addedAt: Long = 0)
 /** When a guest last came to a LIVE, and what TikTok says about them. */
 @Serializable data class Came(val at: Long, val name: String? = null, val avatar: String? = null, val userId: String? = null)
+/** A number of likes to reach. [from]: the likes there were when it was typed, for a goal of one LIVE. */
+@Serializable data class GoalRecord(val likes: Long = 0, val from: Long = 0)
 /** A player as the paired app has them. */
 @Serializable private data class Seat(val game: String, val name: String, val server: String? = null, val state: String, val pos: Long, val by: String? = null, val at: Long, val done: Long? = null, val command: Long = 0, val comment: String? = null)
 
 /**
- * What the streamer and the moderator share: VIPs, special guests and players. Both may change everything at any time,
+ * What the streamer and the moderator share: VIPs, special guests, the like goal and players. Both may change everything at any time,
  * also while the other one is away. Each thing carries the time of its last change, and the later change counts on both
  * sides, so it does not matter in which order or how often the two hear of it. Players live in their own table.
  */
@@ -40,6 +43,10 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     val guests: StateFlow<List<Guest>> = _guests
     /** By username. */
     val came: StateFlow<Map<String, Came>> = _came
+    private val _goals = MutableStateFlow<Map<String, GoalRecord>>(emptyMap())
+    /** The like goal of [room]: 10,000 until somebody types another number. */
+    fun goal(room: String?): LikeGoal = _goals.value.let { m -> val own = room?.let { m[it] }?.takeIf { it.likes > 0 }; LikeGoal((m[FIRST] ?: GoalRecord(LikeGoal.DEFAULT)).likes, own?.likes, own?.from ?: 0) }
+    val goals: StateFlow<Map<String, GoalRecord>> = _goals
     /** Increases when there is something new to tell. */
     val revision: StateFlow<Long> = _revision
 
@@ -62,6 +69,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         _vips.value = read(VIP, Vip.serializer()).sortedWith(compareByDescending<Vip> { it.addedAt }.thenBy { it.id })
         _guests.value = read(GUEST, Guest.serializer()).sortedWith(compareByDescending<Guest> { it.addedAt }.thenBy { it.handle })
         _came.value = all.values.filter { it.kind == CAME }.mapNotNull { r -> decode(Came.serializer(), r.body)?.let { r.id to it } }.toMap()
+        _goals.value = all.values.filter { it.kind == GOAL }.mapNotNull { r -> decode(GoalRecord.serializer(), r.body)?.let { r.id to it } }.toMap()
         _revision.value++
     }
 
@@ -89,6 +97,13 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     fun removeGuest(handle: String) = change("$GUEST:$handle" to null)
     fun came(handle: String, c: Came) = synchronized(this) { if (c.at > (_came.value[handle]?.at ?: 0)) change("$CAME:$handle" to encode(Came.serializer(), c), at = c.at) }
 
+    /**
+     * Somebody typed a goal; 0 is none. Before the first goal is reached the number is the new first one, for the LIVEs
+     * to come as well. Later it belongs to this LIVE only: the next one begins with the first goal again.
+     */
+    fun setGoal(goal: Long, room: String?, likes: Long) = synchronized(this) { val first = goal(room).first; val own = room != null && goal > 0 && first in 1..likes
+        val new = encode(GoalRecord.serializer(), GoalRecord(goal, if (own) likes else 0)); if (own) change("$GOAL:$room" to new) else change(*listOfNotNull("$GOAL:$FIRST" to new, room?.takeIf { it in _goals.value }?.let { "$GOAL:$it" to null }).toTypedArray()) }
+
     // ------------------------------------------------------------------ what paired apps hear and say
 
     /** Everything worth telling. The connection knows what the other side has heard already. */
@@ -104,7 +119,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         val until = store.clock() + 400L * 86_400_000; val good = records.filter { it.stamp in 1..until && it.id.length in 1..80 && (it.body?.length ?: 0) <= 4_000 }
         val changed = ArrayList<String>()
         synchronized(this) {
-            for (r in good) { if (r.kind !in setOf(VIP, GUEST, CAME)) continue; val old = all[r.key]
+            for (r in good) { if (r.kind !in setOf(VIP, GUEST, CAME, GOAL)) continue; val old = all[r.key]
                 if (old != null && (r.stamp < old.stamp || r.stamp == old.stamp && r.body.orEmpty() <= old.body.orEmpty()) || r.body != null && !readable(r)) continue
                 if (locked && r.kind != CAME && old?.body != r.body) { if (old == null) continue; all[r.key] = old.copy(stamp = r.stamp + 1) } else all[r.key] = r
                 changed += r.key }
@@ -113,7 +128,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         save(changed)
         return store.mergePlayers(good.filter { it.kind == PLAYER }.mapNotNull(::player), !locked)
     }
-    private fun readable(r: Shared) = when (r.kind) { VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; else -> decode(Came.serializer(), r.body)?.at == r.stamp }
+    private fun readable(r: Shared) = when (r.kind) { VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); else -> decode(Came.serializer(), r.body)?.at == r.stamp }
     private fun player(r: Shared): Player? { val s = decode(Seat.serializer(), r.body) ?: return null; val room = r.id.substringBefore(':')
         if (room.isEmpty() || !room.all(Char::isDigit) || s.game.isBlank() || s.game.length > 40 || s.state !in setOf(PlayerState.WAITING, PlayerState.DONE, PlayerState.REMOVED)) return null
         return Player(store.sessionId(room), s.game, s.name.take(80), s.server?.take(20), s.state, s.pos, s.by?.take(80), s.at, s.done, s.command, s.comment?.take(80), r.stamp) }
@@ -121,5 +136,5 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private fun tidy(): List<String> { val rows = all.values.filter { it.kind == VIP && it.body != null }.mapNotNull { r -> decode(Vip.serializer(), r.body)?.let { r to it } }.sortedWith(compareByDescending<Pair<Shared, Vip>> { it.first.stamp }.thenByDescending { it.first.id })
         val kept = ArrayList<Vip>(); return rows.mapNotNull { (r, v) -> if (kept.none { Vips.same(it, v) }) { kept += v; null } else r.key.also { all[it] = r.copy(stamp = r.stamp + 1, body = null) } } }
 
-    companion object { const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
+    companion object { const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
 }

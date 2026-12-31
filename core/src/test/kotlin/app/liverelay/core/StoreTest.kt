@@ -151,21 +151,21 @@ class StoreTest {
     @Test fun `badges, gift pictures and new Super Fans`() {
         val s = memoryStore(); val id = s.open(); val plain = u[0]; val fan = u[2]; assertEquals(Badges(), plain.badges); assertTrue(fan.badges.superFan)
         s.feed(id, listOf(f.gift(plain, ROSE, 1, true, time = T0), f.gift(fan, LION, time = T0 + 1), f.gift(u[5], ROSE, 1, true, time = T0 + 2)))
-        assertEquals(listOf(fan.id.toString()), s.gifters(id).apply(GifterFilter(people = PeopleFilter.SUPER_FAN)).map { it.user_id }); assertEquals(fan.badges, s.gifters(id).first { it.user_id == fan.id.toString() }.badgeSet)
+        assertEquals(listOf(fan.id.toString()), s.people(id).apply(PersonFilter(who = PeopleFilter.SUPER_FAN)).map { it.userId }); assertEquals(fan.badges, s.gifters(id).first { it.user_id == fan.id.toString() }.badgeSet)
         assertTrue(s.transactions(id, fan.id.toString()).single().gift_icon!!.startsWith("https://p16-webcast.tiktokcdn.com/"))
         // Someone who joins after their gift is marked at once, and is not a gifter just for joining.
         s.feed(id, listOf(f.superFan(plain, T0 + 3), f.superFan(u[9], T0 + 4))); assertTrue(s.gifters(id).first { it.user_id == plain.id.toString() }.badgeSet.superFan); assertEquals(3, s.gifters(id).size)
-        assertEquals(2L, s.stats(id).superFans); val before = s.gifters(id); s.rebuild(id); assertEquals(before, s.gifters(id)); assertTrue("SUPER_FAN FAN:3" in s.gifters(id).toCsv())
+        assertEquals(2L, s.stats(id).superFans); val before = s.gifters(id); s.rebuild(id); assertEquals(before, s.gifters(id)); assertTrue("SUPER_FAN FAN:3" in s.people(id).toCsv())
         val b = Badges(true, true, true, 12); assertEquals(b, Badges.decode(b.encode())); assertEquals(Badges(), Badges.decode(null)); assertNull(Badges().encode())
     }
     @Test fun `filters, search and csv`() {
         val s = memoryStore(); val id = s.open()
         s.feed(id, listOf(f.gift(u[0], LION, time = T0), f.gift(u[1], ROSE, 3, true, time = T0 + 5), f.gift(u[3].copy(nickname = "=HYPERLINK(\"x\")"), ROSE, 1, true, time = T0 + 9)))
-        val all = s.gifters(id)
-        assertEquals(1, all.apply(GifterFilter(query = "小雨")).size)
-        assertEquals(1, all.apply(GifterFilter(query = "@SIM_USER_0")).size)
-        assertEquals(u[1].id.toString(), all.apply(GifterFilter(sort = GifterSort.COUNT)).first().user_id)
-        assertEquals(1, all.apply(GifterFilter(minCoins = 100)).size)
-        val csv = all.toCsv(); assertTrue("\"'=HYPERLINK(\"\"x\"\")\"" in csv); assertEquals(4, csv.trim().lines().size)
+        s.feed(id, listOf(f.like(u[4], 700, 700, T0 + 12))); val all = s.people()
+        assertEquals(1, all.apply(PersonFilter(query = "小雨")).size)
+        assertEquals(1, all.apply(PersonFilter(query = "@SIM_USER_0")).size)
+        assertEquals(u[1].id.toString(), all.apply(PersonFilter(sort = PersonSort.GIFTS)).first().userId); assertEquals(u[0].id.toString(), all.apply(PersonFilter(sort = PersonSort.COINS)).first().userId); assertEquals(u[4].id.toString(), all.apply(PersonFilter(sort = PersonSort.TAPS)).first().userId)
+        assertEquals(3, all.apply(PersonFilter(who = PeopleFilter.GIFTER)).size)
+        val csv = all.toCsv(); assertTrue("\"'=HYPERLINK(\"\"x\"\")\"" in csv); assertEquals(5, csv.trim().lines().size)
     }
 }

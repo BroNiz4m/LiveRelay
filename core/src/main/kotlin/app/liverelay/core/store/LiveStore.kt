@@ -44,6 +44,10 @@ class LiveStore(
         q.getSetting("db_epoch").executeAsOneOrNull() ?: java.util.UUID.randomUUID().toString().also { q.putSetting("db_epoch", it) }
     }
 
+    // Everybody seen in the LIVEs recorded by version 1.10 and older is read from the events once, see [fillViewers].
+    init { lock.withLock { if (q.getSetting(FILL).executeAsOneOrNull() == null) q.putSetting(FILL, "0/${q.lastEventSeq().executeAsOne().MAX ?: 0}") } }
+    private var viewerStamp: Long = lock.withLock { q.lastViewerStamp().executeAsOne().MAX ?: 0 }
+
     private fun <T> write(block: () -> T): T = lock.withLock { db.transactionWithResult { block() } }.also { _revision.value++ }
 
     // ---------------------------------------------------------------- sessions
@@ -51,9 +55,10 @@ class LiveStore(
     fun sessionId(roomId: String) = "${mode.prefix}:$roomId"
 
     /** Opens the session of a room, or resumes it if this room was seen before. */
-    fun openSession(roomId: String, handle: String, streamerId: String? = null, title: String? = null, liveStartedAt: Long? = null): String = write {
+    fun openSession(roomId: String, handle: String, streamerId: String? = null, title: String? = null, liveStartedAt: Long? = null,
+        /** When a paired app began to record a LIVE that we have never seen. */ since: Long? = null): String = write {
         val id = sessionId(roomId)
-        q.insertSession(id, roomId, streamerId, handle, title, liveStartedAt, clock(), Versions.RULES.toLong())
+        q.insertSession(id, roomId, streamerId, handle, title, liveStartedAt, since ?: clock(), Versions.RULES.toLong())
         q.updateSessionInfo(streamerId, title, liveStartedAt, id)
         // Without a time nobody saw the end: a lookup said so, and TikTok now says otherwise.
         q.sessionById(id).executeAsOne().let { if (it.status != ENDED || it.live_ended_at == null) q.setSessionStatus(ACTIVE, null, id) }
@@ -74,9 +79,13 @@ class LiveStore(
     }
 
     fun deleteSession(id: String) = write {
+        q.deleteViewersFor(id); q.sessionById(id).executeAsOneOrNull()?.let { s -> q.putSetting(DELETED, (deletedRooms() - s.room_id + s.room_id).takeLast(500).joinToString(",")) }
         q.deleteRawFor(id); q.deleteEventsFor(id); q.deleteTxFor(id); q.deleteGiftersFor(id)
         q.deleteSpansFor(id); q.deleteSyncFor(id); q.deleteSeenFor(id); q.deletePlayersFor(id); q.deleteSessionRow(id)
     }.also { _playersRevision.value++ }
+
+    /** LIVEs the user has deleted here. A paired app that still has them must not bring them back. */
+    fun deletedRooms(): List<String> = lock.withLock { q.getSetting(DELETED).executeAsOneOrNull() }?.split(',').orEmpty().filter { it.isNotEmpty() }
 
     // ---------------------------------------------------------------- donations
 
@@ -207,7 +216,7 @@ class LiveStore(
 
     private fun merge(sessionId: String, items: List<Incoming>, peerId: String?): MergeResult = write {
         val session = q.sessionById(sessionId).executeAsOneOrNull()
-        val inserted = ArrayList<CanonicalEvent>()
+        val inserted = ArrayList<CanonicalEvent>(); val seen = HashMap<String, Seen>()
         val streaks = LinkedHashSet<String>()
         val people = HashSet<String>()
         var duplicates = 0; var collisions = 0; var overlap = 0
@@ -233,13 +242,14 @@ class LiveStore(
                 e.user?.id, e.gift?.id, e.streakKey, (e.gift?.repeatCount ?: e.likes)?.toLong(),
                 e.likeTotal ?: e.viewers, body, e.v.toLong(),
             )
-            inserted += e
+            inserted += e; see(seen, e)
             e.streakKey?.let { streaks += it }
             if (e.type == EventType.SUPER_FAN) e.user?.let { people += it.id }
             // In the same transaction as the comment itself: each comment changes the list exactly once.
             if (e.type == EventType.CHAT && item.provenance == Provenance.LOCAL && session != null) command(session, e)
             if (peerId != null && mySpans.any { e.serverTime in it }) overlap++
         }
+        putSeen(sessionId, seen)
         streaks.flatMapTo(HashSet()) { rebuildStreak(sessionId, it, session?.streamer_user_id) }.plus(people).forEach { rebuildGifter(sessionId, it) }
         MergeResult(inserted, duplicates, insideOverlap = overlap, collisions = collisions)
     }
@@ -275,6 +285,66 @@ class LiveStore(
         q.putGifter(sessionId, userId, u?.handle, u?.nickname, u?.avatar, a.gift_count.toLong(), a.coins?.toLong() ?: 0,
             a.unknown_tx?.toLong() ?: 0, a.first_at!!, a.last_at!!, if ((a.peer_tx?.toLong() ?: 0) > 0) 1 else 0, badges.encode())
     }
+
+    // ---------------------------------------------------------------- everybody
+
+    /** What some events say about one person. The newest name counts, whatever the order. */
+    private class Seen(val first: Long, val last: Long, val handle: String?, val nickname: String?, val avatar: String?, val badges: Badges, val taps: Long) {
+        operator fun plus(o: Seen): Seen {
+            // Two that end at the same moment are decided the same way on both devices, or they would swap for ever.
+            fun newest(a: String?, b: String?) = if (a == null || b == null) a ?: b else if (o.last > last) b else if (o.last < last) a else maxOf(a, b)
+            return Seen(minOf(first, o.first), maxOf(last, o.last), newest(handle, o.handle), newest(nickname, o.nickname), newest(avatar, o.avatar),
+                Badges(badges.superFan || o.badges.superFan, badges.subscriber || o.badges.subscriber, badges.moderator || o.badges.moderator, listOfNotNull(badges.fanLevel, o.badges.fanLevel).maxOrNull()), taps + o.taps) }
+    }
+    private fun see(into: MutableMap<String, Seen>, e: CanonicalEvent) { val u = e.user ?: return; if (u.id.isEmpty() || u.id == "0" || u.id == UNKNOWN_USER) return
+        val s = Seen(e.serverTime, e.serverTime, u.handle, u.nickname, u.avatar, u.badges, if (e.type == EventType.LIKE) (e.likes ?: 0).toLong() else 0L); into[u.id] = into[u.id]?.plus(s) ?: s }
+    private fun putSeen(sessionId: String, seen: Map<String, Seen>) { for ((id, new) in seen) { val old = q.viewer(sessionId, id).executeAsOneOrNull()
+        val s = if (old == null) new else Seen(old.first_at, old.last_at, old.handle, old.nickname, old.avatar_url, Badges.decode(old.badges), old.taps) + new
+        val row = Viewer(sessionId, id, s.handle, s.nickname, s.avatar, s.badges.encode(), (s.badges.fanLevel ?: 0).toLong(), s.first, s.last, s.taps, old?.stamp ?: 0)
+        if (row != old) q.putViewer(row.copy(stamp = ++viewerStamp)) } }
+
+    /** Reads the next [page] events recorded before this version. False when everything has been read; each event counts exactly once. */
+    fun fillViewers(page: Long = 1_000): Boolean {
+        val (done, end) = (setting(FILL) ?: return false).split('/').map { it.toLongOrNull() ?: 0 }; if (done >= end) return false
+        val rows = lock.withLock { q.eventsWithUser(done, end, page).executeAsList() }; val by = rows.groupBy({ it.session_id }) { LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body) }
+            .mapValues { (_, l) -> HashMap<String, Seen>().also { m -> l.forEach { see(m, it) } } }
+        // Whatever was deleted in between stays deleted.
+        write { by.forEach { (id, m) -> if (q.sessionById(id).executeAsOneOrNull() != null) putSeen(id, m) }; q.putSetting(FILL, "${if (rows.size < page) end else rows.last().seq}/$end") }
+        return rows.size.toLong() == page
+    }
+
+    fun topTappers(sessionId: String, n: Long = 10): List<Viewer> = lock.withLock { q.topTappers(sessionId, n).executeAsList() }
+    /** The highest fan level of everybody in this streamer's fan club, as known before the LIVE [except]. */
+    fun levels(streamer: String, except: String): Map<String, Int> = lock.withLock { q.levels(streamer, except).executeAsList() }.associate { it.user_id to (it.level ?: 0).toInt() }
+
+    /** Everybody, over all recorded LIVEs or in one of them. The streamers themselves are not their own viewers. */
+    fun people(sessionId: String? = null): List<Person> = lock.withLock { val own = q.streamers().executeAsList().toHashSet()
+        if (sessionId != null) { val gifts = q.gifters(sessionId).executeAsList().associateBy { it.user_id }
+            q.viewersIn(sessionId).executeAsList().filter { it.user_id !in own }.map { v -> val g = gifts[v.user_id]; Person(v.user_id, v.handle, v.nickname, v.avatar_url, badges(g?.badges, v.badges), 1, v.taps, g?.gift_count ?: 0, g?.total_coins ?: 0, v.first_at, v.last_at) }
+        } else { val names = q.newestNames().executeAsList().associateBy { it.user_id }; val gifts = q.allGifts().executeAsList().associateBy { it.user_id }
+            q.everybody().executeAsList().filter { it.user_id !in own }.map { v -> val n = names[v.user_id]; val g = gifts[v.user_id]
+                Person(v.user_id, n?.handle, n?.nickname, n?.avatar_url, Badges((v.super_fan ?: 0) > 0, (v.subscriber ?: 0) > 0, (v.moderator ?: 0) > 0, v.level?.toInt()?.takeIf { it > 0 }), v.lives.toInt(), v.taps?.toLong() ?: 0, g?.gifts?.toLong() ?: 0, g?.coins?.toLong() ?: 0, v.first_at ?: 0, v.last_at ?: 0) } } }
+    private fun badges(a: String?, b: String?): Badges { val x = Badges.decode(a); val y = Badges.decode(b); return Badges(x.superFan || y.superFan, x.subscriber || y.subscriber, x.moderator || y.moderator, listOfNotNull(x.fanLevel, y.fanLevel).maxOrNull()) }
+
+    /** Everything known about one person. Null when nobody has ever seen them. */
+    fun userCalled(handle: String): String? = lock.withLock { q.userCalled(handle.lowercase()).executeAsOneOrNull() }
+    fun person(userId: String): PersonCard? = lock.withLock {
+        val seen = q.visits(userId).executeAsList(); val gave = q.gifterRows(userId).executeAsList().associateBy { it.session_id }; if (seen.isEmpty()) return null
+        val visits = seen.mapNotNull { v -> q.sessionById(v.session_id).executeAsOneOrNull()?.let { s -> val g = gave[v.session_id]; Visit(s, v.first_at, v.last_at, v.taps, g?.gift_count ?: 0, g?.total_coins ?: 0) } }
+        fun <T : Any> newest(f: (Viewer) -> T?) = seen.firstNotNullOfOrNull(f)
+        val who = Person(userId, newest { it.handle }, newest { it.nickname }, newest { it.avatar_url }, seen.map { Badges.decode(it.badges) }.plus(gave.values.map { it.badgeSet }).let { b -> Badges(b.any { it.superFan }, b.any { it.subscriber }, b.any { it.moderator }, b.mapNotNull { it.fanLevel }.maxOrNull()) },
+            visits.size, visits.sumOf { it.taps }, visits.sumOf { it.gifts }, visits.sumOf { it.coins }, seen.minOf { it.first_at }, seen.maxOf { it.last_at })
+        PersonCard(who, q.giftsFrom(userId).executeAsList().map { app.liverelay.core.alerts.GiftLine(it.gift_id, it.gift_name ?: "Gift ${it.gift_id}", it.gift_icon, it.quantity?.toLong() ?: 0, it.unit_coins?.toInt()) }.sortedWith(compareByDescending<app.liverelay.core.alerts.GiftLine> { it.count }.thenByDescending { it.coins ?: 0 }), visits)
+    }
+
+    /** What a paired app is told about everybody in one LIVE: joins and comments are not exchanged as events. */
+    fun seenAfter(sessionId: String, stamp: Long, limit: Long = 500): List<Viewer> = lock.withLock { q.viewersAfter(sessionId, stamp, limit).executeAsList() }
+    /** Rises with everything a paired app could still fetch from this LIVE. */
+    fun mark(sessionId: String): String = lock.withLock { "${q.recoverableCount(sessionId, EventType.RECOVERABLE).executeAsOne()}.${q.lastStampIn(sessionId).executeAsOne().MAX ?: 0}" }
+    /** Takes over who was there and when. Taps are left out: each side adds them up from the likes themselves. */
+    fun mergeSeen(sessionId: String, rows: List<Viewer>) { val s = session(sessionId) ?: return; val earliest = (s.live_started_at ?: (s.first_monitored - 24 * HOUR)) - 5 * 60_000
+        val good = rows.filter { it.user_id.length in 1..40 && it.user_id.all(Char::isDigit) && it.user_id != "0" && it.first_at in earliest..it.last_at && it.last_at <= clock() + HOUR && it.level in 0..1_000 }
+        if (good.isNotEmpty()) write { putSeen(sessionId, good.associate { it.user_id to Seen(it.first_at, it.last_at, it.handle?.take(80), it.nickname?.take(80), it.avatar_url?.takeIf { a -> a.startsWith("https://") && a.length < 1_000 }, Badges.decode(it.badges?.take(80)).copy(fanLevel = it.level.toInt().takeIf { l -> l > 0 }), 0) }) } }
 
     /** Throws away everything derived and computes it again from the events. */
     fun rebuild(sessionId: String) = write {
@@ -454,7 +524,7 @@ class LiveStore(
 
     companion object {
         const val ACTIVE = "ACTIVE"; const val SUSPENDED = "SUSPENDED"; const val ENDED = "ENDED"; const val INTERRUPTED = "INTERRUPTED"
-        const val UNKNOWN_USER = "?"
+        const val UNKNOWN_USER = "?"; private const val FILL = "viewers_filled"; private const val DELETED = "deleted_lives"
         const val HOUR = 3_600_000L
         /** Several people in one comment, or added in one go, keep their order. */
         private const val PLACES = 1_000L

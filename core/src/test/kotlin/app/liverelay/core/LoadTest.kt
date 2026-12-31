@@ -35,7 +35,11 @@ class LoadTest {
         val people = List(10_000) { i -> val u = f.users[i % 5000]; if (i < 5000) u else u.copy(id = u.id + 5_000_000, handle = "second_$i") }
         people.chunked(500).forEachIndexed { n, c -> s.feed(id, c.map { f.gift(it, SimFactory.HAT, time = T0 + n * 1000L) }) }
         lateinit var all: List<app.liverelay.db.Gifter>; val read = List(5) { measureTimeMillis { all = s.gifters(id) } }.sorted()[2]; assertEquals(10_000, all.size)
-        lateinit var hits: List<app.liverelay.db.Gifter>; val search = List(5) { measureTimeMillis { hits = all.apply(GifterFilter(query = "second_9999", sort = GifterSort.NAME)) } }.sorted()[2]; assertEquals(1, hits.size)
-        println("GIFTERS 10000 read=${read}ms search=${search}ms"); assertTrue(read + search < 2_000); s.close()
+        // The same people in ten more LIVEs, as they are on the page Viewers.
+        for (n in 1..10) { val room = "700000000000000010$n"; val other = s.openSession(room, "streamer"); s.mergeSeen(other, s.seenAfter(id, 0, 20_000).map { it.copy(session_id = other) }) }
+        lateinit var everybody: List<Person>; val viewers = List(3) { measureTimeMillis { everybody = s.people() } }.sorted()[1]; assertEquals(10_000, everybody.size); assertTrue(everybody.all { it.lives == 11 && it.coins == 99L })
+        lateinit var hits: List<Person>; val search = List(5) { measureTimeMillis { hits = everybody.apply(PersonFilter(query = "second_9999", sort = PersonSort.NAME)) } }.sorted()[2]; assertEquals(1, hits.size)
+        val card = List(5) { measureTimeMillis { assertEquals(11, s.person(hits.single().userId)!!.visits.size) } }.sorted()[2]
+        println("GIFTERS 10000 read=${read}ms viewers in 11 LIVEs=${viewers}ms search=${search}ms card=${card}ms"); assertTrue(read + viewers + search + card < 3_000); s.close()
     }
 }

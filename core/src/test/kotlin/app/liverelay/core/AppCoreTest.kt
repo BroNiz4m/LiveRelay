@@ -114,7 +114,7 @@ class AppCoreTest {
             suspend fun refused(part: String) { pc.highlight(e); val n = pc.highlighting.first { it != null }!!.note; assertTrue(n?.contains(part) == true, "$n"); assertNull(card.value); pc.highlighting.value = null }
             pp.popupsSeen = false; refused("not allowed"); pp.popupsSeen = true; phone.saveAlerts { it.copy(comment = it.comment.copy(enabled = false)) }; refused("switched off on Redmi"); phone.saveAlerts { it.copy(comment = it.comment.copy(enabled = true)) }
             phone.disconnect(); phone.monitorState.first { !it.recording }; refused("not recording this LIVE"); phone.peers.stop(); pc.peers.peers.first { l -> l.none { it.online } }; refused("not connected")
-            assertEquals(0, pc.production.store.read { it.recentDeliveries(50).executeAsList() }.size)
+            assertEquals(0, pc.production.store.read { it.recentDeliveries(50).executeAsList() }.count { d -> AlertKind.ARRIVALS.none { it.name == d.kind } }, "a highlight is no alert")
         } finally { s.cancel() } } }
     @Test fun `commands are found while a thousand people write at once`() = app(FakePlatform(live = SimConnector(0.0))) { a, p ->
         a.connect("@streamer"); a.monitorState.first { it.phase == Phase.CONNECTED }; val live = p.live as SimConnector; var n = 0; val waits = ArrayList<Long>()

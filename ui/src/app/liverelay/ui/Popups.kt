@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import app.liverelay.core.alerts.*
 import app.liverelay.core.highlight.CommentCard
 import kotlinx.coroutines.Job
@@ -46,8 +47,12 @@ object PopupGeometry {
     /** About as high as a comment of two lines. */
     private const val COMMENT = 120f
     fun card(wide: Boolean, size: PopupSize) = (if (wide) 44f else 62f) * size.scale
-    /** The bar for a special guest is slimmer than the others. */
+    /** The bars for people who join are slimmer than the others. */
     fun guest(wide: Boolean) = if (wide) 40f else 52f
+    /** Without the size the streamer chose. Sideways nothing is higher than one line of a gift. */
+    fun height(k: AlertKind, wide: Boolean) = if (k.isArrival || k == AlertKind.GOAL) guest(wide) else if (wide) 44f else when (k) { AlertKind.TOP -> 88f; AlertKind.TAPPER -> 108f; AlertKind.COMBO -> 68f; else -> 62f }
+    /** The highest three that can stand below each other, and confetti under them. */
+    const val TALLEST = 108f + 88f + 68f + 2 * GAP + 80f
     /** How far the confetti flies from it. A window with a guest is so much taller, also when nothing else is up. */
     fun confetti(wide: Boolean) = if (wide) 74f else 140f
     /** In the lower half the pop-ups grow upwards, so that they never leave the screen. */
@@ -74,10 +79,15 @@ abstract class DrawOnlyHost(override val isPhone: Boolean) : UiHost {
 
 /** All pop-ups that are up. [wide]: a phone held sideways, where every pop-up is one line. */
 @Composable fun PopupStack(cards: List<AlertCard>, size: PopupSize, wide: Boolean, fromBottom: Boolean, modifier: Modifier = Modifier, /** The window ends where the pop-ups end, so it has to leave room for the confetti. */ room: Boolean = false, still: Float? = null) = Scaled(size) {
-    val guest = cards.firstOrNull { it.kind == AlertKind.GUEST }; val fly = PopupGeometry.guest(wide) + PopupGeometry.confetti(wide)
-    Box(if (room && guest != null) modifier.heightIn(min = fly.dp) else modifier, contentAlignment = if (fromBottom) Alignment.BottomStart else Alignment.TopStart) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { if (c.kind == AlertKind.GUEST) GuestBar(c, wide, fromBottom) else PopupCard(c, wide) } } }
-        if (guest != null) key(guest.id) { Confetti(wide, fromBottom, Modifier.over(fly, fromBottom), still) } } }
+    val fly = PopupGeometry.guest(wide) + PopupGeometry.confetti(wide)
+    // Where the lowest paper of all may come to, counted from the edge at which the first pop-up stands.
+    var down = 0f; var need = 0f; cards.forEach { c -> if (papers(c, wide) > 0) need = maxOf(need, down + fly); down += PopupGeometry.height(c.kind, wide) + PopupGeometry.GAP }
+    Box(if (room && need > 0) modifier.heightIn(min = need.dp) else modifier, contentAlignment = if (fromBottom) Alignment.BottomStart else Alignment.TopStart) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PopupGeometry.GAP.dp)) { (if (fromBottom) cards.asReversed() else cards).forEach { c -> key(c.id) { val n = papers(c, wide)
+            Box(Modifier.zIndex(n.toFloat())) {
+                when { c.kind.isArrival -> GuestBar(c, wide, fromBottom); c.kind == AlertKind.TOP || c.kind == AlertKind.TAPPER -> RankingCard(c, wide, fromBottom); c.kind == AlertKind.GOAL -> key(c.likes >= c.goal) { GoalBar(c, wide, fromBottom) }; c.kind == AlertKind.COMBO -> ComboCard(c, wide, still); else -> PopupCard(c, wide) }
+                // Once for everybody who comes; for a long combo again with every ten gifts.
+                if (n > 0) key(if (c.kind == AlertKind.COMBO) c.count / 10 else c.goal) { Confetti(wide, fromBottom, Modifier.align(if (fromBottom) Alignment.BottomStart else Alignment.TopStart).over(fly, fromBottom), still, n) } } } } } } }
 /** As wide as the pop-ups and [height] high, without making the stack any larger. */
 private fun Modifier.over(height: Float, fromBottom: Boolean) = fillMaxWidth().layout { m, c -> val h = height.dp.roundToPx(); val p = m.measure(c.copy(minHeight = h, maxHeight = h)); layout(p.width, 0) { p.place(0, if (fromBottom) -h else 0) } }
 

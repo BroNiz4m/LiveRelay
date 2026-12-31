@@ -57,7 +57,8 @@ object DonationGeometry {
         // The picture has a see-through edge of its own.
         val from = top(a.donations, comment, wide, areaHeight, size); val start = from + (if (comment == null) 8f * s else 0f); val end = from + if (comment != null) words(wide, size) else if (wide) 140f * s else height(size)
         val room = if (PopupGeometry.fromBottom(at)) { val bottom = areaHeight - y; if (bottom <= start) return most; bottom - end } else { if (y >= end) return most; start - y }
-        return ((room + gap) / (card + gap)).toInt().coerceIn(0, most)
+        // Upright a ranking is higher than the others. It may come at any time, so there is room for one of them.
+        return ((room - (if (wide) 0f else 46f * s) + gap) / (card + gap)).toInt().coerceIn(if (room >= card) 1 else 0, most)
     }
 }
 

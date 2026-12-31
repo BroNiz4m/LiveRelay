@@ -17,8 +17,9 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
     // ------------------------------------------------------------------ answering
 
     fun answer(m: Msg): Msg? {
-        if (m.t !in setOf("SUMMARY", "PULL", "BUCKET")) return null
+        if (m.t !in setOf("SUMMARY", "PULL", "BUCKET", "LIVES", "SEEN")) return null
         if (m.mode != store.mode.name) throw PeerError("MODE_MISMATCH")
+        if (m.t == "LIVES") return Msg("LIVES", lives = store.sessions().filter(store::over).take(MAX_LIVES).map { Past(it.room_id, store.mark(it.id)) })
         val id = store.sessionId(m.room ?: throw PeerError("NO_ROOM"))
         val s = store.session(id) ?: throw PeerError("NO_SESSION")
         return when (m.t) {
@@ -30,6 +31,7 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
                     max, digests(store.read { q -> q.syncKeys(id, max, EventType.RECOVERABLE).executeAsList().map { it.event_key to it.server_time } }),
                 ))
             }
+            "SEEN" -> { val rows = store.seenAfter(id, m.after, SEEN_PAGE + 1L); Msg("SEEN", seen = rows.take(SEEN_PAGE).map { SeenRow(it.user_id, it.first_at, it.last_at, it.handle, it.nickname, it.avatar_url, it.badges, it.level, it.stamp) }, more = rows.size > SEEN_PAGE) }
             "PULL" -> page(store.read { it.syncEvents(id, m.after, m.upTo, EventType.RECOVERABLE, pageEvents + 1).executeAsList().map { r -> Wire(r.seq, r.body) } })
             else -> page(store.read { it.syncBucket(id, m.bucket, m.bucket + BUCKET_MS, m.after, m.upTo, EventType.RECOVERABLE, pageEvents + 1).executeAsList().map { r -> Wire(r.seq, r.body) } })
         }
@@ -51,7 +53,7 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
         if (sum.roomId != roomId) throw PeerError("The other app is on a different LIVE")
         val id = store.sessionId(roomId)
         if (store.session(id) == null) {
-            store.openSession(roomId, sum.handle, sum.streamerId, sum.title, sum.startedAt)
+            store.openSession(roomId, sum.handle, sum.streamerId, sum.title, sum.startedAt, sum.spans.minOfOrNull { it.from }?.takeIf { it in 1..store.clock() })
             if (sum.status == LiveStore.ENDED) store.setStatus(id, LiveStore.ENDED, sum.endedAt) else store.setStatus(id, LiveStore.INTERRUPTED)
         } else if (store.session(id)!!.live_started_at == null && sum.startedAt != null) store.update { it.updateSessionInfo(null, null, sum.startedAt, id) }
 
@@ -104,6 +106,29 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
         return SyncReport(total.received, total.merged, total.duplicates, total.rejected, total.overlap, divergent, gaps, total.events, total.gifts)
     }
 
+    /** Who was there and when, as far as the peer knows more than we do. */
+    suspend fun pullSeen(roomId: String, peerId: String, peerEpoch: String, ask: suspend (Msg) -> Msg) {
+        val id = store.sessionId(roomId); val name = "$SEEN_AT$peerId:$roomId"; val (epoch, at) = store.setting(name)?.split('|')?.takeIf { it.size == 2 } ?: listOf(peerEpoch, "0"); var after = if (epoch == peerEpoch) at.toLongOrNull() ?: 0 else 0
+        do { val r = ask(Msg("SEEN", room = roomId, mode = store.mode.name, after = after)); val rows = r.seen.orEmpty(); if (rows.isEmpty()) break
+            store.mergeSeen(id, rows.map { app.liverelay.db.Viewer(id, it.id, it.handle, it.name, it.avatar, it.badges, it.level, it.from, it.to, 0, 0) })
+            val last = rows.maxOf { it.stamp }; if (last <= after) break; after = last; store.putSetting(name, "$peerEpoch|$after")
+        } while (r.more)
+    }
+
+    /**
+     * LIVEs that are over and that the peer has more of than we do, so that both show the same about everybody. What
+     * the user deleted here is not brought back. Returns how many were fetched.
+     */
+    suspend fun pullPast(peerId: String, peerEpoch: String, transport: String, skip: String?, ask: suspend (Msg) -> Msg): Int {
+        val name = "$PAST$peerId"; val done = store.setting(name)?.split(',').orEmpty().mapNotNull { x -> x.split('=').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap(LinkedHashMap()); val gone = store.deletedRooms().toHashSet(); var n = 0
+        for (p in ask(Msg("LIVES", mode = store.mode.name)).lives.orEmpty().take(MAX_LIVES)) { if (p.room == skip || p.room in gone || p.room.isEmpty() || !p.room.all(Char::isDigit) || p.mark.length > 60) continue
+            val mark = "$peerEpoch:${p.mark}"; if (done[p.room] == mark) continue
+            pull(p.room, peerId, peerEpoch, transport, ask); pullSeen(p.room, peerId, peerEpoch, ask); n++
+            done[p.room] = mark; store.putSetting(name, done.entries.toList().takeLast(MAX_LIVES * 2).joinToString(",") { "${it.key}=${it.value}" })
+        }
+        return n
+    }
+
     private fun seen(id: String, peerId: String) = store.read { q -> q.seenKeys(id, peerId).executeAsList().map { it.event_key to it.server_time } }
 
     private class MergeSum(val received: Int = 0, val merged: Int = 0, val duplicates: Int = 0, val rejected: Int = 0, val overlap: Int = 0, val events: List<CanonicalEvent> = emptyList(), val gifts: List<Pair<Long, String>> = emptyList()) {
@@ -112,7 +137,7 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
     }
 
     companion object {
-        const val BUCKET_MS = 60_000L
+        const val BUCKET_MS = 60_000L; private const val SEEN_PAGE = 500; private const val MAX_LIVES = 200; private const val SEEN_AT = "seen_at:"; private const val PAST = "past_lives:"
 
         /** Order-independent fingerprint of the event keys in each minute. */
         fun digests(keys: List<Pair<String, Long>>): List<Digest> = keys.groupBy { it.second - Math.floorMod(it.second, BUCKET_MS) }.map { (bucket, items) ->

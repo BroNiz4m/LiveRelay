@@ -33,5 +33,5 @@ compose.desktop.application {
         windows { perUserInstall = true; menu = true; menuGroup = "LiveRelay"; shortcut = true; upgradeUuid = "8f0c2f4e-5c0b-4a53-9a3f-2a6c3b8f7d11"; iconFile.set(project.file("icon.ico")) }
     }
 }
-tasks.test { useJUnitPlatform(); maxHeapSize = "1g"; systemProperty("liverelay.version", appVersion); providers.gradleProperty("liverelay.sounds").orNull?.let { systemProperty("own.sounds", it) }; systemProperty("renders", layout.buildDirectory.dir("renders").get().asFile.path); testLogging { events("failed"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
+tasks.test { useJUnitPlatform(); maxParallelForks = 3; maxHeapSize = "1g"; systemProperty("liverelay.version", appVersion); providers.gradleProperty("liverelay.sounds").orNull?.let { systemProperty("own.sounds", it) }; systemProperty("renders", layout.buildDirectory.dir("renders").get().asFile.path); testLogging { events("failed"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
 tasks.register("testClasspath") { val cp = sourceSets.test.get().runtimeClasspath; dependsOn(cp); doLast { println("CP=" + cp.asPath) } }

@@ -1,0 +1,18 @@
+-- 6 to 7: everybody who was seen in a LIVE. Only adds a table; LiveStore.fillViewers reads the LIVEs already recorded into it.
+CREATE TABLE viewer (
+  session_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  handle TEXT,
+  nickname TEXT,
+  avatar_url TEXT,
+  badges TEXT,
+  level INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  taps INTEGER NOT NULL,
+  stamp INTEGER NOT NULL,
+  PRIMARY KEY (session_id, user_id)
+);
+CREATE INDEX viewer_taps ON viewer(session_id, taps);
+CREATE INDEX viewer_user ON viewer(user_id);
+CREATE INDEX viewer_stamp ON viewer(session_id, stamp);

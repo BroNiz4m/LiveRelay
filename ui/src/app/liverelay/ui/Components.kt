@@ -290,19 +290,6 @@ private object Pictures {
 
 @Composable fun RecoveredDot(modifier: Modifier = Modifier) = Box(modifier.size(8.dp).background(C.peer, CircleShape).semantics { contentDescription = "Includes recovered events" })
 
-@Composable fun GifterRow(rank: Int, g: Gifter, selected: Boolean = false, side: Dp = edge, onClick: () -> Unit) = Column(Modifier.background(if (selected) C.selected else Color.Transparent)) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = side, vertical = if (LocalHost.current.isPhone) 11.dp else 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-        Text("$rank", Modifier.widthIn(min = 22.dp), color = C.muted, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), textAlign = TextAlign.Center)
-        Avatar(g.displayName, g.avatar_url)
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) { Text(g.displayName, Modifier.weight(1f, false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall); if (g.has_peer_data != 0L) RecoveredDot(Modifier.padding(start = 7.dp)) }
-            Text((g.handle?.let { "@$it · " } ?: "") + "${Fmt.n(g.gift_count)} gift${if (g.gift_count == 1L) "" else "s"}", color = C.muted, style = MaterialTheme.typography.bodySmall, maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis); PersonTags(g.badgeSet, Modifier.padding(top = 5.dp))
-        }
-        Column(horizontalAlignment = Alignment.End) { Text(Fmt.n(g.total_coins), style = MaterialTheme.typography.titleSmall); Muted(if (g.unknown_value_tx > 0) "coins + ${g.unknown_value_tx} unknown" else "coins") }
-    }
-    Line(Modifier.padding(horizontal = side))
-}
-
 private val CanonicalEvent.who get() = user?.nickname ?: user?.handle ?: "Someone"
 fun CanonicalEvent.sentence(): String { val who = who
     return when (type) {
@@ -310,6 +297,9 @@ fun CanonicalEvent.sentence(): String { val who = who
         EventType.FOLLOW -> "$who followed"; EventType.SHARE -> "$who shared the LIVE"; EventType.SUBSCRIBE -> "$who subscribed"; EventType.SUPER_FAN -> "$who became a Super Fan"; EventType.CHAT -> "$who: ${text.orEmpty().ifBlank { "Sticker" }}"
         EventType.CONTROL -> when (action) { ControlAction.PAUSED -> "LIVE paused"; ControlAction.UNPAUSED -> "LIVE continues"; ControlAction.ENDED -> "LIVE ended"; ControlAction.SUSPENDED -> "LIVE suspended by TikTok"; else -> "LIVE status changed" }
         else -> type.lowercase().replaceFirstChar { it.uppercase() } } }
+
+/** A row about somebody opens their card. */
+@Composable private fun Modifier.opening(userId: String?): Modifier { val app = LocalApp.current; return if (userId.isNullOrBlank()) this else clickable(onClickLabel = "Open the card") { app.showPerson(userId) } }
 
 /** While a streak is running TikTok sends one message per tap; the list shows only the newest of each streak. */
 fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { val seen = HashSet<String>(); return filter { a -> a.event.streakKey?.let { seen.add(it) } ?: true } }
@@ -323,7 +313,7 @@ fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { va
 
 /** A comment of a moderator, with room for what it says. */
 @Composable fun ModeratorRow(a: LiveStore.Activity, side: Dp = edge, marked: Boolean = false, highlight: ((CanonicalEvent) -> Unit)? = null) { val e = a.event; val pictures = e.stickers.orEmpty().mapNotNull { it.url }
-    Row(Modifier.fillMaxWidth().padding(start = side, end = (side - 6.dp).coerceAtLeast(6.dp), top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Avatar(e.who, e.user?.avatar, 32)
+    Row(Modifier.fillMaxWidth().opening(e.user?.id).padding(start = side, end = (side - 6.dp).coerceAtLeast(6.dp), top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Avatar(e.who, e.user?.avatar, 32)
         Column(Modifier.weight(1f)) { Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { Text(e.who, Modifier.weight(1f, false), color = C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(Fmt.clock(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp)) }
             if (!e.text.isNullOrBlank() || pictures.isEmpty()) Text(e.text.orEmpty().ifBlank { "Sticker" }, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis); if (pictures.isNotEmpty()) Stickers(pictures, 34, 6, Modifier.padding(top = 4.dp)) }
         if (highlight != null) HighlightButton(marked) { highlight(e) } else if (marked) Badge(Icons.Highlight, "Highlighted", C.link) }
@@ -332,7 +322,7 @@ fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { va
 /** [highlight]: what the button on a comment does; without it there is no button. [marked]: this comment is the highlighted one, and can be highlighted again. */
 @Composable fun ActivityRow(a: LiveStore.Activity, side: Dp = edge, marked: Boolean = false, highlight: ((CanonicalEvent) -> Unit)? = null) {
     val e = a.event; val gift = e.type == EventType.GIFT; val phone = LocalHost.current.isPhone; val tile = if (phone) 34 else 30
-    Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = if (phone) 10.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+    Row(Modifier.fillMaxWidth().opening(e.user?.id).padding(horizontal = side, vertical = if (phone) 10.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         if (gift) Tiled(tile) { GiftPicture(e.gift?.icon, tile * 3 / 4) } else { val fan = e.type == EventType.SUPER_FAN; Tile(when (e.type) { EventType.FOLLOW -> Icons.PersonAdd; EventType.SHARE -> Icons.Share; EventType.SUBSCRIBE -> Icons.Star; EventType.SUPER_FAN -> Icons.StarFull; EventType.CHAT -> Icons.Chat; EventType.LIKE -> Icons.Favorite; else -> Icons.Info }, tile, if (fan) C.warn else C.link, if (fan) C.warnBg else C.surface2) }
         if (e.user?.superFan == true && e.type != EventType.SUPER_FAN) Icon(Icons.StarFull, "Super Fan", Modifier.size(14.dp), tint = C.warn)
         val pictures = if (e.type == EventType.CHAT) e.stickers.orEmpty().mapNotNull { it.url } else emptyList()

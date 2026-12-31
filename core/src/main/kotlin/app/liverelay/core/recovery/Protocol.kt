@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicLong
     val protocol: List<Int>, val schemaRead: List<Int>, val dbEpoch: String,
     /** 1: shares players, VIPs and special guests (version 1.10 and later). */
     val team: Int = 0,
+    /** 1: exchanges older LIVEs, and who was seen in them (version 1.11 and later). */
+    val lives: Int = 0,
 )
 @Serializable data class Beat(
     val phase: String, val roomId: String? = null, val connected: Boolean = false, val lastServerTime: Long? = null,
@@ -41,14 +43,20 @@ import java.util.concurrent.atomic.AtomicLong
     val media: List<app.liverelay.core.donations.DonationMedia> = emptyList(), val video: Boolean = false, val stop: Boolean = false)
 
 /** Shows the pop-up for special guests once, as a test. */
-@Serializable data class GuestAsk(val name: String, val avatar: String? = null)
+@Serializable data class GuestAsk(val name: String, val avatar: String? = null, /** One of the other kinds of special people, since version 1.11. */ val kind: String? = null, val level: Int? = null)
 
 /** Every message between the two apps. Unknown fields and unknown [t] values are ignored, so versions can differ. */
 @Serializable data class Msg(
     val t: String, val id: Long = 0, val re: Long = 0, val hello: Hello? = null, val beat: Beat? = null, val room: String? = null, val mode: String? = null,
     val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
     val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null, val team: app.liverelay.core.team.TeamMsg? = null, val guest: GuestAsk? = null,
+    val lives: List<Past>? = null, val seen: List<SeenRow>? = null,
 )
+
+/** A LIVE that is over. [mark] changes when there is more to fetch from it than before. */
+@Serializable data class Past(val room: String, val mark: String)
+/** When somebody was in a LIVE, and the newest that is known about them. */
+@Serializable data class SeenRow(val id: String, val from: Long, val to: Long, val handle: String? = null, val name: String? = null, val avatar: String? = null, val badges: String? = null, val level: Long = 0, val stamp: Long = 0)
 
 class PeerError(message: String) : Exception(message)
 

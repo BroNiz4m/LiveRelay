@@ -110,32 +110,32 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class Page(val title: String, val icon: ImageVector) {
-    Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Gifters("Gifters", Icons.Groups), Testing("Testing", Icons.Science), Settings("Settings", Icons.Settings),
+    Dashboard("Dashboard", Icons.Dashboard), Players("Players", Icons.SportsEsports), Viewers("Viewers", Icons.Groups), Testing("Testing", Icons.Science), Settings("Settings", Icons.Settings),
     Sociabuzz("Sociabuzz", Icons.Heart), Sessions("Sessions", Icons.History), Activity("Activity", Icons.ListAlt), Analytics("Analytics", Icons.ShowChart), Guests("Special guests", Icons.Confetti), Alerts("Sounds and pop-ups", Icons.VolumeUp), Background("Background recording", Icons.Shield), Recovery("Pairing", Icons.Sync), Updates("Updates", Icons.SystemUpdate), Diagnostics("Diagnostics", Icons.MonitorHeart), Data("Connection and data", Icons.Data)
 }
-private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Gifters, Page.Settings)
+private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Viewers, Page.Settings)
 
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun PhoneUi(first: Page = Page.Dashboard) {
-    var stack by rememberSaveable { mutableStateOf(listOf(first.name)) }; val page = Page.valueOf(stack.last()); var top by rememberSaveable { mutableStateOf(false) }; var person by rememberSaveable { mutableStateOf<String?>(null) }; var menu by remember { mutableStateOf(false) }; var mods by rememberSaveable { mutableStateOf(false) }
+    var stack by rememberSaveable { mutableStateOf(listOf(first.name)) }; val page = Page.valueOf(stack.last()); var view by rememberSaveable { mutableStateOf(PeopleView.ALL) }; var gifters by rememberSaveable { mutableStateOf(false) }; var menu by remember { mutableStateOf(false) }; var mods by rememberSaveable { mutableStateOf(false) }
     val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val activity = LocalActivity.current as? MainActivity; val players by app.players.collectAsState(); val waiting = players.waiting.size
-    fun back() { if (person != null) person = null else stack = stack.dropLast(1) }
-    fun go(p: Page) { person = null; stack = if (p in roots) (if (p == Page.Dashboard) listOf(p.name) else listOf(Page.Dashboard.name, p.name)) else stack + p.name }
-    BackHandler(stack.size > 1 || person != null) { back() }
+    fun back() { stack = stack.dropLast(1) }
+    fun go(p: Page) { gifters = false; stack = if (p in roots) (if (p == Page.Dashboard) listOf(p.name) else listOf(Page.Dashboard.name, p.name)) else stack + p.name }
+    BackHandler(stack.size > 1) { back() }
     LaunchedEffect(state.phase.active) { if (state.phase.active) activity?.allowNotifications() }
     val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES && page != Page.Updates) { go(Page.Settings); go(Page.Updates) }; if (goal == AppCore.PAIRING && page != Page.Recovery) { go(Page.Settings); go(Page.Recovery) }; if (goal != null) app.goTo.value = null }; val new by app.newVersion.collectAsState(); val gift by app.unseenDonation.collectAsState()
     LifecycleResumeEffect(page) { app.popupsInTheWay.value = page == Page.Players; app.inFront.value = page != Page.Alerts; onPauseOrDispose { app.popupsInTheWay.value = false; app.inFront.value = false } }
-    BoxWithConstraints(Modifier.fillMaxSize()) { val rail = maxWidth >= 600.dp; val low = maxHeight < 480.dp; val child = page !in roots || person != null
+    BoxWithConstraints(Modifier.fillMaxSize()) { val rail = maxWidth >= 600.dp; val low = maxHeight < 480.dp; val child = page !in roots
         Scaffold(containerColor = C.bg, topBar = {
-            TopAppBar({ Row(verticalAlignment = Alignment.CenterVertically) { if (page == Page.Dashboard) Image(rememberVectorPainter(Icons.Mark), null, Modifier.padding(end = 9.dp).size(36.dp)); Text(if (page == Page.Dashboard) "LiveRelay" else if (person != null) "Gifter" else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall) } },
+            TopAppBar({ Row(verticalAlignment = Alignment.CenterVertically) { if (page == Page.Dashboard) Image(rememberVectorPainter(Icons.Mark), null, Modifier.padding(end = 9.dp).size(36.dp)); Text(if (page == Page.Dashboard) "LiveRelay" else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = C.bg, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
                 navigationIcon = { if (child) IconButton(::back) { Icon(Icons.ArrowBack, "Back") } },
                 actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Guests, Page.Sessions, Page.Activity, Page.Analytics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; mods = false; go(p) }, leadingIcon = { Tile(p.icon, 34) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
         }, bottomBar = { if (!rail) Column { Line(); NavigationBar(containerColor = C.bg, tonalElevation = 0.dp) { roots.forEach { p -> NavigationBarItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } } } }) { pad ->
             Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
                 if (rail) NavigationRail(containerColor = C.bg) { roots.forEach { p -> NavigationRailItem(p == root(stack), { go(p) }, { NavIcon(p, waiting, new != null, gift) }, label = { NavLabel(p.title) }, colors = NavigationRailItemDefaults.colors(selectedIconColor = C.link, selectedTextColor = C.link, indicatorColor = C.selected, unselectedIconColor = C.muted, unselectedTextColor = C.muted)) } }
-                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
-                    Page.Dashboard -> DashboardScreen({ top = false; go(Page.Gifters) }, { top = true; go(Page.Gifters) }, { mods = false; go(Page.Activity) }, { mods = true; go(Page.Activity) }, { go(Page.Sessions) }) { g -> go(Page.Gifters); person = g.user_id }
-                    Page.Gifters -> GiftersScreen(top, { top = it }, person) { person = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(mods); Page.Analytics -> AnalyticsScreen()
+                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); ViewerCardHost(); if (page in roots) PopupHint(); Box(Modifier.weight(1f)) { when (page) {
+                    Page.Dashboard -> DashboardScreen({ view = PeopleView.ALL; go(Page.Viewers); gifters = true }, { view = PeopleView.GIFTS; go(Page.Viewers) }, { mods = false; go(Page.Activity) }, { mods = true; go(Page.Activity) }, { go(Page.Sessions) })
+                    Page.Viewers -> ViewersScreen(view, PeopleView.entries, gifters) { view = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(mods); Page.Analytics -> AnalyticsScreen()
                     Page.Guests -> GuestsScreen(); Page.Sociabuzz -> SociabuzzScreen(); Page.Alerts -> AlertsScreen(); Page.Background -> BackgroundScreen(); Page.Recovery -> RecoveryScreen(); Page.Updates -> UpdatesScreen(); Page.Diagnostics -> DiagnosticsScreen()
                     Page.Data -> Scrolling(gap = 20.dp) { DataSettings() }
                 } } }

@@ -8,13 +8,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 
-/** [needsSound]: stays off until the streamer adds a sound of their own. [silent]: a pop-up only, never a sound. */
-/** [silent]: not among the alerts of the LIVE itself. Players, donations and special guests have their own place in the settings. */
+/** [needsSound]: stays off until the streamer adds a sound of their own. [silent]: a pop-up, without a sound until one is added; these have a place of their own in the settings. */
 enum class AlertKind(val label: String, val needsSound: Boolean = false, val silent: Boolean = false) {
     FOLLOW("Follows"), GIFT("Gifts"), BIG_GIFT("Big gifts"), SUBSCRIBE("Subscribers", true), SUPER_FAN("Super Fans", true), PLAYER("Players", silent = true), DONATION("Donations", silent = true),
     /** Somebody from the list of special guests is here. */
-    GUEST("Special guests", silent = true);
-    val isGift get() = this == GIFT || this == BIG_GIFT
+    GUEST("Special guests", silent = true),
+    /** The same for everybody whom TikTok marks with a badge. */
+    SUPER_HERE("Super Fans joining", silent = true), MOD_HERE("Moderators joining", silent = true), FAN_HERE("Fans joining", silent = true),
+    /** Many gifts of one person in a row. */
+    COMBO("Gift Combo", silent = true),
+    /** Somebody else has given, or tapped, the most in this LIVE. */
+    TOP("New Top 1", silent = true), TAPPER("Top Tapper", silent = true),
+    GOAL("Like goal", silent = true);
+    val isGift get() = this == GIFT || this == BIG_GIFT || this == COMBO
+    /** Somebody special has come. */
+    val isArrival get() = this in ARRIVALS
+    companion object { /** The highest first: everybody gets one bar. */ val ARRIVALS = listOf(GUEST, SUPER_HERE, MOD_HERE, FAN_HERE) }
 }
 
 /** [sound] is "file:<path>", or empty for none: LiveRelay has no sounds of its own. */
@@ -57,10 +66,13 @@ data class AlertConfig(
     /** Donations through Sociabuzz. */
     val donation: AlertRule = AlertRule(), val donations: DonationLook = DonationLook(),
     /** Special guests. In silence until the streamer adds a sound. */
-    val guest: AlertRule = AlertRule(),
+    val guest: AlertRule = AlertRule(), val superHere: AlertRule = AlertRule(), val modHere: AlertRule = AlertRule(), val fanHere: AlertRule = AlertRule(),
+    val combo: AlertRule = AlertRule(), val top: AlertRule = AlertRule(), val tapper: AlertRule = AlertRule(), val goal: AlertRule = AlertRule(),
 ) {
-    fun rule(k: AlertKind) = when (k) { AlertKind.FOLLOW -> follow; AlertKind.GIFT -> gift; AlertKind.BIG_GIFT -> bigGift; AlertKind.SUBSCRIBE -> subscribe; AlertKind.SUPER_FAN -> superFan; AlertKind.PLAYER -> player; AlertKind.DONATION -> donation; AlertKind.GUEST -> guest }
-    fun with(k: AlertKind, r: AlertRule) = when (k) { AlertKind.FOLLOW -> copy(follow = r); AlertKind.GIFT -> copy(gift = r); AlertKind.BIG_GIFT -> copy(bigGift = r); AlertKind.SUBSCRIBE -> copy(subscribe = r); AlertKind.SUPER_FAN -> copy(superFan = r); AlertKind.PLAYER -> copy(player = r); AlertKind.DONATION -> copy(donation = r); AlertKind.GUEST -> copy(guest = r) }
+    fun rule(k: AlertKind) = when (k) { AlertKind.FOLLOW -> follow; AlertKind.GIFT -> gift; AlertKind.BIG_GIFT -> bigGift; AlertKind.SUBSCRIBE -> subscribe; AlertKind.SUPER_FAN -> superFan; AlertKind.PLAYER -> player; AlertKind.DONATION -> donation; AlertKind.GUEST -> guest
+        AlertKind.SUPER_HERE -> superHere; AlertKind.MOD_HERE -> modHere; AlertKind.FAN_HERE -> fanHere; AlertKind.COMBO -> combo; AlertKind.TOP -> top; AlertKind.TAPPER -> tapper; AlertKind.GOAL -> goal }
+    fun with(k: AlertKind, r: AlertRule) = when (k) { AlertKind.FOLLOW -> copy(follow = r); AlertKind.GIFT -> copy(gift = r); AlertKind.BIG_GIFT -> copy(bigGift = r); AlertKind.SUBSCRIBE -> copy(subscribe = r); AlertKind.SUPER_FAN -> copy(superFan = r); AlertKind.PLAYER -> copy(player = r); AlertKind.DONATION -> copy(donation = r); AlertKind.GUEST -> copy(guest = r)
+        AlertKind.SUPER_HERE -> copy(superHere = r); AlertKind.MOD_HERE -> copy(modHere = r); AlertKind.FAN_HERE -> copy(fanHere = r); AlertKind.COMBO -> copy(combo = r); AlertKind.TOP -> copy(top = r); AlertKind.TAPPER -> copy(tapper = r); AlertKind.GOAL -> copy(goal = r) }
     /** Choosing a sound switches on the alerts that wait for one; taking it away switches them off again. */
     fun withSound(k: AlertKind, sound: String) = with(k, rule(k).let { it.copy(sound = sound, enabled = if (k.needsSound) sound.isNotEmpty() else it.enabled) })
     fun isOn(k: AlertKind) = rule(k).let { it.enabled && (!k.needsSound || it.sound.isNotEmpty()) }
@@ -75,7 +87,18 @@ data class GiftLine(val id: String, val name: String, val icon: String?, val cou
 /** One pop-up: one person. [others] is how many more people it stands for when a rush is too big to show everyone. */
 data class AlertCard(val id: String, val kind: AlertKind, val name: String, val avatar: String?, val gifts: List<GiftLine> = emptyList(), val others: Int = 0, val simulated: Boolean = false,
     /** Of a special guest: TikTok reported the join. Otherwise we only know that they are here. */
-    val joined: Boolean = true)
+    val joined: Boolean = true,
+    /** Of somebody who joins: their fan level, and whether they have just [reached] it. */
+    val level: Int? = null, val reached: Boolean = false,
+    /** Of a [AlertKind.COMBO]: gifts in a row, and when it ends without another one. */
+    val count: Long = 0, val until: Long = 0, val lasts: Long = 0,
+    /** Of a ranking, best first. */
+    val rows: List<Place> = emptyList(),
+    /** Of the like goal: the likes so far and the goal. It is reached when they are not fewer. */
+    val likes: Long = 0, val goal: Long = 0)
+
+/** One line of a ranking: coins or taps. */
+data class Place(val id: String, val name: String, val value: Long)
 
 /** One sound to play now. */
 data class SoundJob(val kind: AlertKind, val sound: String, val volume: Int, val vibrate: Boolean, val eventKey: String?, internal val at: Long = 0, internal val order: Long = 0)
@@ -87,19 +110,27 @@ enum class AlertOutcome { PLAYED, SHOWN, SUPPRESSED_DISABLED, SUPPRESSED_COOLDOW
  * draws [cards] and plays what [nextSound] returns, one at a time.
  *
  * Every person gets a pop-up and a sound of their own, and no sound twice: a gift streak is one pop-up whose number
- * rises and one sound at its first gift. When more people come than there are places, they take turns.
+ * rises and one sound at its first gift. When more people come than there are places, they take turns. From
+ * [COMBO_FROM] gifts in a row on, whatever they are, the pop-up of the gifts becomes a combo until [comboMs] pass without another one.
  */
 class AlertEngine(
-    private var config: AlertConfig, private val clock: () -> Long = System::currentTimeMillis, private val slots: () -> Int = { 3 },
+    private var config: AlertConfig, private val clock: () -> Long = System::currentTimeMillis, private val slots: () -> Int = { 3 }, private val comboMs: Long = COMBO_MS,
     private val onOutcome: (AlertKind, String?, AlertOutcome, String) -> Unit = { _, _, _, _ -> },
 ) {
     private class Streak(var count: Long = 0, var told: Long = 0, var ended: Boolean = false, var logged: Boolean = false, val played: MutableSet<String> = HashSet())
     private class Entry(val id: String, var kind: AlertKind, var name: String, var avatar: String?, var eventKey: String?, var popup: Boolean, val arrived: Long, val order: Long) {
         val gifts = LinkedHashMap<String, GiftLine>(); val played = HashSet<String>(); val pending = ArrayList<SoundJob>()
         var shownAt = 0L; var lastAt = arrived; var seen = false; var others = 0; var logged = false; var joined = true
+        var level: Int? = null; var reached = false; var count = 0L; var until = 0L; var lasts = 0L; var rows = emptyList<Place>(); var likes = 0L; var goal = 0L
+        /** Holds a single gift that is big by itself: that is not hidden behind a combo. */
+        var huge = false
         val up get() = shownAt > 0; val value get() = gifts.values.sumOf { it.value ?: 0L }
-        fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others, joined = joined)
+        fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others, joined = joined, level = level, reached = reached,
+            count = if (kind == AlertKind.COMBO) count else 0, until = if (kind == AlertKind.COMBO) until else 0, lasts = if (kind == AlertKind.COMBO) lasts else 0, rows = rows, likes = likes, goal = goal)
     }
+    /** Gifts of one person in a row, whether or not anything of it is on the screen. */
+    private class Run { var count = 0L; var value = 0L; var last = 0L }
+    private val runs = HashMap<String, Run>()
     private val entries = LinkedHashMap<String, Entry>()
     private val queue = ArrayList<SoundJob>()
     private val streaks = object : LinkedHashMap<String, Streak>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Streak>?) = size > 5000 }
@@ -139,12 +170,24 @@ class AlertEngine(
     }
 
     /** A special guest has come. One after the other, ahead of everything that waits, and longer than the rest. */
-    @Synchronized fun guest(name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean) {
-        if (roomId != room) { if (room != null) forget(); room = roomId }; val r = config.guest
-        if (!config.enabled || !r.enabled) return onOutcome(AlertKind.GUEST, eventKey, AlertOutcome.SUPPRESSED_DISABLED, "")
-        val c = Entry("v:$userId", AlertKind.GUEST, name, avatar, eventKey, r.popup, clock(), order++); c.joined = joined; entries[c.id] = c
-        if (r.sound.isNotEmpty() || r.vibrate) c.pending += SoundJob(AlertKind.GUEST, r.sound, r.volume, r.vibrate, eventKey, clock(), order++)
-        arrange(clock()); publish()
+    fun guest(name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean) = arrival(AlertKind.GUEST, name, avatar, userId, roomId, eventKey, joined)
+    /** Somebody special has come, or has [reached] a new fan [level]. Only special guests go ahead of the others. */
+    @Synchronized fun arrival(kind: AlertKind, name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean, level: Int? = null, reached: Boolean = false) =
+        special(kind, "v:$userId", name, avatar, roomId, eventKey) { it.joined = joined; it.level = level; it.reached = reached }
+    /** The first places of this LIVE have changed. */
+    @Synchronized fun ranking(kind: AlertKind, rows: List<Place>, roomId: String, eventKey: String? = null) = special(kind, "r:$kind", rows.first().name, null, roomId, eventKey) { it.rows = rows }
+    /** The likes come close to the goal, or have reached it. */
+    @Synchronized fun goal(likes: Long, goal: Long, roomId: String, eventKey: String? = null) = special(AlertKind.GOAL, "goal", "", null, roomId, eventKey) { it.likes = likes; it.goal = goal }
+    /** The number on the bar goes on rising while it is up. */
+    @Synchronized fun likes(total: Long, roomId: String) { val c = entries["goal"] ?: return; if (roomId == room && total > c.likes && c.likes < c.goal && total < c.goal) { c.likes = total; publish() } }
+
+    private fun special(kind: AlertKind, id: String, name: String, avatar: String?, roomId: String, eventKey: String?, fill: (Entry) -> Unit) {
+        if (roomId != room) { if (room != null) forget(); room = roomId }; val r = config.rule(kind)
+        if (!config.enabled || !r.enabled) return onOutcome(kind, eventKey, AlertOutcome.SUPPRESSED_DISABLED, "")
+        val c = Entry(id, kind, name, avatar, eventKey, r.popup, clock(), order++); fill(c); val old = entries.put(id, c)
+        if (r.sound.isNotEmpty() || r.vibrate) c.pending += SoundJob(kind, r.sound, r.volume, r.vibrate, eventKey, clock(), order++)
+        // News about the same thing changes the pop-up that is up instead of standing in line behind it.
+        if (old?.up == true) show(c, clock()); arrange(clock()); publish()
     }
 
     /** Call about ten times a second while [active]. */
@@ -162,7 +205,7 @@ class AlertEngine(
     }
 
     @Synchronized fun clear() { forget(); room = null; publish() }
-    private fun forget() { entries.clear(); queue.clear(); streaks.clear(); followed.clear(); thanked.clear() }
+    private fun forget() { entries.clear(); queue.clear(); streaks.clear(); followed.clear(); thanked.clear(); runs.clear() }
 
     // ------------------------------------------------------------------ what happened
 
@@ -175,24 +218,30 @@ class AlertEngine(
         val known = streaks[key]?.takeUnless { g.groupId == null && (n < it.count || it.ended && !(g.repeatEnd && n == it.count)) }
         // The end marker repeats the last count, often seconds later. It must not bring the pop-up back.
         if (known != null && n <= known.count) { known.ended = known.ended || g.repeatEnd; return }
-        val s = known ?: Streak().also { streaks[key] = it }
+        val s = known ?: Streak().also { streaks[key] = it }; val run = run(e, n - s.count, g.coins, now)
         s.count = n; s.ended = g.repeatEnd
-        val c = entries["g:${e.user?.id ?: key}"]; val more = n - s.told; val lineId = g.id
+        // One gift that is big by itself is worth more than a number, so it gets its own pop-up beside a combo.
+        val huge = config.bigGift.enabled && (g.coins ?: 0).toLong() * g.sendSize >= config.bigGiftCoins; val who = e.user?.id ?: key; val place = if (huge && entries["g:$who"]?.kind == AlertKind.COMBO) "b" else "g"
+        val c = entries["$place:$who"]; val combo = place == "g" && !huge && c?.huge != true && config.combo.enabled && run != null && run.count >= COMBO_FROM && run.value >= config.minGiftCoins; val more = n - s.told; val lineId = g.id
         val total = g.coins?.let { it.toLong() * (more + (c?.gifts?.get(lineId)?.count ?: (n - more))) }
         fun drop(why: String) { if (!s.logged) { s.logged = true; onOutcome(AlertKind.GIFT, e.key, AlertOutcome.SUPPRESSED_DISABLED, why) } }
         if (!config.enabled) return drop("")
-        if (c == null && total != null && total < config.minGiftCoins) return drop("below minimum value")
+        if (c == null && !combo && total != null && total < config.minGiftCoins) return drop("below minimum value")
         val everything = (c?.gifts?.values?.sumOf { if (it.id == lineId) 0L else it.value ?: 0L } ?: 0L) + (total ?: 0L)
         val big = config.bigGift.enabled && everything >= config.bigGiftCoins
         val own = g.name?.let { name -> config.giftRules.firstOrNull { it.giftName.equals(name, ignoreCase = true) } }
         val rule = own?.rule ?: if (big) config.bigGift else config.gift
-        if (own == null && !rule.enabled && c == null) return drop("")
+        if (own == null && !rule.enabled && c == null && !combo) return drop("")
         s.told = n
-        val x = c ?: entry(e, AlertKind.GIFT, "g", rule.popup, key)
-        if (big) x.kind = AlertKind.BIG_GIFT; if (rule.popup) x.popup = true
+        val x = c ?: entry(e, AlertKind.GIFT, place, rule.popup && (rule.enabled || own != null), key); x.huge = x.huge || huge
+        if (combo) { x.kind = AlertKind.COMBO; x.count = run!!.count; x.until = now + comboMs; x.lasts = comboMs; if (config.combo.popup) x.popup = true } else if (big) x.kind = AlertKind.BIG_GIFT; if (rule.popup && !combo) x.popup = true
+        if (place == "b") entries["g:$who"]?.let { it.count = run!!.count; it.until = now + comboMs; it.lastAt = now }
         x.lastAt = now; x.gifts[lineId] = GiftLine(lineId, g.name ?: "Gift ${g.id}", g.icon ?: x.gifts[lineId]?.icon, x.gifts[lineId]?.let { it.count + more } ?: n, g.coins)
-        if (rule.enabled || own != null) sound(x, rule, x.kind, e, s)
+        if (rule.enabled || own != null) sound(x, rule, if (big) AlertKind.BIG_GIFT else x.kind, e, s)
+        if (combo) sound(x, config.combo, AlertKind.COMBO, e, null)
     }
+    private fun run(e: CanonicalEvent, more: Long, coins: Int?, now: Long): Run? { val id = e.user?.id ?: return null; if (runs.size > 300) runs.values.removeAll { now - it.last > comboMs }
+        val r = runs[id]?.takeIf { now - it.last <= comboMs } ?: Run().also { runs[id] = it }; r.count += more; r.value += more * (coins ?: 0); r.last = now; return r }
 
     private fun entry(e: CanonicalEvent, kind: AlertKind, prefix: String, popup: Boolean, fallback: String = e.key): Entry {
         val name = e.user?.nickname?.takeIf { it.isNotBlank() } ?: e.user?.handle ?: "Someone"
@@ -220,7 +269,9 @@ class AlertEngine(
     private fun arrange(now: Long) {
         val hold = config.popup.seconds.coerceIn(1, 30) * 1000L
         // Gone some seconds after the last gift. Someone who already had a turn and has stopped does not come back.
-        entries.values.removeAll { (it.up || it.seen) && now >= maxOf(it.shownAt, it.lastAt) + if (it.kind == AlertKind.GUEST) maxOf(hold, GUEST_STAYS) else hold }
+        entries.values.removeAll { (it.up || it.seen) && now >= if (it.kind == AlertKind.COMBO) maxOf(it.until, it.shownAt + 3_000) else maxOf(it.shownAt, it.lastAt) + if (it.kind in LONGER) maxOf(hold, GUEST_STAYS) else hold }
+        // A combo that ended before there was room for it is a gift like any other.
+        entries.values.filter { it.kind == AlertKind.COMBO && !it.up && !it.seen && now >= it.until }.forEach { it.kind = if (config.bigGift.enabled && it.value >= config.bigGiftCoins) AlertKind.BIG_GIFT else AlertKind.GIFT }
         entries.values.filter { !it.up && (!it.popup || !config.popup.enabled) }.forEach { show(it, now) }
         if (!config.popup.enabled) return
         val places = slots().coerceAtLeast(0)
@@ -233,20 +284,21 @@ class AlertEngine(
             val new = waiting.filter { !it.seen }; val free = up.size < places
             // Gifts must not crowd out follows, nor the other way round: the side with fewer pop-ups goes first.
             val others = up.count { !it.kind.isGift && it.kind != AlertKind.GUEST }; val giftsFirst = up.count { it.kind.isGift } <= others
-            val turn = new.sortedWith(compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.kind.isGift != giftsFirst }.thenBy { when (it.kind) { AlertKind.PLAYER -> 2; AlertKind.GIFT, AlertKind.FOLLOW -> 1; else -> 0 } }.thenByDescending { if (it.kind.isGift) it.value else 0L }.thenBy { it.order })
+            val turn = new.sortedWith(compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.kind.isGift != giftsFirst }.thenBy { when (it.kind) { AlertKind.PLAYER, AlertKind.FAN_HERE -> 2; AlertKind.GIFT, AlertKind.FOLLOW, AlertKind.MOD_HERE, AlertKind.SUPER_HERE -> 1; else -> 0 } }.thenByDescending { if (it.kind.isGift) it.value else 0L }.thenBy { it.order })
             val pick = if (free) turn.firstOrNull() ?: waiting.minByOrNull { it.order }!! else {
                 // A big gift does not wait: it takes the place of the smallest gift, whose turn is made up for afterwards. A guest takes any place.
                 val big = turn.firstOrNull { it.kind == AlertKind.GUEST } ?: turn.firstOrNull { it.kind == AlertKind.BIG_GIFT }; val small = up.filter { it.kind == AlertKind.GIFT }.minByOrNull { it.value } ?: if (big?.kind == AlertKind.GUEST) up.minByOrNull { it.shownAt } else null
                 if (big != null && small != null) { small.seen = now - small.shownAt >= hold; small.shownAt = 0; big } else {
                     // Only a person who is still sending gifts stays longer than the others wait. After a full turn they make room.
                     val next = turn.firstOrNull { it.kind.isGift || others == 0 } ?: return
-                    val yielding = up.filter { it.kind.isGift && now - it.shownAt >= hold }.minByOrNull { it.shownAt } ?: return
+                    // A combo stands until it ends, unless there is nothing but combos.
+                    val yielding = up.filter { it.kind.isGift && now - it.shownAt >= hold && (it.kind != AlertKind.COMBO || up.all { o -> o.kind == AlertKind.COMBO }) }.minByOrNull { it.shownAt } ?: return
                     yielding.shownAt = 0; yielding.seen = true; next
                 }
             }
             // Someone waited too long: the rest of this kind share one pop-up. Big gifts never do.
             val rest = new.filter { it !== pick && it.kind == pick.kind && it.others == 0 }
-            if (pick.kind != AlertKind.BIG_GIFT && pick.kind != AlertKind.GUEST && (rest + pick).any { now - it.arrived > MAX_CARD_WAIT }) { pick.others += rest.size; rest.forEach { entries.remove(it.id); onOutcome(it.kind, it.eventKey, AlertOutcome.MERGED, "shown with ${pick.name}") } }
+            if (pick.kind !in ALONE && (rest + pick).any { now - it.arrived > MAX_CARD_WAIT }) { pick.others += rest.size; rest.forEach { entries.remove(it.id); onOutcome(it.kind, it.eventKey, AlertOutcome.MERGED, "shown with ${pick.name}") } }
             show(pick, now)
         }
     }
@@ -264,7 +316,11 @@ class AlertEngine(
 
     private fun kindOf(e: CanonicalEvent) = when (e.type) { EventType.GIFT -> AlertKind.GIFT; EventType.FOLLOW -> AlertKind.FOLLOW; EventType.SUBSCRIBE -> AlertKind.SUBSCRIBE; EventType.SUPER_FAN -> AlertKind.SUPER_FAN; else -> null }
 
-    companion object { const val MAX_SOUND_WAIT = 5_000L; const val MAX_CARD_WAIT = 10_000L; const val GUEST_STAYS = 8_000L
+    companion object { const val MAX_SOUND_WAIT = 5_000L; const val MAX_CARD_WAIT = 10_000L; const val GUEST_STAYS = 8_000L; const val COMBO_MS = 20_000L; const val COMBO_FROM = 5
+        /** There is more to read on these. */
+        private val LONGER = setOf(AlertKind.GUEST, AlertKind.TOP, AlertKind.TAPPER, AlertKind.GOAL)
+        /** Never "and 3 others". */
+        private val ALONE = LONGER + setOf(AlertKind.BIG_GIFT, AlertKind.COMBO)
         /** From the top down: a guest above the others, who stand in the order in which they came. */
         private val FIRST = compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.shownAt }.thenBy { it.order } }
 }

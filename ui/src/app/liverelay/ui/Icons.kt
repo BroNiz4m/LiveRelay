@@ -60,7 +60,20 @@ object Icons {
     val SportsEsports by line("gamepad", "M7 11.5h4M9 9.5v4", "M15.5 12.700h.01M17.8 10.300h.01", "M17.32 5H6.680a4 4 0 0 0-3.978 3.590C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.702-7.410A4 4 0 0 0 17.32 5z")
     val Add by line("add", "M12 5v14M5 12h14", width = 2.2f)
     val Coin by line("coin", circle(12.0, 12.0, 9.5), "m12 7.5 4.5 4.5-4.5 4.5L7.5 12z")
+    val HeartFull by line("heart_full", "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.500c0 2.300 1.500 4.050 3 5.500l7 7z", filled = true)
+    val Up by line("up", "M12 20V5", "m5.500 11 6.500-6.500 6.500 6.500", width = 2.4f)
+    val Touch by line("touch", "M9 11.500V5a1.800 1.800 0 0 1 3.600 0v5.500", "M12.600 10.500a1.700 1.700 0 0 1 3.400 0v1", "M16 11.500a1.700 1.700 0 0 1 3.400 0V15a6.500 6.500 0 0 1-6.500 6.500h-.8a6 6 0 0 1-4.500-2l-3.700-4.300a1.700 1.700 0 0 1 2.500-2.300L9 14.800")
     val Moon by line("moon", "M21 12.800A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.800z")
+
+    // Several colours of their own, for the pop-ups. Drawn for LiveRelay: TikTok's badges are not ours to use.
+    private class Part(val path: String, val fill: Long? = null, val stroke: Long? = null, val width: Float = 1.4f)
+    private fun painted(name: String, vararg parts: Part) = lazy(LazyThreadSafetyMode.NONE) { ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply { parts.forEach { p -> addPath(addPathNodes(p.path), fill = p.fill?.let { SolidColor(Color(it)) }, stroke = p.stroke?.let { SolidColor(Color(it)) }, strokeLineWidth = p.width, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) } }.build() }
+    private const val HEART = "M12 21.2 C12 21.2 3 15.8 3 9.5 C3 6.2 5.4 4 8.1 4 C9.8 4 11.2 4.9 12 6.2 C12.8 4.9 14.2 4 15.9 4 C18.6 4 21 6.2 21 9.5 C21 15.8 12 21.2 12 21.2 z"
+    val SuperHeart by painted("super_fan", Part(HEART, 0xFFFF7A1F, 0xFFFFE3CB), Part("M12 7.8 L12.94 10.31 L15.61 10.43 L13.52 12.09 L14.23 14.67 L12 13.2 L9.77 14.67 L10.48 12.09 L8.39 10.43 L11.06 10.31 z", 0xFFFFFFFF))
+    val FanHeart by painted("fan", Part(HEART, 0xFFFF5E3A, 0xFFFFB5A3, 1.6f))
+    val TapHeart by painted("tap", Part("M11 20 C11 20 3 15 3 9.2 C3 6.3 5 4.5 7.4 4.5 C9 4.5 10.3 5.3 11 6.5 C11.7 5.3 13 4.5 14.6 4.5 C17 4.5 19 6.3 19 9.2 C19 15 11 20 11 20 z", 0xFFFE2C55, 0xFFFFD0DA, 1.3f), Part("M20.5 3.5 L22 2 M21 7.5 L23 7.5 M17.5 2.5 L17.5 0.8", stroke = 0xFFFFD0DA, width = 1.5f))
+    val Guard by painted("moderator", Part(circle(9.5, 7.3, 3.9), 0xFFFFFFFF), Part("M2.3 20.5 C2.3 16.2 5.3 13.3 9.5 13.3 C10.3 13.3 11 13.4 11.7 13.6 L11.7 16.5 C11.7 18 12.1 19.4 12.8 20.5 z", 0xFFFFFFFF), Part("M17.5 11.3 L22.2 13 L22.2 16.4 C22.2 19.2 20.2 21.2 17.5 22.2 C14.8 21.2 12.8 19.2 12.8 16.4 L12.8 13 z", 0xFFFFFFFF), Part("M15.3 16.7 L16.9 18.3 L19.8 15.2", stroke = 0xFF3F3F3F, width = 1.6f))
+    val Popper by painted("guest", Part("M2.5 21.5 L8 8.5 L15.5 16 z", 0xFFF3C46F, 0xFFFFF3D6, 1f), Part("M11.5 8 C13.3 6.4 11.7 4.6 13.5 2.8", stroke = 0xFFF28AB2, width = 1.7f), Part("M16 12.5 C17.6 10.7 19.4 12.3 21.2 10.5", stroke = 0xFF7FD6B0, width = 1.7f), Part(circle(8.0, 4.0, 1.3), 0xFF6E9BFF), Part(circle(20.0, 15.5, 1.3), 0xFF6E9BFF), Part("M16.6 4.6 h3 v3 h-3 z", 0xFFFFFFFF))
 
     /** The mark of LiveRelay, one brush stroke in the shape of an R. Drawn with its own colours. The same path is in tools/make-icon.cjs and in the icons of the phone app. */
     const val MARK = "M16 77C26 77 31 68 33.5 56C36 43 37 16.5 59 16.5C70 16.5 76 22 76 31C76 44 60 53 40 53.5M41 54.5C47 64 56 78 83 77"

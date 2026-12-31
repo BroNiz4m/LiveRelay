@@ -85,7 +85,7 @@ class PeerManager(
     private class Active(val session: PeerSession, val wake: Channel<Unit> = Channel(Channel.CONFLATED), val lock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) { @Volatile var hello: Hello? = null
         val pulse = Channel<Unit>(Channel.CONFLATED); val tell = Channel<Unit>(Channel.CONFLATED)
         /** The newest version of each thing that the other app has, as far as we know. */
-        val heard = ConcurrentHashMap<String, Long>(); @Volatile var heardLocked: Boolean? = null }
+        val heard = ConcurrentHashMap<String, Long>(); @Volatile var heardLocked: Boolean? = null; @Volatile var seenAt = 0L }
 
     @Synchronized fun start() {
         if (job != null) return
@@ -382,7 +382,10 @@ class PeerManager(
             // On the same network a silent connection counts as lost after 30 seconds, and a beat costs nothing there.
             val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat())); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
             // A LIVE that is over is fetched once; after that nothing new comes.
-            val syncs = launch { while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }; withTimeoutOrNull(if (recording()) syncMs else Long.MAX_VALUE) { active.wake.receive() } } }
+            val syncs = launch { var older = true; while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }
+                // Older LIVEs once in every connection, and again when a LIVE has ended.
+                if (h.lives >= 1 && (older || !recording())) { runCatching { past(id, active) }.onSuccess { older = false }.onFailure { e -> if (e is CancellationException) throw e; diag.info("recovery", "Older LIVEs: ${e.message}") } }
+                withTimeoutOrNull(if (recording()) syncMs else Long.MAX_VALUE) { active.wake.receive() } } }
             val lists = launch { if (team != null && h.team >= 1) keepTold(id, active, team) }
             run.join(); beats.cancel(); syncs.cancel(); lists.cancel()
         } finally {
@@ -424,6 +427,8 @@ class PeerManager(
         try {
             update(id) { it.copy(syncing = true) }
             val r = engine.pull(room, id, a.hello!!.dbEpoch, a.session.transport) { a.session.request(it) }
+            // Every like changes when somebody was last seen, so not as often as the events.
+            if (a.hello!!.lives >= 1 && (clock() - a.seenAt >= SEEN_MS || !beat().recording)) { a.seenAt = clock(); engine.pullSeen(room, id, a.hello!!.dbEpoch) { a.session.request(it) } }
             if (r.merged > 0) diag.info("recovery", "Recovered ${r.merged} events (${r.duplicates} already here, ${r.insideOverlap} missed while connected)")
             if (r.divergentMinutes > 0) diag.warn("recovery", "${r.divergentMinutes} minutes still differ from the other app")
             update(id) { it.copy(lastSyncAt = clock(), lastReport = r, problem = null) }
@@ -431,6 +436,8 @@ class PeerManager(
             r
         } catch (e: PeerError) { if (e.message !in setOf("NO_SESSION")) diag.warn("recovery", "Sync: ${e.message}"); throw PeerError(EXPLAIN[e.message] ?: e.message!!) } finally { update(id) { it.copy(syncing = false) }; unlock() }
     }
+
+    private suspend fun past(id: String, a: Active) { a.lock.lock(); try { val n = engine.pullPast(id, a.hello!!.dbEpoch, a.session.transport, currentRoom()) { a.session.request(it) }; if (n > 0) diag.info("recovery", "Compared $n older LIVEs with the other app") } finally { a.lock.unlock() } }
 
     /** Asks every connected app to show a comment now. With each name comes null when it did, or the reason why not. */
     suspend fun show(c: CommentAsk) = ask(Msg("COMMENT", comment = c))
@@ -462,10 +469,10 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0)
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1)
 
     companion object {
-        const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SHORT: Byte = 2
+        const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SEEN_MS = 300_000L; private const val SHORT: Byte = 2
         /** Role stored for the other app's pairing: did we dial it, or does it dial us? */
         const val CLIENT = "CLIENT"; const val HOST = "HOST"
         private const val OPEN = "open_invite"; private const val WAITING = "waiting_invite"; private const val LOCKED = "lists_locked:"; private const val DEVICE = "device_of:"

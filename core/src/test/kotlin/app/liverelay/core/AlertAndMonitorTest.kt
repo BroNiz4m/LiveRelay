@@ -16,7 +16,8 @@ class AlertTest {
     private val f = SimFactory(3, now = { T0 }); private val norm = Normalizer("d"); private val log = ArrayList<Pair<AlertOutcome, AlertKind>>(); private val out get() = log.map { it.first }
     private fun ev(r: RawMessage, room: String = ROOM) = (norm.normalize(r, room) as Normalizer.Result.Event).event
     private val bell = "file:/s/bell.wav"; private val voice = "file:/s/voice.wav"; private val horn = "file:/s/horn.wav"
-    private val withSounds = AlertConfig(follow = AlertRule(sound = voice), gift = AlertRule(sound = bell))
+    // Without Gift Combo, which has tests of its own (ViewersTest): here it is about the ordinary pop-up of a gift.
+    private val withSounds = AlertConfig(follow = AlertRule(sound = voice), gift = AlertRule(sound = bell), combo = AlertRule(enabled = false))
     private var places = 3
     private fun engine(c: AlertConfig = withSounds) = AlertEngine(c, { now }, { places }) { k, _, o, _ -> log += o to k }
     private fun AlertEngine.wait(ms: Long) { repeat((ms / 100).toInt()) { now += 100; tick() } }
