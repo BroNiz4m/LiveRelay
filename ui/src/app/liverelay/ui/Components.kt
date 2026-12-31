@@ -256,7 +256,7 @@ private object Pictures {
     }
 }
 
-@Composable private fun picture(url: String?): ImageBitmap? {
+@Composable internal fun picture(url: String?): ImageBitmap? {
     val host = LocalHost.current; if (url == null) return null
     return key(url) { produceState(Pictures.cached(url)) { value = Pictures.load(url, host::decodeImage) }.value }
 }

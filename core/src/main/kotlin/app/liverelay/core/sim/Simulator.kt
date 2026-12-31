@@ -6,8 +6,8 @@ import app.liverelay.core.proto.PbWriter
 import kotlinx.coroutines.*
 import kotlin.random.Random
 
-/** [icon] is the name of the gift's picture on TikTok's public image server; the picture itself is not part of the app. */
-data class SimGift(val id: Long, val name: String, val coins: Int, val streakable: Boolean, val icon: String? = null)
+/** [icon] is the name of the gift's picture on TikTok's public image server; the picture itself is not part of the app. In TikTok all gifts that cannot be sent in a streak have an animation, and no others. */
+data class SimGift(val id: Long, val name: String, val coins: Int, val streakable: Boolean, val icon: String? = null, val animated: Boolean = !streakable)
 data class SimUser(val id: Long, val handle: String, val nickname: String, val badges: Badges = Badges())
 
 /**
@@ -41,7 +41,7 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
     fun gift(u: SimUser, g: SimGift, repeat: Int = 1, end: Boolean = !g.streakable, groupId: Long? = nextGroup(), time: Long = now(), groupCount: Int = 1) =
         raw("WebcastGiftMessage", time) { c ->
             msg(1, c); long(2, g.id); int(4, groupCount); int(5, repeat); user(7, u); bool(9, end); long(11, groupId)
-            msg(15) { g.icon?.let { i -> msg(1) { str(1, "https://p16-webcast.tiktokcdn.com/img/maliva/webcast-va/$i~tplv-obj.webp") } }; long(5, g.id); bool(10, g.streakable); int(11, if (g.streakable) 1 else 2); int(12, g.coins); str(16, g.name) }
+            msg(15) { g.icon?.let { i -> msg(1) { str(1, "https://p16-webcast.tiktokcdn.com/img/${if ("webcast-" in i) i else "maliva/webcast-va/$i"}~tplv-obj.webp") } }; long(5, g.id); bool(10, g.streakable); int(11, if (g.streakable) 1 else 2); int(12, g.coins); if (g.animated) long(14, g.id); str(16, g.name) }
         }
 
     /** A full streak: counts 1..n, then the end marker. */
@@ -67,7 +67,9 @@ class SimFactory(seed: Long = 1, private val roomId: Long = 7_000_000_000_000_00
         val FINGER_HEART = SimGift(5487, "Finger Heart", 5, true, "a4c4dc437fd3a6632aba149769491f49.png")
         val DONUT = SimGift(5879, "Doughnut", 30, true, "4e7ad6bdf0a1d860c538f38026d4e812")
         val HAT = SimGift(6104, "Hat and Mustache", 99, false, "2f1e4f3f5c728ffbfa35705b480fdc92")
-        val GALAXY = SimGift(11046, "Galaxy", 1000, false)
+        val HAND_HEART = SimGift(5660, "Hand Heart", 100, false, "alisg/webcast-sg/resource/374dfe46d5b09ce1db19be06202d34f5.png")
+        val MONEY_GUN = SimGift(7168, "Money Gun", 500, false, "e0589e95a2b41970f0f30f6202f5fce6")
+        val GALAXY = SimGift(11046, "Galaxy", 1000, false, "resource/79a02148079526539f7599150da9fd28.png")
         val LION = SimGift(6369, "Lion", 29999, false, "4fb89af2082a290b37d704e20f4fe729")
         val GIFTS = listOf(ROSE, FINGER_HEART, DONUT, HAT, GALAXY, LION)
         private val NAMES = listOf("Aisyah", "小雨", "Danial 🎮", "Mei Ling", "Raj", "ياسمين", "Hafiz", "Siti", "Kumar", "Alex", "น้ำฝน", "Farah ✨")

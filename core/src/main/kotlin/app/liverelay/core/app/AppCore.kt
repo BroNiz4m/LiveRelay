@@ -670,6 +670,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             trySettings(c.copy(bigGiftCoins = minOf(a.bigGiftCoins, SimFactory.LION.coins)), with(sample) { when (kind) { AlertKind.FOLLOW -> follow(u); AlertKind.GIFT -> gift(u, giftName?.let { SimFactory.ROSE.copy(name = it) } ?: SimFactory.ROSE, end = true); AlertKind.BIG_GIFT -> gift(u, SimFactory.LION); AlertKind.SUBSCRIBE -> subscribe(u); AlertKind.SUPER_FAN -> superFan(u); else -> chat(u, "") } })
         }
     }
+    private var animations = 0
+    /** A gift with an animation, another one each time: from the smallest to the largest. */
+    fun previewAnimation() = test(::trialBusy) { val g = listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)[animations++ % 3]
+        trySettings(settings.value.alerts.let { it.copy(minGiftCoins = 0, giftRules = emptyList(), gift = it.gift.copy(enabled = true, popup = true), bigGift = it.bigGift.copy(popup = true)) }, sample.gift(SimUser(6_700_000_000_000_000_000L + samples++, "ali", "Ali"), g)) }
     /** Two people send gifts at the same time while two others follow: how a busy moment looks and sounds. */
     fun previewRush() = test(::trialBusy) { trial.clear()
         val c = settings.value.alerts.let { it.copy(minGiftCoins = 0, giftRules = emptyList(), gift = it.gift.copy(enabled = true), follow = it.follow.copy(enabled = true)) }

@@ -16,6 +16,9 @@ import app.liverelay.core.app.*
 import app.liverelay.core.highlight.CommentCard
 import app.liverelay.core.monitor.*
 import app.liverelay.core.sim.SimConnector
+import app.liverelay.core.proto.Normalizer
+import app.liverelay.core.sim.SimFactory
+import app.liverelay.core.sim.SimGift
 import app.liverelay.core.update.*
 import app.liverelay.core.model.ControlAction
 import app.liverelay.ui.*
@@ -41,6 +44,8 @@ class HighlightUiTest {
         /** A flick so quick that nothing is drawn between the first touch and the last. */
         suspend fun flick(x: Float, y: Float, by: Float) { scene.sendPointerEvent(PointerEventType.Move, at(x, y), timeMillis = 1_000_000); scene.sendPointerEvent(PointerEventType.Press, at(x, y), timeMillis = 1_000_000, button = PointerButton.Primary); for (i in 1..4) scene.sendPointerEvent(PointerEventType.Move, at(x + by * i / 4, y), timeMillis = 1_000_000L + i * 20); scene.sendPointerEvent(PointerEventType.Release, at(x + by, y), timeMillis = 1_000_085, button = PointerButton.Primary); run(500) }
         fun shot(name: String) = File(desk.out, "$name.png").writeBytes(scene.render(t).encodeToData()!!.bytes)
+        /** How many dark points there are in a part of the picture: letters. */
+        fun ink(x: IntRange, y: IntRange): Int { val p = scene.render(t).let { i -> org.jetbrains.skia.Bitmap.makeFromImage(i) }; return y.sumOf { b -> x.count { a -> val c = p.getColor(a, b); (c shr 16 and 255) + (c shr 8 and 255) + (c and 255) < 200 } } }
         fun close() = scene.close()
     }
     private fun desk(block: suspend Desk.() -> Unit) = runBlocking {
@@ -85,6 +90,24 @@ class HighlightUiTest {
         for ((name, state) in listOf("new" to UpdateState.Available(m), "loading" to UpdateState.Downloading(m, 43), "ready" to UpdateState.Ready(m, File(dir, "u.msi")), "installing" to UpdateState.Installing(m), "failed" to UpdateState.Failed("Could not reach the update server (UnknownHostException)", m))) { app.updater.set(state); app.updateCard.first { it == state }
             for ((size, w, h) in listOf(Triple("pc", 1000, 520), Triple("360", 360, 640))) { val s = open(w, h, phone = w < 500, d = if (w < 500) 1.5f else 1f, content = board); try { s.run(400); s.shot("card-$name-$size") } finally { s.close() } } }
         app.updater.set(UpdateState.Available(m)); val l = open(320, 640, font = 1.3f, content = board); try { l.run(400); l.shot("card-new-320-large-text") } finally { l.close() } }
+    /** With the pictures from TikTok's server; without internet a plain gift stands for them. */
+    @Test fun `a gift with an animation comes up large and then takes its place`() = desk {
+        val sample = SimFactory(4); val norm = Normalizer("t"); fun gift(g: SimGift) = (norm.normalize(sample.gift(sample.users[1], g), "1") as Normalizer.Result.Event).event.gift!!
+        val gifts = listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY); val names = listOf("Mira", "Nama yang sangat panjang sekali", "Danial")
+        fun card(i: Int, id: Long = i.toLong(), kind: AlertKind = if (i == 2) AlertKind.BIG_GIFT else AlertKind.GIFT) = gift(gifts[i]).let { g -> AlertCard("$id", kind, names[i], null, listOf(GiftLine(g.id, g.name!!, g.icon, 1, g.coins)), scene = GiftScene(id, g.id, g.icon, g.coins), count = 12, lasts = 20_000, until = System.currentTimeMillis() + 15_000) }
+        val rose = AlertCard("9", AlertKind.GIFT, "Ali", null, listOf(GiftLine("5655", "Rose", null, 20, 1)))
+        for (wide in listOf(false, true)) for (dark in listOf(false, true)) for (at in if (dark) listOf(0.3f) else listOf(0.12f, 0.3f, 0.6f, 0.78f, 1f)) { val w = if (wide) 740 else 360; app.saveSettings { it.copy(look = if (dark) Look.DARK else Look.LIGHT) }; val pw = PopupGeometry.width(w.toFloat(), wide, PopupSize.MEDIUM)
+            val s = open(if (wide) 990 else 1_080, if (wide) 330 else 620, d = 1.5f) { Row(Modifier.fillMaxSize().background(Color(0xFF2C5A4C))) { for (i in 0..2) Box(Modifier.width(if (wide) 330.dp else 360.dp).fillMaxHeight().padding(8.dp)) { PopupStack(listOf(card(i), rose), PopupSize.MEDIUM, wide, false, Modifier.width(pw.dp).align(androidx.compose.ui.Alignment.TopCenter), true, at)
+                PopupStack(listOf(if (i == 0) card(0, 20, AlertKind.COMBO) else card(i, 20L + i)), PopupSize.MEDIUM, wide, true, Modifier.width(pw.dp).align(androidx.compose.ui.Alignment.BottomCenter), true, at) } } }
+            try { s.run(if (at == 0.12f) 1_500 else 500); s.shot("gift-${if (wide) "sideways" else "upright"}${if (dark) "-dark" else ""}-${(at * 100).toInt()}") } finally { s.close() } }
+        app.saveSettings { it.copy(look = Look.LIGHT) }
+        // As it runs: nothing to read while it is large, everything when it is over, and then nothing moves any more.
+        val c = card(1, 77).copy(name = "Mira"); val s = open(360, 220, d = 1f) { Box(Modifier.fillMaxSize().background(Color.White).padding(8.dp)) { PopupStack(listOf(c), PopupSize.MEDIUM, false, false, Modifier.width(330.dp)) } }
+        fun ink() = s.ink(70..120, 14..40)
+        try { s.run(300 + 700); val during = ink(); s.run(2_600); val after = ink(); assertTrue(during < after / 4, "the name shows too early: $during of $after"); assertFalse(s.scene.hasInvalidations(), "it goes on drawing"); s.shot("gift-over") } finally { s.close() }
+        // What the button in the settings does.
+        app.inFront.value = true; app.previewAnimation(); assertEquals(1, app.popups.first { it.isNotEmpty() }.single().scene?.tier)
+    }
     @Test fun `the buttons of the card, and a download goes on when the page is left`() = desk { val file = ByteArray(600_000) { (it % 251).toByte() }; val sum = java.security.MessageDigest.getInstance("SHA-256").digest(file).joinToString("") { "%02x".format(it) }; val board: @Composable () -> Unit = { DashboardScreen({}, {}, {}, {}, {}) }
         val web = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply { executor = java.util.concurrent.Executors.newCachedThreadPool(); createContext("/") { x -> x.sendResponseHeaders(200, file.size.toLong()); x.responseBody.use { o -> file.toList().chunked(60_000).forEach { o.write(it.toByteArray()); o.flush(); Thread.sleep(150) } } }; start() }
         try { val m = Manifest("9.0.0", android = Asset("http://127.0.0.1:${web.address.port}/u.msi", sum, file.size.toLong())); app.updater.set(UpdateState.Available(m)); app.updateCard.first { it != null }

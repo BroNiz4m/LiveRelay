@@ -43,6 +43,7 @@ data class PopupPlace(val x: Float = 0.5f, val y: Float = 0f)
 data class PopupConfig(
     val enabled: Boolean = true, val upright: PopupPlace = PopupPlace(), val sideways: PopupPlace = PopupPlace(),
     val size: PopupSize = PopupSize.MEDIUM, val seconds: Int = 3, val opacity: Int = 80,
+    /** Gifts that have an animation in TikTok come up large first. */ val animate: Boolean = true,
 ) {
     fun place(wide: Boolean) = if (wide) sideways else upright
     fun with(wide: Boolean, p: PopupPlace) = if (wide) copy(sideways = p) else copy(upright = p)
@@ -84,6 +85,19 @@ data class AlertConfig(
 
 data class GiftLine(val id: String, val name: String, val icon: String?, val count: Long, val coins: Int?) { val value: Long? get() = coins?.let { it * count } }
 
+/**
+ * A gift for which TikTok plays an animation: its picture comes up large before the pop-up shows who sent it. TikTok's own
+ * animation belongs to TikTok and is not used. [id] is a new one for every time it is shown. All times are milliseconds.
+ */
+data class GiftScene(val id: Long, val giftId: String, val icon: String?, val coins: Int?) {
+    /** 1 to 3: the dearer, the larger. */
+    val tier get() = when { (coins ?: 0) >= 1000 -> 3; (coins ?: 0) >= 500 -> 2; else -> 1 }
+    /** The picture is large for so long, and then on its way to its place. */
+    val large get() = when (tier) { 3 -> 1_850L; 2 -> 1_350L; else -> 950L }
+    val length get() = large + LANDING
+    companion object { const val LANDING = 380L; /** The same gift of the same person is not made large again before. */ const val AGAIN = 10_000L }
+}
+
 /** One pop-up: one person. [others] is how many more people it stands for when a rush is too big to show everyone. */
 data class AlertCard(val id: String, val kind: AlertKind, val name: String, val avatar: String?, val gifts: List<GiftLine> = emptyList(), val others: Int = 0, val simulated: Boolean = false,
     /** Of a special guest: TikTok reported the join. Otherwise we only know that they are here. */
@@ -95,7 +109,9 @@ data class AlertCard(val id: String, val kind: AlertKind, val name: String, val 
     /** Of a ranking, best first. */
     val rows: List<Place> = emptyList(),
     /** Of the like goal: the likes so far and the goal. It is reached when they are not fewer. */
-    val likes: Long = 0, val goal: Long = 0)
+    val likes: Long = 0, val goal: Long = 0,
+    /** Of a gift with an animation. */
+    val scene: GiftScene? = null)
 
 /** One line of a ranking: coins or taps. */
 data class Place(val id: String, val name: String, val value: Long)
@@ -125,9 +141,15 @@ class AlertEngine(
         var level: Int? = null; var reached = false; var count = 0L; var until = 0L; var lasts = 0L; var rows = emptyList<Place>(); var likes = 0L; var goal = 0L
         /** Holds a single gift that is big by itself: that is not hidden behind a combo. */
         var huge = false
+        /** The animation that waits for its turn or is on the screen until [sceneEnds], and when each gift had one. */
+        var scene: GiftScene? = null; var sceneEnds = 0L; val scenes = HashMap<String, Long>()
+        /** Who sent it can only be read after the animation, so that is when the time of a pop-up begins. */
+        val from get() = maxOf(shownAt, sceneEnds)
+        /** Off the screen, to come back later without the animation. */
+        fun down() { shownAt = 0; scene = null; sceneEnds = 0 }
         val up get() = shownAt > 0; val value get() = gifts.values.sumOf { it.value ?: 0L }
         fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others, joined = joined, level = level, reached = reached,
-            count = if (kind == AlertKind.COMBO) count else 0, until = if (kind == AlertKind.COMBO) until else 0, lasts = if (kind == AlertKind.COMBO) lasts else 0, rows = rows, likes = likes, goal = goal)
+            count = if (kind == AlertKind.COMBO) count else 0, until = if (kind == AlertKind.COMBO) until else 0, lasts = if (kind == AlertKind.COMBO) lasts else 0, rows = rows, likes = likes, goal = goal, scene = scene)
     }
     /** Gifts of one person in a row, whether or not anything of it is on the screen. */
     private class Run { var count = 0L; var value = 0L; var last = 0L }
@@ -238,9 +260,14 @@ class AlertEngine(
         if (combo) { x.kind = AlertKind.COMBO; x.count = run!!.count; x.until = now + comboMs; x.lasts = comboMs; if (config.combo.popup) x.popup = true } else if (big) x.kind = AlertKind.BIG_GIFT; if (rule.popup && !combo) x.popup = true
         if (place == "b") entries["g:$who"]?.let { it.count = run!!.count; it.until = now + comboMs; it.lastAt = now }
         x.lastAt = now; x.gifts[lineId] = GiftLine(lineId, g.name ?: "Gift ${g.id}", g.icon ?: x.gifts[lineId]?.icon, x.gifts[lineId]?.let { it.count + more } ?: n, g.coins)
+        if (g.animated && config.popup.animate) scene(x, GiftScene(order++, lineId, g.icon, g.coins), now)
         if (rule.enabled || own != null) sound(x, rule, if (big) AlertKind.BIG_GIFT else x.kind, e, s)
         if (combo) sound(x, config.combo, AlertKind.COMBO, e, null)
     }
+    /** One at a time: while one is running or waiting, only a dearer gift takes its place. */
+    private fun scene(x: Entry, s: GiftScene, now: Long) { val old = x.scene?.takeIf { !x.up || now < x.sceneEnds }
+        if (old != null && s.tier <= old.tier || x.scenes[s.giftId]?.let { now - it < GiftScene.AGAIN } == true) return
+        x.scenes[s.giftId] = now; x.scene = s; if (x.up) x.sceneEnds = now + s.length }
     private fun run(e: CanonicalEvent, more: Long, coins: Int?, now: Long): Run? { val id = e.user?.id ?: return null; if (runs.size > 300) runs.values.removeAll { now - it.last > comboMs }
         val r = runs[id]?.takeIf { now - it.last <= comboMs } ?: Run().also { runs[id] = it }; r.count += more; r.value += more * (coins ?: 0); r.last = now; return r }
 
@@ -270,14 +297,14 @@ class AlertEngine(
     private fun arrange(now: Long) {
         val hold = config.popup.seconds.coerceIn(1, 30) * 1000L
         // Gone some seconds after the last gift. Someone who already had a turn and has stopped does not come back.
-        entries.values.removeAll { (it.up || it.seen) && now >= if (it.kind == AlertKind.COMBO) maxOf(it.until, it.shownAt + 3_000) else maxOf(it.shownAt, it.lastAt) + if (it.kind in LONGER) maxOf(hold, GUEST_STAYS) else hold }
+        entries.values.removeAll { (it.up || it.seen) && now >= if (it.kind == AlertKind.COMBO) maxOf(it.until, it.from + 3_000) else maxOf(it.from, it.lastAt) + if (it.kind in LONGER) maxOf(hold, GUEST_STAYS) else hold }
         // A combo that ended before there was room for it is a gift like any other.
         entries.values.filter { it.kind == AlertKind.COMBO && !it.up && !it.seen && now >= it.until }.forEach { it.kind = if (config.bigGift.enabled && it.value >= config.bigGiftCoins) AlertKind.BIG_GIFT else AlertKind.GIFT }
         entries.values.filter { !it.up && (!it.popup || !config.popup.enabled) }.forEach { show(it, now) }
         if (!config.popup.enabled) return
         val places = slots().coerceAtLeast(0)
         // A donation or a turned phone needs the room: the last ones give way, wait, and get the rest of their turn afterwards.
-        entries.values.filter { it.up && it.popup }.sortedWith(FIRST).drop(places).forEach { it.seen = now - it.shownAt >= hold; it.shownAt = 0 }
+        entries.values.filter { it.up && it.popup }.sortedWith(FIRST).drop(places).forEach { it.seen = now - it.from >= hold; it.down() }
         if (places == 0) return
         while (true) {
             val up = entries.values.filter { it.up && it.popup }; val guest = up.any { it.kind == AlertKind.GUEST }; val waiting = entries.values.filter { !it.up && !(guest && it.kind == AlertKind.GUEST) }
@@ -289,12 +316,12 @@ class AlertEngine(
             val pick = if (free) turn.firstOrNull() ?: waiting.minByOrNull { it.order }!! else {
                 // A big gift does not wait: it takes the place of the smallest gift, whose turn is made up for afterwards. A guest takes any place.
                 val big = turn.firstOrNull { it.kind == AlertKind.GUEST } ?: turn.firstOrNull { it.kind == AlertKind.BIG_GIFT }; val small = up.filter { it.kind == AlertKind.GIFT }.minByOrNull { it.value } ?: if (big?.kind == AlertKind.GUEST) up.minByOrNull { it.shownAt } else null
-                if (big != null && small != null) { small.seen = now - small.shownAt >= hold; small.shownAt = 0; big } else {
+                if (big != null && small != null) { small.seen = now - small.from >= hold; small.down(); big } else {
                     // Only a person who is still sending gifts stays longer than the others wait. After a full turn they make room.
                     val next = turn.firstOrNull { it.kind.isGift || others == 0 } ?: return
                     // A combo stands until it ends, unless there is nothing but combos.
-                    val yielding = up.filter { it.kind.isGift && now - it.shownAt >= hold && (it.kind != AlertKind.COMBO || up.all { o -> o.kind == AlertKind.COMBO }) }.minByOrNull { it.shownAt } ?: return
-                    yielding.shownAt = 0; yielding.seen = true; next
+                    val yielding = up.filter { it.kind.isGift && now - it.from >= hold && (it.kind != AlertKind.COMBO || up.all { o -> o.kind == AlertKind.COMBO }) }.minByOrNull { it.shownAt } ?: return
+                    yielding.down(); yielding.seen = true; next
                 }
             }
             // Someone waited too long: the rest of this kind share one pop-up. Big gifts never do.
@@ -305,7 +332,7 @@ class AlertEngine(
     }
 
     private fun show(c: Entry, now: Long) {
-        c.shownAt = now
+        c.shownAt = now; c.scene?.let { c.sceneEnds = now + it.length }
         if (!c.logged) { c.logged = true; if (c.pending.isEmpty()) onOutcome(c.kind, c.eventKey, AlertOutcome.SHOWN, "") }
         c.pending.forEach { queue += it.copy(at = now) }; c.pending.clear()
     }

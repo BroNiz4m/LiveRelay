@@ -76,6 +76,8 @@ data class GiftData(
     val toUserId: String? = null,
     /** Address of the gift's own picture on TikTok's image servers. */
     val icon: String? = null,
+    /** TikTok plays an animation for this gift. Only pop-ups need it, so it is neither stored nor sent to the paired device. */
+    @kotlinx.serialization.Transient val animated: Boolean = false,
 ) {
     val streakable: Boolean get() = type == 1
     val sendSize: Int get() = maxOf(1, groupCount)

@@ -92,6 +92,28 @@ class AlertTest {
         val e = engine(withSounds.copy(bigGift = AlertRule(sound = horn))); (10..40).forEach { e.offer(ev(f.gift(f.users[it], SimFactory.ROSE, 1, true))) }; e.wait(3_000); e.offer(ev(f.gift(f.users[0], SimFactory.LION))); e.offer(ev(f.gift(f.users[1], SimFactory.GALAXY)))
         e.wait(100); assertEquals(2, e.cards.value.count { it.kind == AlertKind.BIG_GIFT }, "big gifts are up at once"); assertEquals(3, e.cards.value.size); assertEquals(horn, e.nextSound()!!.sound); e.wait(12_000); assertTrue(log.none { it.first == AlertOutcome.MERGED && it.second == AlertKind.BIG_GIFT })
     }
+    @Test fun `only gifts with an animation in TikTok have one, and it is not stored`() {
+        val heart = ev(f.gift(f.users[0], SimFactory.HAND_HEART)); assertTrue(heart.gift!!.animated); assertFalse(ev(f.gift(f.users[0], SimFactory.ROSE)).gift!!.animated); val text = LiveJson.encodeToString(GiftData.serializer(), heart.gift!!); assertFalse("animated" in text, text); assertEquals(heart.gift!!.copy(animated = false), LiveJson.decodeFromString(GiftData.serializer(), text))
+        val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, true))); assertNull(e.cards.value.single().scene); assertEquals(listOf(1, 1, 2, 3, 3), listOf(null, 100, 500, 1_000, 29_999).map { GiftScene(1, "1", null, it).tier })
+        val off = engine(withSounds.copy(popup = PopupConfig(animate = false))); off.offer(ev(f.gift(f.users[0], SimFactory.GALAXY))); assertNull(off.cards.value.single().scene)
+    }
+    @Test fun `a gift with an animation can be read as long as any other, once it has landed`() {
+        for (g in listOf(SimFactory.HAND_HEART, SimFactory.MONEY_GUN, SimFactory.GALAXY)) { val e = engine(); e.offer(ev(f.gift(f.users[0], g))); val s = e.cards.value.single().scene!!; assertEquals(SimFactory.run { listOf(HAND_HEART, MONEY_GUN, GALAXY) }.indexOf(g) + 1, s.tier); val begin = now; while (e.cards.value.isNotEmpty()) { assertSame(s, e.cards.value.single().scene); now += 10; e.tick() }; assertTrue(now - begin in s.length + 3_000..s.length + 3_010, "${now - begin}"); e.sounds(); assertFalse(e.active.value) }
+        // Also when others are waiting.
+        val e = engine(); places = 1; e.offer(ev(f.gift(f.users[0], SimFactory.HAND_HEART))); val length = e.cards.value.single().scene!!.length; e.offer(ev(f.gift(f.users[1], SimFactory.ROSE, 1, true))); e.wait(length / 100 * 100 + 2_900); assertEquals(listOf(f.users[0].nickname), e.names()); e.wait(200); assertEquals(listOf(f.users[1].nickname), e.names())
+    }
+    @Test fun `the same gift is not made large all the time, a dearer one goes first`() {
+        val e = engine(); fun give(g: app.liverelay.core.sim.SimGift) { e.offer(ev(f.gift(f.users[0], g))) }; fun scene() = e.cards.value.single().scene!!
+        give(SimFactory.HAND_HEART); val first = scene(); e.wait(500); give(SimFactory.HAND_HEART); assertSame(first, scene()); assertEquals(2, e.cards.value.single().gifts.single().count)
+        give(SimFactory.GALAXY); val dear = scene(); assertEquals(3, dear.tier); assertNotEquals(first.id, dear.id); e.wait(500); give(SimFactory.MONEY_GUN); assertSame(dear, scene(), "a cheaper one does not interrupt"); e.wait(2_500); give(SimFactory.MONEY_GUN); assertEquals(2, scene().tier, "afterwards it has its turn")
+        e.wait(2_500); give(SimFactory.HAND_HEART); assertEquals(2, scene().tier, "too soon after the last one"); e.wait(2_500); give(SimFactory.ROSE); e.wait(2_500); give(SimFactory.HAND_HEART); assertEquals(1, scene().tier); assertNotEquals(first.id, scene().id)
+    }
+    @Test fun `an animation waits with its pop-up and is not repeated when that comes back`() {
+        val e = engine(); places = 0; e.offer(ev(f.gift(f.users[0], SimFactory.HAND_HEART))); e.offer(ev(f.gift(f.users[0], SimFactory.MONEY_GUN))); e.wait(4_000); assertTrue(e.cards.value.isEmpty()); places = 1; e.wait(100); assertEquals(2, e.cards.value.single().scene!!.tier); e.wait(1_000)
+        places = 0; e.wait(300); places = 1; e.wait(100); assertNull(e.cards.value.single().scene); assertEquals(2, e.cards.value.single().gifts.size); e.wait(3_100); assertTrue(e.cards.value.isEmpty())
+        // Five in a row are a combo, which keeps its number; the gift is made large above it.
+        val c = engine(withSounds.copy(combo = AlertRule())); repeat(5) { c.offer(ev(f.gift(f.users[3], SimFactory.HAND_HEART))); c.wait(300) }; c.cards.value.single().let { assertEquals(AlertKind.COMBO, it.kind); assertNotNull(it.scene) }
+    }
     @Test fun `a streak that reaches the value of a big gift becomes one, with its sound once`() {
         val e = engine(withSounds.copy(bigGiftCoins = 100, bigGift = AlertRule(sound = horn))); val g = f.nextGroup(); val heard = ArrayList<String>(); for (n in 1..30) { e.offer(ev(f.gift(f.users[0], SimFactory.FINGER_HEART, n, false, g))); heard += e.sounds(); now += 200 }
         assertEquals(listOf(bell, horn), heard); assertEquals(AlertKind.BIG_GIFT, e.cards.value.single().kind)

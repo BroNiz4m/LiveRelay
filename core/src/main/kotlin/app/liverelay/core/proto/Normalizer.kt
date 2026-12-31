@@ -37,6 +37,8 @@ class Normalizer(private val deviceId: String) {
                     groupCount = maxOf(1, m.int(4) ?: 1),
                     toUserId = m.msg(8)?.id(1),
                     icon = image(g?.msg(1)) ?: image(g?.msg(21)),
+                    // The number of the animation. A gift that is only a picture has none.
+                    animated = (g?.long(14) ?: 0L) > 0L,
                 ))
             }
             // Follow and share arrive in one message type; the display key is the only thing that tells them apart.
