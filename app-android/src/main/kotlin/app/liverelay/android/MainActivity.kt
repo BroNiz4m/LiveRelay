@@ -13,6 +13,16 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import kotlin.math.roundToInt
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
@@ -135,7 +145,7 @@ enum class Page(val title: String, val icon: ImageVector, val hue: Int) {
 }
 private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Viewers, Page.Settings)
 
-@OptIn(ExperimentalMaterial3Api::class) @Composable fun PhoneUi(first: Page = Page.Dashboard) {
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable fun PhoneUi(first: Page = Page.Dashboard) {
     var stack by rememberSaveable { mutableStateOf(listOf(first.name)) }; val page = Page.valueOf(stack.last()); var view by rememberSaveable { mutableStateOf(PeopleView.ALL) }; var gifters by rememberSaveable { mutableStateOf(false) }; var menu by remember { mutableStateOf(false) }; var mods by rememberSaveable { mutableStateOf(false) }
     val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val activity = LocalActivity.current as? MainActivity; val players by app.players.collectAsState(); val waiting = players.waiting.size
     fun back() { stack = stack.dropLast(1) }
@@ -145,32 +155,109 @@ private val roots = listOf(Page.Dashboard, Page.Players, Page.Sociabuzz, Page.Vi
     val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES && page != Page.Updates) { go(Page.Settings); go(Page.Updates) }; if (goal == AppCore.PAIRING && page != Page.Recovery) { go(Page.Settings); go(Page.Recovery) }; if (goal != null) app.goTo.value = null }; val new by app.newVersion.collectAsState(); val gift by app.unseenDonation.collectAsState()
     LifecycleResumeEffect(page) { app.popupsInTheWay.value = page == Page.Players; app.inFront.value = page != Page.Alerts; onPauseOrDispose { app.popupsInTheWay.value = false; app.inFront.value = false } }
     BoxWithConstraints(Modifier.fillMaxSize()) { val rail = maxWidth >= 600.dp; val low = maxHeight < 480.dp; val child = page !in roots
+        val overlap = !rail && Build.VERSION.SDK_INT >= 31 && !WindowInsets.isImeVisible
+        val layer = if (overlap) rememberGraphicsLayer() else null
         Scaffold(containerColor = Color.Transparent, contentColor = C.text, topBar = {
             TopAppBar({ Row(verticalAlignment = Alignment.CenterVertically) { if (page == Page.Dashboard) Image(rememberVectorPainter(Icons.Mark), null, Modifier.padding(end = 9.dp).size(36.dp)); Text(if (page == Page.Dashboard) "LiveRelay" else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent, navigationIconContentColor = C.link, actionIconContentColor = C.link), expandedHeight = if (low) 50.dp else 64.dp,
                 navigationIcon = { if (child) IconButton(::back) { Icon(Icons.ArrowBack, "Back") } },
                 actions = { if (!child) Box { IconButton({ menu = true }) { Icon(Icons.MoreVert, "More") }; Menu(menu, { menu = false }) { listOf(Page.Guests, Page.Sessions, Page.Activity, Page.Analytics).forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(p.title, Modifier.padding(end = 20.dp), style = MaterialTheme.typography.titleSmall) }, { menu = false; mods = false; go(p) }, leadingIcon = { HueTile(p.icon, p.hue, 36) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) } } } })
-        }, bottomBar = { if (!rail) Row(Modifier.navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp).fillMaxWidth().glass(33.dp).height(66.dp).padding(horizontal = 5.dp).selectableGroup(), verticalAlignment = Alignment.CenterVertically) { roots.forEach { p -> NavDrop(p, p == root(stack), Modifier.weight(1f), waiting, new != null, gift) { go(p) } } } }) { pad ->
-            Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
-                if (rail) Column(Modifier.padding(start = 12.dp, end = 4.dp, bottom = 10.dp).width(84.dp).fillMaxHeight().glass(26.dp).verticalScroll(rememberScrollState()).padding(5.dp).selectableGroup()) { roots.forEach { p -> NavDrop(p, p == root(stack), Modifier.fillMaxWidth(), waiting, new != null, gift) { go(p) } } }
-                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); ViewerCardHost(); if (page in roots) PopupHint(); Box(Modifier.weight(1f).melt(8.dp, 18.dp)) { when (page) {
+        }, bottomBar = { if (!rail) FloatingNav(root(stack), layer, waiting, new != null, gift, ::go) }) { pad ->
+            val space = if (overlap) 78.dp else 0.dp
+            val insets = object : PaddingValues by pad {
+                override fun calculateBottomPadding() = (pad.calculateBottomPadding() - space).coerceAtLeast(0.dp)
+            }
+            val record = if (layer == null) Modifier else Modifier.drawWithContent {
+                layer.record { this@drawWithContent.drawContent() }
+                drawLayer(layer)
+            }
+            Row(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding().then(record)) {
+                if (rail) Column(Modifier.padding(start = 12.dp, end = 4.dp, bottom = 10.dp).width(84.dp).fillMaxHeight().glass(26.dp).verticalScroll(rememberScrollState()).padding(5.dp).selectableGroup()) { roots.forEach { p -> NavDrop(p, p == root(stack), Modifier.fillMaxWidth().then(if (p == root(stack)) Modifier.glassSelection(28.dp) else Modifier), waiting, new != null, gift) { go(p) } } }
+                Column(Modifier.weight(1f)) { ModeBanner(); EndedBar { go(Page.Dashboard) }; NoticeBar(); InviteAsk(); ViewerCardHost(); if (page in roots) PopupHint(); CompositionLocalProvider(LocalNavSpace provides space) { Box(Modifier.weight(1f).melt(8.dp, 18.dp)) { when (page) {
                     Page.Dashboard -> DashboardScreen({ view = PeopleView.ALL; go(Page.Viewers); gifters = true }, { view = PeopleView.GIFTS; go(Page.Viewers) }, { mods = false; go(Page.Activity) }, { mods = true; go(Page.Activity) }, { go(Page.Sessions) })
                     Page.Viewers -> ViewersScreen(view, PeopleView.entries, gifters) { view = it }; Page.Players -> PlayersScreen(); Page.Testing -> TestingScreen(); Page.Settings -> SettingsList(::go); Page.Sessions -> SessionsScreen { go(Page.Dashboard) }; Page.Activity -> ActivityScreen(mods); Page.Analytics -> AnalyticsScreen()
                     Page.Guests -> GuestsScreen { peopleAsked.value = it; view = PeopleView.ALL; go(Page.Viewers) }; Page.Sociabuzz -> SociabuzzScreen(); Page.Alerts -> AlertsScreen(); Page.Background -> BackgroundScreen(); Page.Recovery -> RecoveryScreen(); Page.Updates -> UpdatesScreen(); Page.Diagnostics -> DiagnosticsScreen()
                     Page.Data -> Scrolling(gap = 20.dp) { DataSettings() }
+                }
                 } } }
             }
         }
     }
 }
+/** Only the page is captured. Replaying the same layer in the bar follows
+ * scrolling without reading back a bitmap or recording the bar itself. */
+@Composable
+private fun FloatingNav(page: Page, layer: GraphicsLayer?, waiting: Int, new: Boolean, gift: Boolean, go: (Page) -> Unit) {
+    val selected by androidx.compose.animation.core.animateFloatAsState(
+        roots.indexOf(page).toFloat(), androidx.compose.animation.core.tween(260), label = "Current tab")
+    val dark = C.dark
+    val tint = if (dark) Color(0xFF141A21) else Color(0xFFF6F8FA)
+    val shape = CircleShape
+    Box(Modifier.navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp)
+        .fillMaxWidth().height(66.dp).shadow(7.dp, shape).clip(shape)) {
+        if (layer != null && Build.VERSION.SDK_INT >= 31) {
+            Box(Modifier.matchParentSize().graphicsLayer {
+                renderEffect = navEffect(size.width, size.height, density)
+            }.drawWithContent {
+                val left = (size.width - layer.size.width) / 2f
+                val top = size.height + 10.dp.toPx() - layer.size.height
+                translate(left, top) { drawLayer(layer) }
+            })
+        }
+        Box(Modifier.matchParentSize().background(tint.copy(alpha = when {
+            layer == null -> 0.9f
+            dark -> 0.63f
+            else -> 0.56f
+        })).drawBehind { rim(size.height / 2, if (dark) 0.52f else 1f) })
+        BoxWithConstraints(Modifier.fillMaxSize().padding(5.dp)) {
+            val slot = maxWidth / roots.size
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((slot.toPx() * selected).roundToInt(), 0) }
+                .width(slot).fillMaxHeight().glassSelection(28.dp))
+            Row(Modifier.fillMaxSize().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+                roots.forEach { p -> NavDrop(p, p == page, Modifier.weight(1f), waiting, new, gift) { go(p) } }
+            }
+        }
+    }
+}
+
+@androidx.annotation.RequiresApi(31)
+private fun navEffect(width: Float, height: Float, density: Float): androidx.compose.ui.graphics.RenderEffect {
+    val radius = density * 7f
+    val blur = android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
+    if (Build.VERSION.SDK_INT < 33) return blur.asComposeRenderEffect()
+    return runCatching { refractNav(width, height, density, blur) }.getOrDefault(blur).asComposeRenderEffect()
+}
+
+/** Bend samples inward near the capsule edge while keeping labels sharp. */
+@androidx.annotation.RequiresApi(33)
+private fun refractNav(w: Float, h: Float, dp: Float, blur: android.graphics.RenderEffect): android.graphics.RenderEffect {
+    val lens = android.graphics.RuntimeShader("""
+        uniform shader page;
+        uniform float2 halfSize;
+        uniform float unit;
+        half4 main(float2 p) {
+            float2 v = p - halfSize;
+            float extent = max(halfSize.x - halfSize.y, 0.0);
+            v.x -= clamp(v.x, -extent, extent);
+            float edge = max(halfSize.y - length(v), 0.0);
+            float bend = 1.0 - smoothstep(0.0, 11.0 * unit, edge);
+            return page.eval(p - v * (0.28 * bend * bend));
+        }
+    """)
+    lens.setFloatUniform("halfSize", w / 2, h / 2)
+    lens.setFloatUniform("unit", dp)
+    return android.graphics.RenderEffect.createChainEffect(
+        android.graphics.RenderEffect.createRuntimeShaderEffect(lens, "page"), blur)
+}
+
 /** One place in the bar. Where you are lies in a drop of its own. */
-@Composable private fun NavDrop(p: Page, on: Boolean, modifier: Modifier, waiting: Int, new: Boolean, gift: Boolean, go: () -> Unit) { val ink = if (on) C.onAccent else C.muted
-    Column(modifier.height(56.dp).then(if (on) Modifier.drop(28.dp, C.accent, true, false) else Modifier).clip(CircleShape).selectable(on, role = Role.Tab, onClick = go), Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        CompositionLocalProvider(LocalContentColor provides ink) { NavIcon(p, waiting, new, gift, on) }; CompositionLocalProvider(LocalContentColor provides ink) { NavLabel(p.title) } } }
+@Composable private fun NavDrop(p: Page, on: Boolean, modifier: Modifier, waiting: Int, new: Boolean, gift: Boolean, go: () -> Unit) { val ink = if (on) Hue.ink(p.hue) else C.muted
+    Column(modifier.height(56.dp).clip(CircleShape).selectable(on, role = Role.Tab, onClick = go), Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        CompositionLocalProvider(LocalContentColor provides ink) { NavIcon(p, waiting, new, gift) }; CompositionLocalProvider(LocalContentColor provides (if (on) C.text else C.muted)) { NavLabel(p.title) } } }
 /** Five labels share the width of a small phone, so they grow less than other text; the icon and the page title still tell where you are. */
 @Composable private fun NavLabel(t: String) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(if (LocalConfiguration.current.screenWidthDp in 600..9_999) 1.2f else if (LocalConfiguration.current.screenWidthDp < 350) 0.95f else 1.05f))) { Text(t, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)) } }
 /** How many players wait can be seen from every page, that a donation has not been looked at, and that a new version is out. */
-@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean, gift: Boolean, on: Boolean) = if (p == Page.Settings && new || p == Page.Sociabuzz && gift) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = if (p == Page.Settings) "New version" else "New donation" }, containerColor = if (on) C.onAccent else C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.raised, CircleShape).padding(2.dp), containerColor = if (on) C.onAccent else C.accent, contentColor = if (on) C.accent else C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
+@Composable private fun NavIcon(p: Page, waiting: Int, new: Boolean, gift: Boolean) = if (p == Page.Settings && new || p == Page.Sociabuzz && gift) BadgedBox({ androidx.compose.material3.Badge(Modifier.semantics { contentDescription = if (p == Page.Settings) "New version" else "New donation" }, containerColor = C.accent) }) { Icon(p.icon, null) } else if (p != Page.Players || waiting == 0) Icon(p.icon, null) else BadgedBox({ androidx.compose.material3.Badge(Modifier.offset(6.dp, (-4).dp).border(2.dp, C.raised, CircleShape).padding(2.dp), containerColor = C.accent, contentColor = C.onAccent) { Text(if (waiting > 99) "99+" else "$waiting", fontWeight = FontWeight.Bold) } }) { Icon(p.icon, null) }
 private fun root(stack: List<String>) = stack.map { Page.valueOf(it) }.last { it in roots }
 
 /** One line leads to one page. The lamp says at a glance whether it is in order. */

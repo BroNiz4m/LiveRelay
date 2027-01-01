@@ -3,6 +3,11 @@ package app.liverelay.ui
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.*
@@ -31,8 +36,18 @@ internal val LocalLens = staticCompositionLocalOf<Lens?> { null }
 internal class Ice(val top: Long, val bottom: Long, val shapes: List<Shape>, /** What the middle of a card is mixed with. */ val body: Long, val middle: Float, val rim: Float, val light: Float, val shade: Long, val shadow: Long, val dim: Float) {
     class Shape(val x: Float, val y: Float, val r: Float, val color: Long, val much: Float)
     companion object {
-        val DAY = Ice(0xFFF7F8FA, 0xFFE8EBEF, listOf(Shape(1.02f, 0.03f, 0.56f, 0xFFCCD1D9, 0.86f), Shape(-0.12f, 0.44f, 0.44f, 0xFFD4DAE0, 0.90f), Shape(0.92f, 1.0f, 0.5f, 0xFFC5CBD4, 0.80f)), 0xFFFFFFFF, 0.56f, 0.24f, 1f, 0xFF939DAA, 0xFF232A36, 0.16f)
-        val NIGHT = Ice(0xFF121418, 0xFF090A0D, listOf(Shape(1.02f, 0.03f, 0.56f, 0xFF343943, 0.85f), Shape(-0.12f, 0.44f, 0.44f, 0xFF2B3037, 0.8f), Shape(0.92f, 1.0f, 0.5f, 0xFF31363E, 0.8f)), 0xFF24272C, 0.55f, 0.24f, 0.38f, 0xFF040508, 0xFF000000, 0.42f)
+        val DAY = Ice(0xFFF3F4F5, 0xFFDFE4EB, listOf(
+            Shape(0.06f, 0.26f, 0.44f, 0xFFBDCDD1, 0.95f),
+            Shape(0.42f, 0.02f, 0.40f, 0xFFFFF0D8, 0.78f),
+            Shape(1.05f, 0.64f, 0.51f, 0xFFB4C4D7, 0.97f),
+            Shape(0.18f, 1.05f, 0.45f, 0xFFC3CBD7, 0.90f)),
+            0xFFFFFFFF, 0.29f, 0.06f, 1f, 0xFF616E7D, 0xFF233040, 0.17f)
+        val NIGHT = Ice(0xFF202328, 0xFF090D14, listOf(
+            Shape(0.07f, 0.32f, 0.40f, 0xFF31454A, 0.82f),
+            Shape(0.46f, 0.10f, 0.36f, 0xFF463E37, 0.71f),
+            Shape(1.0f, 0.74f, 0.54f, 0xFF29394F, 0.88f),
+            Shape(0.18f, 1.05f, 0.47f, 0xFF272D38, 0.90f)),
+            0xFF14181F, 0.30f, 0.07f, 0.62f, 0xFF020407, 0xFF000003, 0.39f)
         val now get() = if (C.dark) NIGHT else DAY
         const val PLAIN = 0f; const val MELT = 1f; const val CARD = 2f
     }
@@ -40,18 +55,25 @@ internal class Ice(val top: Long, val bottom: Long, val shapes: List<Shape>, /**
     val program: String by lazy { fun c(l: Long) = "float3(${(l shr 16 and 255) / 255f}, ${(l shr 8 and 255) / 255f}, ${(l and 255) / 255f})"
         """
         uniform float v[14];
-        float3 ice(float2 p) {
+        float3 frost(float2 p, float blur) {
           float2 w = float2(v[4], v[5]); float m = max(w.x, w.y); float3 c = mix(${c(top)}, ${c(bottom)}, clamp(p.y / w.y, 0.0, 1.0));
           ${shapes.joinToString("\n          ") { "c = mix(c, ${c(it.color)}, ${it.much} * (1.0 - smoothstep(0.35, 1.0, length(p - w * float2(${it.x}, ${it.y})) / (m * ${it.r}))));" }}
-          // A pair of brushed highlights in window space, refracted at the edges of cards.
           float2 uv = p / w;
-          float trail = uv.y - 0.57 + 0.25 * sin(4.9 * uv.x - 2.9) + 0.42 * (uv.x - 0.55);
-          float fold = uv.y - 0.80 + 0.19 * sin(5.8 * uv.x - 3.2);
-          float shine = 0.105 * (1.0 - smoothstep(0.0, 0.15, abs(trail + 0.052)))
-                      - 0.068 * (1.0 - smoothstep(0.0, 0.17, abs(trail - 0.079)))
-                      + 0.047 * (1.0 - smoothstep(0.0, 0.009, abs(trail)))
-                      + 0.073 * (1.0 - smoothstep(0.0, 0.11, abs(fold)));
-          return clamp(c + shine, 0.0, 1.0);
+          float x = uv.x;
+          // Two continuous folds of the same wallpaper. Broaden the highlights
+          // and soften the crossing into the frosted interior of each pane.
+          float a = uv.y - 0.36 - 0.22 * sin(5.65 * x - 0.45) + 0.17 * (x - 0.45);
+          float b = uv.y - 0.77 + 0.23 * sin(4.72 * x - 2.75) + 0.16 * (x - 0.5);
+          float spread = 0.048 * blur;
+          float first = (1.0 - smoothstep(0.0, 0.26, abs(a + 0.04))) * (0.077 - 0.131 * smoothstep(-0.003-spread, 0.022+spread, a));
+          float second = (1.0 - smoothstep(0.0, 0.22, abs(b))) * (0.094 - 0.155 * smoothstep(-0.012-spread, 0.009+spread, b));
+          float line = (1.0 - smoothstep(0.0, 0.004+spread, abs(a))) + (1.0 - smoothstep(0.0, 0.005+spread, abs(b)));
+          float response = ${if (this === NIGHT) 0.52f else 1.0f};
+          float3 base = c + response * (first + second + (0.115 - 0.103*blur) * line);
+          return clamp(base, ${if (this === NIGHT) 0.018f else 0.697f}, ${if (this === NIGHT) 0.31f else 1.0f});
+        }
+        float3 ice(float2 p) {
+          return frost(p, 0.0);
         }
         float box(float2 q, float2 h, float r) { float2 d = abs(q) - h + r; return length(max(d, float2(0.0))) + min(max(d.x, d.y), 0.0) - r; }
         float grain(float2 p) { return (fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 170.0; }
@@ -63,12 +85,24 @@ internal class Ice(val top: Long, val bottom: Long, val shapes: List<Shape>, /**
           float s = box(q - float2(0.0, 7.0 * dp), h - 3.0 * dp, r); float fall = 1.0 - smoothstep(-6.0 * dp, 22.0 * dp, s); float under = $dim * fall * fall; float3 dark = ${c(shadow)};
           if (cover <= 0.0) return half4(half3(dark * under), under);
           float2 n = normalize(float2(box(q + float2(0.5, 0.0), h, r) - box(q - float2(0.5, 0.0), h, r), box(q + float2(0.0, 0.5), h, r) - box(q - float2(0.0, 0.5), h, r)) + 0.0001);
-          float e = max(-d, 0.0) / dp; float bend = 1.0 - clamp(e / 15.0, 0.0, 1.0); bend = bend * bend; float3 back = ice(p + at - n * bend * 64.0 * dp);
-          float3 body = mix(${c(body)}, float3(v[9], v[10], v[11]), v[12]); float3 c = mix(back, body, mix($middle, $rim, bend));
-          float side = dot(n, float2(-0.5547, -0.83205)); float ring = 1.0 - smoothstep(0.7, 1.9, e); float glow = 1.0 - smoothstep(0.0, 7.0, e);
-          c = mix(c, ${c(shade)}, 0.30 * smoothstep(1.0, 2.2, e) * (1.0 - smoothstep(2.2, 8.0, e)) * (0.35 + 0.65 * clamp(-side, 0.0, 1.0)));
-          c = mix(c, float3(1.0), $light * clamp(ring * (0.42 + 0.58 * side * side) + glow * 0.22 * clamp(side, 0.0, 1.0), 0.0, 1.0));
-          c += grain(p); return half4(half3(mix(dark * under, c, cover)), mix(under, 1.0, cover));
+          float e = max(-d, 0.0) / dp;
+          float bend = 1.0 - smoothstep(0.0, 11.0, e);
+          float2 world = p + at;
+          float2 lens = world - n * (bend * bend * 54.0 + bend * 12.0) * dp;
+          float3 back = frost(lens, 1.0 - bend);
+          float3 body = mix(${c(body)}, float3(v[9], v[10], v[11]), v[12]);
+          float3 c = mix(back, body, mix($middle, $rim, bend));
+          float side = dot(n, float2(-0.52, -0.854));
+          float glint = 0.24 + 0.76 * side * side;
+          float ring = 1.0 - smoothstep(0.48, 1.63, e);
+          float wall = smoothstep(0.66, 2.1, e) * (1.0 - smoothstep(2.1, 5.5, e));
+          float light = $light * (ring * (0.52 + glint * 0.48) + 0.32 * bend * max(side, 0.0));
+          c = mix(c, ${c(shade)}, wall * (0.068 + 0.136 * max(-side, 0.0)));
+          c = mix(c, float3(1.0), clamp(light, 0.0, 1.0));
+          c += grain(p);
+          // Keep a clear centre with a more reflective and refractive perimeter.
+          float alpha = mix(0.77, 1.0, bend);
+          return half4(half3(mix(dark * under, c * alpha, cover)), mix(under, alpha, cover));
         }
         """.trimIndent() }
 }
@@ -122,9 +156,61 @@ internal fun DrawScope.rim(r: Float, light: Float, width: Float = 1.2.dp.toPx(),
 
 /** A drop of glass: buttons, and whatever else is pressed. [color] fills it; the light on it comes from above. */
 fun Modifier.drop(radius: Dp, color: Color, solid: Boolean, shadow: Boolean = true) = drawBehind { val r = radius.toPx().coerceAtMost(size.minDimension / 2); val dark = C.dark; val round = CornerRadius(r)
-    if (shadow) for (i in 1..3) { val w = i * 2.dp.toPx(); drawRoundRect((if (solid) color else Color(Ice.now.shadow)).copy(alpha = if (solid) 0.10f else 0.035f), Offset(-w / 2, -w / 2 + 2.dp.toPx()), Size(size.width + w, size.height + w), CornerRadius(r + w / 2)) }
+    if (shadow) for (i in 1..3) { val w = i * 2.dp.toPx(); drawRoundRect((if (solid) color else Color(Ice.now.shadow)).copy(alpha = if (solid) 0.10f else 0.023f), Offset(-w / 2, -w / 2 + 2.dp.toPx()), Size(size.width + w, size.height + w), CornerRadius(r + w / 2)) }
     drawRoundRect(if (solid) Brush.verticalGradient(listOf(lerp(color, Color.White, 0.09f), color, lerp(color, Color.Black, 0.06f))) else SolidColor(color), cornerRadius = round)
     // The light that gathers at the upper edge and, weaker, at the lower one.
     val top = if (solid) 0.26f else if (dark) 0.10f else 0.55f; val low = if (solid) 0.10f else if (dark) 0.04f else 0.30f
     drawRoundRect(Brush.verticalGradient(0f to Color.White.copy(alpha = top), 0.22f to Color.White.copy(alpha = top * 0.12f), 0.5f to Color.Transparent, 0.82f to Color.Transparent, 1f to Color.White.copy(alpha = low)), cornerRadius = round)
     rim(r, if (solid) 0.62f else if (dark) 0.34f else 1f, 1.dp.toPx()) }
+
+
+/** Specular light follows the cursor on controls without a permanent frame loop. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun Modifier.glassSelection(radius: Dp): Modifier = composed {
+    val pointer = remember { mutableStateOf<Offset?>(null) }
+    val pressed = remember { mutableStateOf(false) }
+    this.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                when (event.type) {
+                    PointerEventType.Move -> pointer.value = event.changes.firstOrNull()?.position
+                    PointerEventType.Press -> pressed.value = true
+                    PointerEventType.Release -> { pressed.value = false; pointer.value = null }
+                    PointerEventType.Exit -> { pressed.value = false; pointer.value = null }
+                }
+            }
+        }
+    }.drawBehind {
+            val r = radius.toPx().coerceAtMost(size.minDimension / 2)
+            val corner = CornerRadius(r)
+            val dark = C.dark
+            val shade = if (dark) Color.Black else Color(0xFF283849)
+            val unit = 1.dp.toPx()
+            val high = Color.White
+            val depth = if (pressed.value) 0.42f else 1f
+            // Only the outline casts a soft shadow. The centre passes the
+            // underlying surface through without a fixed colour wash.
+            for (i in 1..4) {
+                val spread = i * unit * 1.4f
+                drawRoundRect(shade.copy(alpha = depth * if (dark) 0.084f else 0.042f),
+                    Offset(0f, depth * unit * 1.7f), size, corner,
+                    style = Stroke(spread))
+            }
+            val body = if (dark) high.copy(0.118f) else shade.copy(0.096f)
+            drawRoundRect(body, cornerRadius = corner)
+            val sheen = if (dark) 0.58f else 1f
+            drawRoundRect(Brush.verticalGradient(
+                0f to high.copy(0.59f * sheen),
+                0.11f to high.copy(0.17f * sheen),
+                0.34f to high.copy(0.035f * sheen),
+                0.78f to high.copy(0.012f),
+                0.92f to shade.copy(0.063f),
+                1f to high.copy(0.52f * sheen)), cornerRadius = corner)
+            pointer.value?.let { pos ->
+                drawRoundRect(Brush.radialGradient(listOf(high.copy(0.30f * sheen), Color.Transparent), pos, size.height * 1.38f), cornerRadius = corner)
+            }
+            if (pressed.value) drawRoundRect(shade.copy(alpha = 0.095f), cornerRadius = corner)
+            rim(r, if (dark) 0.71f else 1f, 1.35.dp.toPx())
+        }
+}

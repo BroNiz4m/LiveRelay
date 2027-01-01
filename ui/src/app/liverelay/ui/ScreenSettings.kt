@@ -46,7 +46,7 @@ enum class SetPart(val label: String, val icon: ImageVector, val hue: Int) { SOU
     BoxWithConstraints(Modifier.fillMaxSize()) { val names = maxWidth >= 860.dp
         Row(Modifier.fillMaxSize().padding(start = edge), Arrangement.spacedBy(4.dp)) {
             Column(Modifier.padding(bottom = 14.dp).width(if (names) 226.dp else 62.dp).glass(cardRadius).padding(9.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) {
-                SetPart.entries.forEach { p -> val on = p == part; Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(if (on) C.selected else Color.Transparent).selectable(on, role = Role.Tab) { part = p }.semantics { if (!names) contentDescription = p.label }.padding(6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { HueTile(p.icon, p.hue, 32); if (names) Text(p.label, color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
+                SetPart.entries.forEach { p -> val on = p == part; Row(Modifier.fillMaxWidth().then(if (on) Modifier.glassSelection(13.dp) else Modifier).clip(RoundedCornerShape(13.dp)).selectable(on, role = Role.Tab) { part = p }.semantics { if (!names) contentDescription = p.label }.padding(6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { HueTile(p.icon, p.hue, 32); if (names) Text(p.label, color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
                 Line(Modifier.padding(vertical = 5.dp)); AboutSection(Modifier.padding(6.dp), names) }
             key(part) { Scrolling(Modifier.weight(1f), PaddingValues(start = 10.dp, end = edge, top = 2.dp, bottom = 18.dp), 12.dp) { SettingsPart(part) } } } } }
 
@@ -166,7 +166,7 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
 // -------------------------------------------------------------------- appearance and data
 
 /** Light is the design LiveRelay was made for; dark is easier on the eyes in a dark room. A small page shows each. */
-@Composable fun LookSection() { val app = LocalApp.current; val s by app.settings.collectAsState(); val phone = LocalHost.current.isPhone; val light = listOf(Color(0xFFF5F6F8), Color(0xFFCFD4DB), Color.White, Color(0xFF24282F)); val dark = listOf(Color(0xFF101216), Color(0xFF424952), Color(0xFF25282D), Color(0xFFE8EBEF))
+@Composable fun LookSection() { val app = LocalApp.current; val s by app.settings.collectAsState(); val phone = LocalHost.current.isPhone; val light = listOf(Color(0xFFF1F8FF), Color(0xFFBDDDF9), Color.White, Color(0xFF2364D7)); val dark = listOf(Color(0xFF101216), Color(0xFF294A76), Color(0xFF25282D), Color(0xFF89B9FF))
     Row(Modifier.selectableGroup(), Arrangement.spacedBy(if (phone) 10.dp else 12.dp)) { Look.entries.forEach { l -> val on = s.look == l; val shape = RoundedCornerShape(cardRadius)
         Column(Modifier.weight(1f).glass(cardRadius).clip(shape).border(if (on) 2.5.dp else 0.dp, if (on) C.accent else Color.Transparent, shape).selectable(on, role = Role.RadioButton) { app.saveSettings { it.copy(look = l) } }) {
             Row(Modifier.fillMaxWidth().height(if (phone) 74.dp else 112.dp)) { (if (l == Look.LIGHT) listOf(light) else if (l == Look.DARK) listOf(dark) else listOf(light, dark)).forEach { c -> Row(Modifier.weight(1f).fillMaxHeight().background(Brush.linearGradient(listOf(c[0], c[1]))).padding(if (phone) 8.dp else 12.dp), Arrangement.spacedBy(6.dp)) {

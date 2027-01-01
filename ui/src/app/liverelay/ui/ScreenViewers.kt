@@ -1,6 +1,10 @@
 package app.liverelay.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -88,25 +92,149 @@ private class Wide(val seen: Boolean, val slim: Boolean)
 @Composable private fun SortButton(sort: PersonSort, here: Boolean, change: (PersonSort) -> Unit) { var open by remember { mutableStateOf(false) }
     Box { IconBtn(Icons.Sort, "Sort: ${sort.label}") { open = true }; Menu(open, { open = false }) { PersonSort.entries.filter { !here || it != PersonSort.LIVES || it == sort }.forEachIndexed { i, v -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(v.label, fontWeight = if (v == sort) FontWeight.SemiBold else FontWeight.Normal) }, { open = false; change(v) }, trailingIcon = { if (v == sort) Icon(Icons.Check, "selected", Modifier.size(18.dp), tint = C.link) }) } } } }
 
-private val W_LIVES = 66.dp; private val W_BAR = 106.dp; private val W_SEEN = 78.dp
-@Composable private fun PeopleHead(sort: PersonSort, w: Wide, here: Boolean, change: (PersonSort) -> Unit) = Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(30.dp), Arrangement.spacedBy(if (w.slim) 10.dp else 16.dp), Alignment.CenterVertically) {
-    @Composable fun name(s: PersonSort, l: String, m: Modifier) = Row(m.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Sort by $l") { change(s) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { Text(l, color = if (sort == s) C.link else C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (sort == s) FontWeight.Bold else FontWeight.Medium), maxLines = 1); if (sort == s) Text(" ↓", color = C.link, style = MaterialTheme.typography.labelMedium) }
-    name(PersonSort.NAME, "Name", Modifier.weight(1f)); if (!here) name(PersonSort.LIVES, "LIVEs", Modifier.width(W_LIVES)); name(PersonSort.COINS, "Coins", Modifier.width(W_BAR)); name(PersonSort.TAPS, "Taps", Modifier.width(W_BAR)); if (w.seen) name(PersonSort.LATEST, "Last seen", Modifier.width(W_SEEN)) }
-@Composable private fun Amount(n: Long, most: Long, hue: Int, m: Modifier) = Column(m, Arrangement.spacedBy(5.dp)) { Text(if (n == 0L) "–" else Fmt.n(n), color = if (n == 0L) C.muted else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1); Meter(if (most == 0L) 0f else n.toFloat() / most, Hue.mark(hue), high = 5.dp) }
-/** How many of the LIVEs somebody came to. */
-@Composable private fun Dots(n: Int, of: Int, m: Modifier) = Row(m.semantics { contentDescription = lives(n) }, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { if (of <= 5) repeat(of) { Box(Modifier.size(9.dp).background(if (it < n) Hue.mark(Hue.BLUE) else C.track, CircleShape)) } else { Text(Fmt.n(n), style = MaterialTheme.typography.labelLarge); Meter(n.toFloat() / of, Hue.mark(Hue.BLUE), high = 5.dp) } }
+private val W_LIVES = 112.dp
+private val W_BAR = 96.dp
+private val W_SEEN = 92.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun Explanation(message: String, modifier: Modifier, body: @Composable () -> Unit) {
+    val state = rememberTooltipState()
+    val scope = rememberCoroutineScope()
+    // Keep Row weight on the direct child, outside the tooltip's anchor.
+    Box(modifier.semantics { contentDescription = message }) {
+        TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            { PlainTooltip { Text(message) } }, state) {
+            if (LocalHost.current.isPhone) Box(Modifier.clickable(onClickLabel = "Show details") { scope.launch { state.show() } }) { body() } else body()
+        }
+    }
+}
+
+@Composable private fun PeopleHead(sort: PersonSort, w: Wide, here: Boolean, change: (PersonSort) -> Unit) =
+    Row(Modifier.fillMaxWidth().background(C.soft).padding(horizontal = 16.dp).height(40.dp),
+        Arrangement.spacedBy(if (w.slim) 10.dp else 16.dp), Alignment.CenterVertically) {
+        @Composable fun name(s: PersonSort, label: String, m: Modifier) {
+            val active = s == sort
+            val amount = s == PersonSort.COINS || s == PersonSort.TAPS
+            Row(m.clip(RoundedCornerShape(9.dp)).background(if (active) Hue.back(Hue.BLUE) else Color.Transparent)
+                .clickable(onClickLabel = "Sort by $label") { change(s) }.padding(vertical = 6.dp),
+                horizontalArrangement = if (amount) Arrangement.End else if (s == PersonSort.LIVES) Arrangement.Center else Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (amount) {
+                    Icon(if (s == PersonSort.COINS) Icons.Coin else Icons.Touch, null, Modifier.size(15.dp),
+                        tint = if (s == PersonSort.COINS) C.coins else Hue.ink(Hue.PINK))
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(label, color = if (active) C.link else C.muted,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+                if (active) Text(if (s == PersonSort.NAME) " ↑" else " ↓", color = C.link, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        name(PersonSort.NAME, "Name", Modifier.weight(1f))
+        if (!here) name(PersonSort.LIVES, "LIVEs attended", Modifier.width(W_LIVES))
+        name(PersonSort.COINS, "Coins", Modifier.width(W_BAR))
+        name(PersonSort.TAPS, "Taps", Modifier.width(W_BAR))
+        if (w.seen) name(PersonSort.LATEST, "Last seen", Modifier.width(W_SEEN))
+    }
+
+private fun comparison(n: Long, top: Long, label: String): String {
+    if (top <= 0L) return "No $label recorded in this view"
+    val percent = 100.0 * n / top
+    val share = when {
+        n == 0L -> "0%"
+        n == top -> "100%"
+        percent < 0.001 -> "<0.001%"
+        percent >= 99.995 -> ">99.99%"
+        else -> String.format(java.util.Locale.ROOT, if (percent < 0.1) "%.3f%%" else "%.2f%%", percent)
+    }
+    return Fmt.n(n) + " " + label + " · " + share + " of the highest value (" + Fmt.n(top) + ")"
+}
+
+@Composable private fun Amount(n: Long, most: Long, hue: Int, m: Modifier) {
+    val fraction = if (most <= 0L) 0f else (n.toDouble() / most).toFloat().coerceIn(0f, 1f)
+    val progress by androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(280))
+    val bar = if (hue == Hue.GOLD) Color(0xFFE7A422) else Color(0xFFEA568A)
+    val tip = remember(n, most, hue) { comparison(n, most, if (hue == Hue.GOLD) "coins" else "taps") }
+    Explanation(tip, m) {
+        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.End) {
+            if (LocalHost.current.isPhone) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Icon(if (hue == Hue.GOLD) Icons.Coin else Icons.Touch, null, Modifier.size(14.dp), tint = Hue.ink(hue))
+                Muted(if (hue == Hue.GOLD) "Coins" else "Taps")
+            }
+            Text(Fmt.n(n), color = if (n == 0L) C.muted else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape)) {
+                drawRect(C.track)
+                val width = size.width * progress
+                if (width > 0f) drawRoundRect(bar, size = androidx.compose.ui.geometry.Size(width, size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(minOf(size.height, width) / 2))
+            }
+        }
+    }
+}
+
+@Composable private fun Attendance(n: Int) {
+    Explanation("Seen in " + lives(n) + " across recorded sessions", Modifier.width(W_LIVES)) {
+        Box(Modifier.fillMaxWidth(), Alignment.Center) {
+            Text(Fmt.n(n), Modifier.clip(CircleShape).background(Hue.back(Hue.BLUE))
+                .padding(horizontal = 12.dp, vertical = 4.dp), color = C.link, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable private fun SeenAt(p: Person, now: Boolean) {
+    val dt = java.time.Instant.ofEpochMilli(p.lastAt).atZone(java.time.ZoneId.systemDefault())
+    val days = java.time.temporal.ChronoUnit.DAYS.between(dt.toLocalDate(), java.time.LocalDate.now())
+    val recent = isHere(p, now)
+    val whenSeen = when (days) {
+        0L -> "Today"
+        1L -> "Yesterday"
+        in 2L..6L -> "$days days ago"
+        else -> Fmt.day(p.lastAt)
+    }
+    val time = dt.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm:ss", java.util.Locale.ENGLISH))
+    Explanation(time + if (recent) " · Activity in the last 5 minutes" else "", Modifier.width(W_SEEN)) {
+        if (recent) Row(verticalAlignment = Alignment.CenterVertically) {
+            Lamp(C.good, 8)
+            Text("Active", color = C.good, style = MaterialTheme.typography.labelMedium)
+        } else Column {
+            Muted(whenSeen)
+            if (days == 0L) Text(Fmt.clock(p.lastAt), color = C.text, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
 private fun isHere(p: Person, now: Boolean) = now && System.currentTimeMillis() - p.lastAt < 5 * 60_000
 @Composable private fun PersonLine(p: Person, w: Wide, most: Most, on: Boolean, here: Boolean) { val app = LocalApp.current; val shape = RoundedCornerShape(13.dp); val now = app.monitorState.collectAsState().value.phase == Phase.CONNECTED
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(shape).background(if (on) C.selected.copy(alpha = 0.75f) else Color.Transparent).clickable(onClickLabel = "Open the card") { app.showPerson(p.userId) }.padding(horizontal = 10.dp).heightIn(min = 52.dp), Arrangement.spacedBy(if (w.slim) 10.dp else 16.dp), Alignment.CenterVertically) {
+    val interaction = remember { MutableInteractionSource() }
+    val over by interaction.collectIsHoveredAsState()
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).hoverable(interaction).clip(shape)
+        .background(if (on) C.selected.copy(alpha = 0.75f) else if (over) Hue.back(Hue.BLUE) else Color.Transparent)
+        .drawBehind { drawLine(C.line.copy(alpha = 0.52f), androidx.compose.ui.geometry.Offset(10.dp.toPx(), size.height), androidx.compose.ui.geometry.Offset(size.width - 10.dp.toPx(), size.height), 1.dp.toPx()) }.clickable(onClickLabel = "Open the card") { app.showPerson(p.userId) }.padding(horizontal = 10.dp).heightIn(min = 52.dp), Arrangement.spacedBy(if (w.slim) 10.dp else 16.dp), Alignment.CenterVertically) {
         Row(Modifier.weight(1f).padding(vertical = 6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { UiAvatar(p.displayName, p.avatar, 38); Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) { Text(p.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); PersonTags(p.badges) } }
-        if (!here) Dots(p.lives, most.lives, Modifier.width(W_LIVES)); Amount(p.coins, most.coins, Hue.GOLD, Modifier.width(W_BAR)); Amount(p.taps, most.taps, Hue.PINK, Modifier.width(W_BAR))
-        if (w.seen) Row(Modifier.width(W_SEEN), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) { if (isHere(p, now)) { Lamp(C.good, 8); Text("Here", color = C.good, style = MaterialTheme.typography.labelLarge) } else Text(if (here) Fmt.clock(p.lastAt) else Fmt.day(p.lastAt), color = C.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1) } } }
-/** The same on a phone: the bar shows what the list is sorted by. */
-@Composable private fun PersonCardRow(p: Person, sort: PersonSort, most: Most, here: Boolean) { val app = LocalApp.current; val now = app.monitorState.collectAsState().value.phase == Phase.CONNECTED; val byTaps = sort == PersonSort.TAPS || p.coins == 0L && sort != PersonSort.COINS; val n = if (byTaps) p.taps else p.coins; val top = if (byTaps) most.taps else most.coins
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card") { app.showPerson(p.userId) }.padding(horizontal = edge, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box { UiAvatar(p.displayName, p.avatar, 44); if (isHere(p, now)) Box(Modifier.align(Alignment.BottomEnd).size(14.dp).background(C.surface, CircleShape), Alignment.Center) { Box(Modifier.size(10.dp).background(C.good, CircleShape).semantics { contentDescription = "Here now" }) } }
-        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(p.displayName, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); Icon(if (byTaps) Icons.Touch else Icons.Coin, if (byTaps) "Taps" else "Coins", Modifier.size(14.dp), tint = Hue.ink(if (byTaps) Hue.PINK else Hue.GOLD)); Text(if (sort == PersonSort.GIFTS) gifts(p.gifts) else Fmt.n(n), color = if (byTaps) C.text else C.coins, style = MaterialTheme.typography.titleSmall) }
-            Meter(if (top == 0L) 0f else n.toFloat() / top, Hue.mark(if (byTaps) Hue.PINK else Hue.GOLD), high = 5.dp)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Muted(if (here) "since ${Fmt.clock(p.firstAt)}" else if (sort == PersonSort.LATEST) Fmt.day(p.lastAt) else lives(p.lives)); PersonTags(p.badges, Modifier.weight(1f)) } } } }
+        if (!here) Attendance(p.lives); Amount(p.coins, most.coins, Hue.GOLD, Modifier.width(W_BAR)); Amount(p.taps, most.taps, Hue.PINK, Modifier.width(W_BAR))
+        if (w.seen) SeenAt(p, now)
+    }
+}
+@Composable private fun PersonCardRow(p: Person, sort: PersonSort, most: Most, here: Boolean) {
+    val app = LocalApp.current
+    val connected = app.monitorState.collectAsState().value.phase == Phase.CONNECTED
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card") { app.showPerson(p.userId) }
+        .padding(horizontal = edge, vertical = 12.dp), Arrangement.spacedBy(9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            UiAvatar(p.displayName, p.avatar, 42)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                Text(p.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Muted(if (here) "Since " + Fmt.clock(p.firstAt) else lives(p.lives))
+            }
+            SeenAt(p, connected)
+        }
+        if (p.badges != Badges()) PersonTags(p.badges)
+        if (sort == PersonSort.GIFTS) Muted(gifts(p.gifts))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Amount(p.coins, most.coins, Hue.GOLD, Modifier.weight(1f))
+            Amount(p.taps, most.taps, Hue.PINK, Modifier.weight(1f))
+        }
+    }
+    Line(Modifier.padding(horizontal = edge))
+}
 
 /** The first ten of this LIVE: three on their steps, the others behind them. */
 @Composable private fun TopTen(tapping: Boolean) { val app = LocalApp.current; val snap by app.snapshot.collectAsState(); val side = edge

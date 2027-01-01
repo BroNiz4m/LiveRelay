@@ -113,18 +113,28 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 }
 
 /** A long list with a scroll bar where the platform has one. */
-@Composable fun Listing(modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), padding: PaddingValues = PaddingValues(bottom = 20.dp), content: LazyListScope.() -> Unit) = Box(modifier) { LazyColumn(Modifier.fillMaxSize(), state, padding, content = content); LocalBar.current(state, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
+/** Space for the floating navigation at the end of a scrollable page. */
+val LocalNavSpace = androidx.compose.runtime.compositionLocalOf { 0.dp }
+@Composable private fun PaddingValues.aboveNavigation(): PaddingValues {
+    val space = LocalNavSpace.current
+    if (space == 0.dp) return this
+    return object : PaddingValues by this {
+        override fun calculateBottomPadding() = this@aboveNavigation.calculateBottomPadding() + space
+    }
+}
+
+@Composable fun Listing(modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), padding: PaddingValues = PaddingValues(bottom = 20.dp), content: LazyListScope.() -> Unit) = Box(modifier) { LazyColumn(Modifier.fillMaxSize(), state, padding.aboveNavigation(), content = content); LocalBar.current(state, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
 /** A page that scrolls as a whole. */
 @Composable fun Scrolling(modifier: Modifier = Modifier, padding: PaddingValues = PaddingValues(start = edge, end = edge, top = 8.dp, bottom = 24.dp), gap: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) { val s = rememberScrollState()
-    Box(modifier.fillMaxSize()) { Column(Modifier.fillMaxSize().verticalScroll(s).padding(padding), verticalArrangement = Arrangement.spacedBy(gap), content = content); LocalBar.current(s, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) } }
+    Box(modifier.fillMaxSize()) { Column(Modifier.fillMaxSize().verticalScroll(s).padding(padding.aboveNavigation()), verticalArrangement = Arrangement.spacedBy(gap), content = content); LocalBar.current(s, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) } }
 /** Side by side where there is room for two readable columns, one below the other elsewhere. [last] ends the page there, and the left column here. */
 @Composable fun Two(left: @Composable ColumnScope.() -> Unit, right: @Composable ColumnScope.() -> Unit, last: @Composable ColumnScope.() -> Unit = {}) = BoxWithConstraints(Modifier.fillMaxWidth()) { val gap = Arrangement.spacedBy(18.dp)
     if (maxWidth >= 780.dp) Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) { Column(Modifier.weight(1f), gap) { left(); last() }; Column(Modifier.weight(1f), gap, content = right) } else Column(verticalArrangement = gap) { left(); right(); last() } }
 
 // -------------------------------------------------------------------- buttons and fields
 
-@Composable fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, danger: Boolean = false, icon: ImageVector? = null, color: Color = C.tonal) { val solid = primary && !danger && enabled; val ink = if (!enabled) C.offText else if (danger) C.error else if (primary) C.onAccent else C.link; val r = dropRadius
-    Row(modifier.minimumInteractiveComponentSize().heightIn(min = if (LocalHost.current.isPhone) 44.dp else 38.dp).drop(r, if (!enabled) C.off.copy(alpha = 0.8f) else if (danger) C.errorBg else if (primary) C.accent else color, solid, enabled).clip(RoundedCornerShape(r)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 17.dp, vertical = 7.dp), Arrangement.Center, Alignment.CenterVertically) {
+@Composable fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, danger: Boolean = false, icon: ImageVector? = null, color: Color = C.tonal) { val solid = primary && !danger && enabled; val ink = if (!enabled) C.offText else if (danger) C.error else C.link; val r = dropRadius
+    Row(modifier.minimumInteractiveComponentSize().heightIn(min = if (LocalHost.current.isPhone) 44.dp else 38.dp).then(if (solid) Modifier.glassSelection(r) else Modifier.drop(r, if (!enabled) C.off.copy(alpha = 0.8f) else if (danger) C.errorBg else color, false, enabled)).clip(RoundedCornerShape(r)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 17.dp, vertical = 7.dp), Arrangement.Center, Alignment.CenterVertically) {
         if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = ink); Spacer(Modifier.width(8.dp)) }; Text(text, color = ink, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center) } }
 
 /** A choice that is only a word: Cancel, Undo, or the way to a longer list. */
@@ -139,7 +149,7 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 @Composable fun Field(value: String, change: (String) -> Unit, modifier: Modifier = Modifier, label: String? = null, hint: String = "", prefix: String = "", leading: ImageVector? = null, trailing: @Composable (() -> Unit)? = null, wrong: Boolean = false, lines: Int = 1, secret: Boolean = false, keyboard: KeyboardOptions = KeyboardOptions.Default, actions: KeyboardActions = KeyboardActions.Default) {
     val source = remember { MutableInteractionSource() }; val focused by source.collectIsFocusedAsState(); val shape = MaterialTheme.shapes.small; val named = label != null && (value.isNotEmpty() || focused); val style = MaterialTheme.typography.bodyLarge.copy(color = C.text, fontWeight = FontWeight.Medium, fontSize = 15.sp)
     BasicTextField(value, change, modifier.semantics(mergeDescendants = true) { if (wrong) error("Not valid") }, textStyle = style, cursorBrush = SolidColor(C.accent), singleLine = lines == 1, maxLines = lines, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None, keyboardOptions = keyboard, keyboardActions = actions, interactionSource = source) { inner ->
-        Row(Modifier.heightIn(min = if (label != null) 54.dp else if (LocalHost.current.isPhone) 48.dp else 42.dp).clip(shape).background(C.raised.copy(alpha = if (C.dark) 0.75f else 0.85f)).border(if (focused || wrong) 1.5.dp else 1.dp, if (wrong) C.error else if (focused) C.accent else C.field, shape).padding(start = 14.dp, end = if (trailing == null) 14.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = if (label != null) 54.dp else if (LocalHost.current.isPhone) 48.dp else 42.dp).clip(shape).background(C.raised.copy(alpha = if (C.dark) 0.48f else 0.43f)).border(if (focused || wrong) 1.5.dp else 1.dp, if (wrong) C.error else if (focused) C.accent else C.field, shape).padding(start = 14.dp, end = if (trailing == null) 14.dp else 3.dp), verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) { Icon(leading, null, Modifier.size(18.dp), tint = C.muted); Spacer(Modifier.width(10.dp)) }
             Column(Modifier.weight(1f).padding(vertical = 7.dp)) { if (named) Text(label!!, color = C.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 Row { if (prefix.isNotEmpty() && (value.isNotEmpty() || focused)) Text(prefix, style = style); Box { if (value.isEmpty()) Text(if (label != null && !focused) label else hint, color = C.muted, style = style.copy(color = C.muted, fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis); inner() } } }
@@ -161,9 +171,9 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 /** The light on the edge of what stands above a page. */ private val rimColor get() = if (C.dark) C.border else Color.White
 
 /** Two or three ways to see the same page. */
-@Composable fun <T> Segments(value: T, all: List<Pair<T, String>>, modifier: Modifier = Modifier, change: (T) -> Unit) = Row(modifier.fillMaxWidth().background(C.surface2.copy(alpha = 0.72f), RoundedCornerShape(dropRadius + 4.dp)).border(1.dp, C.border.copy(alpha = 0.7f), RoundedCornerShape(dropRadius + 4.dp)).padding(4.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) { val r = dropRadius
-    all.forEach { (v, l) -> val on = v == value; Box(Modifier.weight(1f).heightIn(min = if (LocalHost.current.isPhone) 42.dp else 34.dp).then(if (on) Modifier.drop(r, C.accent, true) else Modifier).clip(RoundedCornerShape(r)).selectable(on, role = Role.Tab) { change(v) }.padding(horizontal = 6.dp, vertical = 6.dp), Alignment.Center) {
-        Text(l, color = if (on) C.onAccent else C.muted, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
+@Composable fun <T> Segments(value: T, all: List<Pair<T, String>>, modifier: Modifier = Modifier, change: (T) -> Unit) = Row(modifier.fillMaxWidth().drop(dropRadius + 4.dp, Color.White.copy(alpha = if (C.dark) 0.05f else 0.25f), false).padding(4.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) { val r = dropRadius
+    all.forEach { (v, l) -> val on = v == value; Box(Modifier.weight(1f).heightIn(min = if (LocalHost.current.isPhone) 42.dp else 34.dp).then(if (on) Modifier.glassSelection(r) else Modifier).clip(RoundedCornerShape(r)).selectable(on, role = Role.Tab) { change(v) }.padding(horizontal = 6.dp, vertical = 6.dp), Alignment.Center) {
+        Text(l, color = if (on) C.text else C.muted, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
 
 /** Without [change] it only shows the state; the row around it is what is pressed. */
 @Composable fun Sw(on: Boolean, change: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true, about: String? = null) {
@@ -283,16 +293,12 @@ private object Pictures {
 
 /** Somebody without a picture has colours of their own, the same on every page. Yellow and green are darker, so that the letter can be read. */
 private fun face(name: String): Brush { val h = (name.hashCode() and 0x7FFFFFFF) % 360; val l = if (h in 35..195) 0.42f else 0.58f; return Brush.linearGradient(listOf(Color.hsl(h.toFloat(), 0.66f, l), Color.hsl((h + 28) % 360f, 0.6f, l - 0.16f))) }
-private val silverPhoto = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+@Composable fun UiAvatar(name: String, url: String?, size: Int = 40) = Avatar(name, url, size, C.person(name))
 
-/** Apply the filter at draw time, never to cached photos or the LIVE overlays. */
-@Composable fun UiAvatar(name: String, url: String?, size: Int = 40) =
-    Avatar(name, url, size, C.surface2 to C.text, silverPhoto)
-
-@Composable fun Avatar(name: String, url: String?, size: Int = 40, colors: Pair<Color, Color>? = null, filter: ColorFilter? = null) {
+@Composable fun Avatar(name: String, url: String?, size: Int = 40, colors: Pair<Color, Color>? = null) {
     val img = picture(url); val clean = name.trimStart('@'); val ink = colors?.second ?: Color.White
     Box(Modifier.size(size.dp).clip(CircleShape).then(if (colors != null) Modifier.background(colors.first) else Modifier.background(remember(clean) { face(clean) })), contentAlignment = Alignment.Center) {
-        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, colorFilter = filter)
+        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium)
         else Text(clean.takeIf { it.isNotEmpty() }?.let { it.substring(0, Character.charCount(it.codePointAt(0))) }?.uppercase() ?: "?", color = ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = (size * 0.4f).sp / LocalDensity.current.fontScale))
     }
 }

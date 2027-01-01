@@ -39,23 +39,16 @@ import java.time.format.DateTimeFormatter
 /** Keep the subject IDs stable. Icons and labels identify the subject, and tone separates chart series. */
 object Hue { const val BLUE = 215; const val PINK = 330; const val GREEN = 165; const val VIOLET = 255; const val SKY = 200; const val GOLD = 42; const val RED = 350; const val ORANGE = 28; const val SHIELD = 235
     /** The icon, the pale square behind it, and a bar or a ring. */
-    private fun tone(h: Int) = when (h) {
-        BLUE, GOLD -> 0f
-        PINK, ORANGE -> 0.7f
-        GREEN, SHIELD -> 0.35f
-        VIOLET, SKY -> 1f
-        else -> (h % 360) / 360f
-    }
-    fun ink(h: Int) = androidx.compose.ui.graphics.lerp(C.text, C.muted, tone(h) * 0.60f)
-    fun back(h: Int) = C.text.copy(alpha = (if (C.dark) 0.10f else 0.06f) + tone(h) * 0.035f)
-    fun mark(h: Int) = androidx.compose.ui.graphics.lerp(C.accent, C.switchOff, tone(h) * 0.85f)
-}
+    fun ink(h: Int) = if (C.dark) Color.hsl(h.toFloat(), 0.95f, 0.76f) else Color.hsl(h.toFloat(), 0.78f, if (h in 40..190) 0.32f else 0.4f)
+    fun back(h: Int) = if (C.dark) Color.hsl(h.toFloat(), 0.85f, 0.6f, 0.155f) else Color.hsl(h.toFloat(), 0.9f, 0.55f, 0.115f)
+    fun mark(h: Int) = Color.hsl(h.toFloat(), 0.82f, if (C.dark) 0.6f else 0.54f) }
 
 /** Behind what stands out a little within a card, and the empty part of a bar. */
-val C.soft get() = C.text.copy(alpha = if (dark) 0.07f else 0.045f)
-val C.track get() = C.text.copy(alpha = if (dark) 0.16f else 0.12f)
-val C.coins get() = C.link
-val C.good get() = if (dark) Color(0xFFCBDFD7) else Color(0xFF304D45)
+val C.soft get() = if (dark) Color(0x12FFFFFF) else Color(0x10425360)
+val C.track get() = if (dark) Color(0x2AFFFFFF) else Color(0x21425360)
+/** Coins, wherever they are counted. */
+val C.coins get() = if (dark) Color(0xFFF0BF55) else Color(0xFF8A5A00)
+val C.good get() = if (dark) Color(0xFF58D6A4) else Color(0xFF0B7A54)
 
 // -------------------------------------------------------------------- signs
 
@@ -66,7 +59,7 @@ val C.good get() = if (dark) Color(0xFFCBDFD7) else Color(0xFF304D45)
     if (icon != null) HueTile(icon, hue, 32); Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp, lineHeight = 21.sp), maxLines = 2, overflow = TextOverflow.Ellipsis); end?.invoke() }
 
 /** Green is well, amber wants a look, grey is off. The words beside it say the same. */
-@Composable fun Lamp(color: Color, size: Int = 10, modifier: Modifier = Modifier) { /** As texts green and amber are dark on white; as a light they shine. */ val c = if (C.dark) color else when (color) { C.good -> Color(0xFF4F7A69); C.warn -> Color(0xFF937345); else -> color }; Box(modifier.size((size * 1.9f).dp).background(c.copy(alpha = 0.2f), CircleShape), Alignment.Center) { Box(Modifier.size(size.dp).background(c, CircleShape)) } }
+@Composable fun Lamp(color: Color, size: Int = 10, modifier: Modifier = Modifier) { /** As texts green and amber are dark on white; as a light they shine. */ val c = if (C.dark) color else when (color) { C.good -> Color(0xFF149968); C.warn -> Color(0xFFE79A23); else -> color }; Box(modifier.size((size * 1.9f).dp).background(c.copy(alpha = 0.2f), CircleShape), Alignment.Center) { Box(Modifier.size(size.dp).background(c, CircleShape)) } }
 
 /** A part of a whole. */
 @Composable fun Meter(part: Float, color: Color, modifier: Modifier = Modifier, high: Dp = 7.dp) = Box(modifier.fillMaxWidth().height(high).clip(CircleShape).background(C.track)) { if (part > 0f) Box(Modifier.fillMaxWidth(part.coerceIn(0.012f, 1f)).fillMaxHeight().background(color, CircleShape)) }
@@ -86,14 +79,14 @@ val C.good get() = if (dark) Color(0xFFCBDFD7) else Color(0xFF304D45)
 private val Double.em get() = androidx.compose.ui.unit.TextUnit(toFloat(), androidx.compose.ui.unit.TextUnitType.Em)
 
 /** One number in a small box: what it is, and how much. */
-@Composable fun Stat(label: String, value: String, modifier: Modifier = Modifier, icon: ImageVector? = null, hue: Int = Hue.BLUE, size: Int = 18) = Column(modifier.background(C.soft, RoundedCornerShape(14.dp)).padding(horizontal = 11.dp, vertical = 9.dp).semantics(true) {}, Arrangement.spacedBy(3.dp)) {
+@Composable fun Stat(label: String, value: String, modifier: Modifier = Modifier, icon: ImageVector? = null, hue: Int = Hue.BLUE, size: Int = 18) = Column(modifier.drop(14.dp, Color.White.copy(alpha = if (C.dark) 0.06f else 0.24f), false, false).padding(horizontal = 11.dp, vertical = 9.dp).semantics(true) {}, Arrangement.spacedBy(3.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { if (icon != null) Icon(icon, null, Modifier.size(14.dp), tint = Hue.ink(hue)); Text(label, color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis) }
     Number(value, size, Modifier.fillMaxWidth()) }
 
 /** The day of a LIVE, as it stands on a calendar. */
 @Composable fun Calendar(ms: Long, size: Int = 60) { val d = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
     Fixed { Column(Modifier.width(size.dp).clip(RoundedCornerShape(14.dp)).background(C.soft).border(1.dp, C.line, RoundedCornerShape(14.dp)), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(MONTH.format(d).uppercase(), Modifier.fillMaxWidth().background(C.accent).padding(vertical = 2.dp), color = C.onAccent, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+        Text(MONTH.format(d).uppercase(), Modifier.fillMaxWidth().background(if (C.dark) Color(0xFFC83348) else Color(0xFFD22F46)).padding(vertical = 2.dp), color = Color.White, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1)
         Text("${d.dayOfMonth}", Modifier.padding(top = 3.dp, bottom = 5.dp), style = MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp, lineHeight = 31.sp), maxLines = 1) } } }
 private val MONTH = DateTimeFormatter.ofPattern("MMM"); private val WEEK = DateTimeFormatter.ofPattern("EEE, HH:mm")
 internal fun weekday(ms: Long): String = WEEK.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
@@ -108,7 +101,7 @@ internal fun long(ms: Long): String { val m = ms / 60_000; return if (m < 60) "$
 @Composable fun Bubble(modifier: Modifier = Modifier, marked: Boolean = false, content: @Composable ColumnScope.() -> Unit) = Column(modifier.background(if (marked) C.selected else C.soft, RoundedCornerShape(5.dp, 15.dp, 15.dp, 15.dp)).padding(horizontal = 12.dp, vertical = 8.dp), content = content)
 
 /** A round button that shows how something looks. */
-@Composable fun Play(about: String, enabled: Boolean = true, size: Int = 34, click: () -> Unit) = Box(Modifier.minimumInteractiveComponentSize().size(size.dp).clip(CircleShape).background(if (enabled) C.selected else C.off).clickable(enabled, onClickLabel = about, role = Role.Button, onClick = click), Alignment.Center) { Icon(Icons.PlayArrow, about, Modifier.size((size * 0.5f).dp), tint = if (enabled) C.link else C.offText) }
+@Composable fun Play(about: String, enabled: Boolean = true, size: Int = 34, click: () -> Unit) = Box(Modifier.minimumInteractiveComponentSize().size(size.dp).then(if (enabled) Modifier.glassSelection((size / 2f).dp) else Modifier.background(C.off, CircleShape)).clip(CircleShape).clickable(enabled, onClickLabel = about, role = Role.Button, onClick = click), Alignment.Center) { Icon(Icons.PlayArrow, about, Modifier.size((size * 0.5f).dp), tint = if (enabled) C.link else C.offText) }
 
 // -------------------------------------------------------------------- choices
 
@@ -116,7 +109,7 @@ class Pick<T>(val value: T, val label: String, val icon: ImageVector, val hue: I
 /** Which part of a list is shown. All of them can be seen at once where there is room; on a phone they are pushed along with a finger, up to the edge of the screen. */
 @OptIn(ExperimentalLayoutApi::class) @Composable fun <T> Picks(value: T, all: List<Pick<T>>, modifier: Modifier = Modifier, side: Dp = 0.dp, change: (T) -> Unit) { val phone = LocalHost.current.isPhone
     val each: @Composable () -> Unit = { all.forEach { c -> val on = c.value == value; val shape = CircleShape
-        Row(Modifier.heightIn(min = if (phone) 42.dp else 36.dp).clip(shape).background(if (on) C.selected else C.raised.copy(alpha = if (C.dark) 0.5f else 0.6f)).border(if (on) 1.5.dp else 1.dp, if (on) C.accent else C.border, shape).selectable(on, role = Role.Tab) { change(c.value) }.padding(start = 6.dp, end = 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = if (phone) 42.dp else 36.dp).then(if (on) Modifier.glassSelection(24.dp) else Modifier.drop(24.dp, Color.White.copy(alpha = if (C.dark) 0.045f else 0.23f), false, false)).clip(shape).selectable(on, role = Role.Tab) { change(c.value) }.padding(start = 6.dp, end = 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
             Box(Modifier.size(26.dp).background(Hue.back(c.hue), shape), Alignment.Center) { Icon(c.icon, null, Modifier.size(14.dp), tint = Hue.ink(c.hue)) }
             Text(c.label, color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1); c.count?.let { Text(Fmt.n(it), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp), maxLines = 1) } } } }
     if (phone) Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = side).selectableGroup(), Arrangement.spacedBy(8.dp)) { each() }
@@ -136,7 +129,7 @@ class Pick<T>(val value: T, val label: String, val icon: ImageVector, val hue: I
 // -------------------------------------------------------------------- first three
 
 class Winner(val id: String, val name: String, val avatar: String?, val amount: Long, val unit: String, val more: @Composable (() -> Unit)? = null)
-val MEDALS get() = listOf(C.text, C.muted, if (C.dark) Color(0xFFB6BBC3) else Color(0xFF535B65))
+val MEDALS get() = listOf(if (C.dark) Color(0xFFFFC845) else Color(0xFFE9A800), if (C.dark) Color(0xFFC3CEDE) else Color(0xFF8698B4), if (C.dark) Color(0xFFD89058) else Color(0xFFBC6F35))
 /** Second, first, third, as after a race. [tall]: how high the highest step is. */
 @Composable fun Podium(all: List<Winner>, tall: Dp, modifier: Modifier = Modifier, small: Boolean = false) { val app = LocalApp.current; val order = listOf(1, 0, 2).filter { it < all.size }
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(if (small) 7.dp else 12.dp), Alignment.Bottom) { order.forEach { i -> val p = all[i]; val c = MEDALS[i]; val face = if (small) listOf(58, 46, 46)[i] else listOf(92, 70, 70)[i]; val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
