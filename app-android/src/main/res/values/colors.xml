@@ -1,0 +1,6 @@
+<resources>
+    <color name="launcher_start">#FFFFFF</color>
+    <color name="launcher_middle">#E6EAEF</color>
+    <color name="launcher_end">#ADB4BF</color>
+    <color name="launcher_mark">#1C1F25</color>
+</resources>

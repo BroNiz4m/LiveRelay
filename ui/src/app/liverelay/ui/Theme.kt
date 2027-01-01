@@ -18,22 +18,22 @@ import app.liverelay.core.app.AppCore
 import app.liverelay.core.app.Look
 import app.liverelay.core.donations.DonationMedia
 
-/** Colours from docs/UI_UX_SPEC.md §1: the light "Frost" design, and a dark version of it for a dark room. */
+/** Silver and Obsidian for the app chrome. LIVE artwork uses its own palette. */
 object C {
     /** Set by [LrTheme] from the user's setting. */
     var dark by mutableStateOf(false)
     private fun c(light: Long, night: Long) = Color(if (dark) night else light)
-    /** About the colour of the ice, for what cannot be glass: the frame of a window. */ val bg get() = c(0xFFF1F6FF, 0xFF0B1220); /** What cannot be glass on it. */ val surface get() = c(0xFFF6F9FF, 0xFF141C2E); /** Squares behind icons, the track of a segmented control. */ val surface2 get() = c(0xFFDFEAFF, 0xFF24304E)
-    /** Windows and menus above a page. */ val raised get() = c(0xFFFAFCFF, 0xFF18213A); val border get() = c(0xFFCBDBF8, 0xFF33415F); val field get() = c(0xFFC4D3EC, 0xFF3A4A70); val line get() = c(0xFFD5E1F6, 0xFF2A3653)
-    val text get() = c(0xFF0A1738, 0xFFF1F5FF); val muted get() = c(0xFF4B5D7B, 0xFFA3B1CC)
-    /** Filled buttons and marks; [link] is the same blue for words and icons. */ val accent get() = c(0xFF1056EE, 0xFF2D68EE); val onAccent get() = Color.White; val link get() = c(0xFF064BDA, 0xFF8FB6FF)
-    /** Ordinary buttons. */ val tonal get() = c(0xFFE4EDFF, 0xFF263657); /** Where you are, and the player whose turn it is. */ val selected get() = c(0xFFDDE9FF, 0xFF22345C)
-    val off get() = c(0xFFEDF0F7, 0xFF1A2236); val offText get() = c(0xFF6B7A94, 0xFF74819C); val switchOff get() = c(0xFFAAB6CB, 0xFF46546F)
-    val warn get() = c(0xFF86490C, 0xFFF3C46F); val warnBg get() = c(0xFFFFF3D9, 0xFF362A16); val error get() = c(0xFFB01B3A, 0xFFFF9DAB); val errorBg get() = c(0xFFFFE6EC, 0xFF43202B)
-    val info get() = c(0xFF3F51B2, 0xFFB3BFFF); val infoBg get() = c(0xFFE9F2FF, 0xFF172544); val gold get() = c(0xFFE3A92B, 0xFFE8B64A)
+    /** About the colour of the ice, for what cannot be glass: the frame of a window. */ val bg get() = c(0xFFEFF1F4, 0xFF101216); /** What cannot be glass on it. */ val surface get() = c(0xFFF7F8FA, 0xFF202328); /** Squares behind icons, the track of a segmented control. */ val surface2 get() = c(0xFFE4E7EB, 0xFF353A41)
+    /** Windows and menus above a page. */ val raised get() = c(0xFFFBFCFE, 0xFF25292E); val border get() = c(0xFFC2C7CE, 0xFF474D55); val field get() = c(0xFF929AA4, 0xFF767E89); val line get() = c(0xFFD1D5DB, 0xFF3F454E)
+    val text get() = c(0xFF181B20, 0xFFF6F7FA); val muted get() = c(0xFF414750, 0xFFC9CED6)
+    /** Filled buttons and marks; [link] is the matching ink for words and icons. */ val accent get() = c(0xFF25292F, 0xFFE8EBEF); val onAccent get() = c(0xFFFFFFFF, 0xFF15181E); val link get() = c(0xFF21252C, 0xFFF2F4F7)
+    /** Ordinary buttons. */ val tonal get() = c(0xFFE4E8ED, 0xFF393E46); /** Where you are, and the player whose turn it is. */ val selected get() = c(0xFFCCD2DB, 0xFF464D56)
+    val off get() = c(0xFFE8EBEF, 0xFF292D33); val offText get() = c(0xFF636B76, 0xFF949BA6); val switchOff get() = c(0xFF9AA2AE, 0xFF585F69)
+    val warn get() = c(0xFF544634, 0xFFF1D8B5); val warnBg get() = c(0xFFF3EFE9, 0xFF37332E); val error get() = c(0xFF862437, 0xFFFFBCCA); val errorBg get() = c(0xFFF9E9ED, 0xFF442B34)
+    val info get() = c(0xFF363C46, 0xFFD7DDE7); val infoBg get() = c(0xFFE7EBF0, 0xFF2A3038); val gold get() = c(0xFF595F69, 0xFFE3E6EA)
     // Marks in charts, checked for colour blindness; a legend always says the same in words.
-    val local get() = c(0xFF1459FA, 0xFF2B62E8); val peer get() = c(0xFF859FFF, 0xFF8C94EB); val gap get() = c(0xFFF0475A, 0xFFEC4C5C); val lifted get() = c(0xFF6E9BFF, 0xFF8FB6FF)
-    val heroFrom get() = c(0xFFEDF4FF, 0xFF182542); val heroTo get() = c(0xFFE2ECFF, 0xFF1C2C52); val heroLine get() = c(0xFFC8D9F5, 0xFF33456F); val ring get() = Color.White.copy(alpha = if (dark) 0.05f else 0.62f)
+    val local get() = c(0xFF282D34, 0xFFE8EBEF); val peer get() = c(0xFF858D99, 0xFF919AA6); val gap get() = c(0xFFAD5160, 0xFFE7939F); val lifted get() = c(0xFF666F7D, 0xFFAAB3C0)
+    val heroFrom get() = c(0xFFFAFBFC, 0xFF343941); val heroTo get() = c(0xFFDEE2E8, 0xFF23272D); val heroLine get() = c(0xFFBDC4CE, 0xFF505761); val ring get() = Color.White.copy(alpha = if (dark) 0.05f else 0.62f)
     /** Background and letter of a person without a picture. */
     fun person(name: String): Pair<Color, Color> { val i = (name.hashCode() and 0x7FFFFFFF) % 6; return if (dark) NIGHT[i] else DAY[i] }
     private val DAY = listOf(0xFFD7E8FF to 0xFF1344AA, 0xFFB4CCFF to 0xFF123C99, 0xFFFFD29F to 0xFF5B3A0C, 0xFFF8DBEC to 0xFF7A2354, 0xFFD9E2FF to 0xFF2C3F9E, 0xFFE4DAFF to 0xFF4B2E91).map { Color(it.first) to Color(it.second) }
@@ -112,7 +112,7 @@ val edge: Dp @Composable get() = if (LocalHost.current.isPhone) 18.dp else 24.dp
                 primary = C.accent, onPrimary = C.onAccent, primaryContainer = C.selected, onPrimaryContainer = C.text, secondary = C.accent, onSecondary = C.onAccent, secondaryContainer = C.selected, onSecondaryContainer = C.link,
                 tertiary = C.info, background = C.bg, onBackground = C.text, surface = C.bg, onSurface = C.text, surfaceVariant = C.surface2, onSurfaceVariant = C.muted, surfaceContainerLowest = C.bg, surfaceContainerLow = C.surface,
                 surfaceContainer = C.surface, surfaceContainerHigh = C.raised, surfaceContainerHighest = C.surface2, inverseSurface = C.text, inverseOnSurface = C.bg, outline = C.field, outlineVariant = C.border, error = C.error, onError = C.bg, errorContainer = C.errorBg, onErrorContainer = C.error,
-                surfaceTint = Color.Transparent, scrim = Color(0xFF0A1738),
+                surfaceTint = Color.Transparent, scrim = Color(0xFF101216),
             ),
             shapes = if (phone) Shapes(r(12), r(16), r(20), r(24), r(30)) else Shapes(r(10), r(13), r(16), r(20), r(26)),
             typography = Typography(

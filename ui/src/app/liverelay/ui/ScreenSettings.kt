@@ -166,7 +166,7 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
 // -------------------------------------------------------------------- appearance and data
 
 /** Light is the design LiveRelay was made for; dark is easier on the eyes in a dark room. A small page shows each. */
-@Composable fun LookSection() { val app = LocalApp.current; val s by app.settings.collectAsState(); val phone = LocalHost.current.isPhone; val light = listOf(Color(0xFFF2F6FF), Color(0xFFC9DBFF), Color.White, Color(0xFF1056EE)); val dark = listOf(Color(0xFF0A0F1D), Color(0xFF33276E), Color(0xFF2A3657), Color(0xFF4C86FF))
+@Composable fun LookSection() { val app = LocalApp.current; val s by app.settings.collectAsState(); val phone = LocalHost.current.isPhone; val light = listOf(Color(0xFFF5F6F8), Color(0xFFCFD4DB), Color.White, Color(0xFF24282F)); val dark = listOf(Color(0xFF101216), Color(0xFF424952), Color(0xFF25282D), Color(0xFFE8EBEF))
     Row(Modifier.selectableGroup(), Arrangement.spacedBy(if (phone) 10.dp else 12.dp)) { Look.entries.forEach { l -> val on = s.look == l; val shape = RoundedCornerShape(cardRadius)
         Column(Modifier.weight(1f).glass(cardRadius).clip(shape).border(if (on) 2.5.dp else 0.dp, if (on) C.accent else Color.Transparent, shape).selectable(on, role = Role.RadioButton) { app.saveSettings { it.copy(look = l) } }) {
             Row(Modifier.fillMaxWidth().height(if (phone) 74.dp else 112.dp)) { (if (l == Look.LIGHT) listOf(light) else if (l == Look.DARK) listOf(dark) else listOf(light, dark)).forEach { c -> Row(Modifier.weight(1f).fillMaxHeight().background(Brush.linearGradient(listOf(c[0], c[1]))).padding(if (phone) 8.dp else 12.dp), Arrangement.spacedBy(6.dp)) {

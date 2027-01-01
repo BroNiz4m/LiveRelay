@@ -169,7 +169,7 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 @Composable fun Sw(on: Boolean, change: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true, about: String? = null) {
     val x by animateDpAsState(if (on) 19.dp else 3.dp); val track by animateColorAsState(if (!enabled) (if (on) C.accent.copy(alpha = 0.4f) else C.off) else if (on) C.accent else C.switchOff)
     Box(modifier.then(if (change == null) Modifier else Modifier.minimumInteractiveComponentSize().clip(CircleShape).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).semantics { if (about != null) contentDescription = about }), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(48.dp, 27.dp).drawBehind { drawRoundRect(track, cornerRadius = CornerRadius(size.height / 2)); drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.10f), Color.Transparent)), cornerRadius = CornerRadius(size.height / 2)) }, Alignment.CenterStart) { Box(Modifier.offset(x = x).size(26.dp, 21.dp).drop(11.dp, Color.White, false)) } }
+        Box(Modifier.size(48.dp, 27.dp).drawBehind { drawRoundRect(track, cornerRadius = CornerRadius(size.height / 2)); drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.10f), Color.Transparent)), cornerRadius = CornerRadius(size.height / 2)) }, Alignment.CenterStart) { Box(Modifier.offset(x = x).size(26.dp, 21.dp).drop(11.dp, if (C.dark) C.onAccent else Color.White, false)) } }
 }
 @Composable fun Toggle(title: String, about: String?, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) =
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -177,7 +177,7 @@ class Fact(val name: String, val value: String, val color: Color? = null)
 
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun Slide(value: Float, change: (Float) -> Unit, range: ClosedFloatingPointRange<Float>, modifier: Modifier = Modifier, enabled: Boolean = true, steps: Int = 0, about: String = "") {
     val on = if (enabled) C.accent else C.offText
-    Slider(value, change, modifier.semantics { if (about.isNotEmpty()) contentDescription = about }, enabled, valueRange = range, steps = steps, thumb = { Box(Modifier.size(28.dp, 20.dp).drop(10.dp, if (enabled) Color.White else C.off, false).padding(6.dp).background(on, CircleShape)) }, track = { s -> val part = ((s.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+    Slider(value, change, modifier.semantics { if (about.isNotEmpty()) contentDescription = about }, enabled, valueRange = range, steps = steps, thumb = { Box(Modifier.size(28.dp, 20.dp).drop(10.dp, if (enabled) C.onAccent else C.off, false).padding(6.dp).background(on, CircleShape)) }, track = { s -> val part = ((s.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
         Box(Modifier.fillMaxWidth().height(6.dp).background(C.selected, CircleShape)) { Box(Modifier.fillMaxWidth(part).fillMaxHeight().background(on, CircleShape)) } })
 }
 
@@ -283,10 +283,16 @@ private object Pictures {
 
 /** Somebody without a picture has colours of their own, the same on every page. Yellow and green are darker, so that the letter can be read. */
 private fun face(name: String): Brush { val h = (name.hashCode() and 0x7FFFFFFF) % 360; val l = if (h in 35..195) 0.42f else 0.58f; return Brush.linearGradient(listOf(Color.hsl(h.toFloat(), 0.66f, l), Color.hsl((h + 28) % 360f, 0.6f, l - 0.16f))) }
-@Composable fun Avatar(name: String, url: String?, size: Int = 40, colors: Pair<Color, Color>? = null) {
+private val silverPhoto = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+/** Apply the filter at draw time, never to cached photos or the LIVE overlays. */
+@Composable fun UiAvatar(name: String, url: String?, size: Int = 40) =
+    Avatar(name, url, size, C.surface2 to C.text, silverPhoto)
+
+@Composable fun Avatar(name: String, url: String?, size: Int = 40, colors: Pair<Color, Color>? = null, filter: ColorFilter? = null) {
     val img = picture(url); val clean = name.trimStart('@'); val ink = colors?.second ?: Color.White
     Box(Modifier.size(size.dp).clip(CircleShape).then(if (colors != null) Modifier.background(colors.first) else Modifier.background(remember(clean) { face(clean) })), contentAlignment = Alignment.Center) {
-        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium)
+        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, colorFilter = filter)
         else Text(clean.takeIf { it.isNotEmpty() }?.let { it.substring(0, Character.charCount(it.codePointAt(0))) }?.uppercase() ?: "?", color = ink, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontSize = (size * 0.4f).sp / LocalDensity.current.fontScale))
     }
 }
@@ -315,7 +321,7 @@ fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { va
 
 /** Something that was written, beside the face of whoever wrote it. */
 @Composable fun SayRow(a: LiveStore.Activity, side: Dp = edge, marked: Boolean = false, word: Boolean = true, highlight: ((CanonicalEvent) -> Unit)? = null) { val e = a.event; val pictures = e.stickers.orEmpty().mapNotNull { it.url }; val mod = e.user?.moderator == true
-    Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 4.dp), Arrangement.spacedBy(9.dp)) { Box(Modifier.padding(top = 3.dp).clip(CircleShape).opening(e.user?.id)) { Avatar(e.who, e.user?.avatar, 32) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 4.dp), Arrangement.spacedBy(9.dp)) { Box(Modifier.padding(top = 3.dp).clip(CircleShape).opening(e.user?.id)) { UiAvatar(e.who, e.user?.avatar, 32) }
         Bubble(Modifier.weight(1f).clip(RoundedCornerShape(5.dp, 15.dp, 15.dp, 15.dp)).opening(e.user?.id), marked) { Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { if (mod) Icon(Icons.Shield, "Moderator", Modifier.size(14.dp), tint = Hue.ink(Hue.SHIELD)); if (e.user?.superFan == true) Icon(Icons.StarFull, "Super Fan", Modifier.size(13.dp), tint = C.warn)
                     Text(e.who, Modifier.weight(1f, false), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(Fmt.clock(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp)); if (a.provenance != "LOCAL") RecoveredDot() }
@@ -344,7 +350,7 @@ private fun told(e: CanonicalEvent) = androidx.compose.ui.text.buildAnnotatedStr
 /** One of the first ten: how far they are from the first is seen at the bar. */
 @Composable fun RankRow(rank: Int, id: String, name: String, avatar: String?, amount: Long, part: Float, hue: Int, side: Dp = edge, badges: Badges = Badges(), recovered: Boolean = false, small: Boolean = false, about: String = "") { val app = LocalApp.current
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card") { app.showPerson(id) }.padding(horizontal = side, vertical = if (small) 6.dp else 8.dp), Arrangement.spacedBy(if (small) 9.dp else 12.dp), Alignment.CenterVertically) {
-        Text("$rank", Modifier.widthIn(min = 20.dp), color = if (rank <= 3) MEDALS[rank - 1] else C.muted, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center); Avatar(name, avatar, if (small) 32 else 42)
+        Text("$rank", Modifier.widthIn(min = 20.dp), color = if (rank <= 3) MEDALS[rank - 1] else C.muted, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center); UiAvatar(name, avatar, if (small) 32 else 42)
         Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { if (small && badges.superFan) Icon(Icons.StarFull, "Super Fan", Modifier.size(14.dp), tint = C.warn); if (small && badges.moderator) Icon(Icons.Shield, "Moderator", Modifier.size(14.dp), tint = Hue.ink(Hue.SHIELD))
                 Row(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Text(name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); if (recovered) RecoveredDot() }; Text(Fmt.n(amount), color = if (hue == Hue.GOLD) C.coins else C.text, style = MaterialTheme.typography.titleSmall) }
             Meter(part, Hue.mark(hue), high = 6.dp); if (about.isNotEmpty()) Muted(about); if (!small) PersonTags(badges) } } }

@@ -31,8 +31,8 @@ internal val LocalLens = staticCompositionLocalOf<Lens?> { null }
 internal class Ice(val top: Long, val bottom: Long, val shapes: List<Shape>, /** What the middle of a card is mixed with. */ val body: Long, val middle: Float, val rim: Float, val light: Float, val shade: Long, val shadow: Long, val dim: Float) {
     class Shape(val x: Float, val y: Float, val r: Float, val color: Long, val much: Float)
     companion object {
-        val DAY = Ice(0xFFF6FAFF, 0xFFE9F1FF, listOf(Shape(1.02f, 0.03f, 0.56f, 0xFFC3DAFF, 0.95f), Shape(-0.12f, 0.44f, 0.44f, 0xFFCDEFFF, 0.95f), Shape(0.92f, 1.0f, 0.5f, 0xFFD3D9FF, 0.95f)), 0xFFFFFFFF, 0.70f, 0.30f, 1f, 0xFF6F97DC, 0xFF1D4AA0, 0.13f)
-        val NIGHT = Ice(0xFF0B1324, 0xFF0A1020, listOf(Shape(1.02f, 0.03f, 0.56f, 0xFF1A3A78, 0.85f), Shape(-0.12f, 0.44f, 0.44f, 0xFF0F3C58, 0.8f), Shape(0.92f, 1.0f, 0.5f, 0xFF2B2A68, 0.8f)), 0xFF1A2542, 0.62f, 0.30f, 0.42f, 0xFF050A16, 0xFF000000, 0.34f)
+        val DAY = Ice(0xFFF7F8FA, 0xFFE8EBEF, listOf(Shape(1.02f, 0.03f, 0.56f, 0xFFCCD1D9, 0.86f), Shape(-0.12f, 0.44f, 0.44f, 0xFFD4DAE0, 0.90f), Shape(0.92f, 1.0f, 0.5f, 0xFFC5CBD4, 0.80f)), 0xFFFFFFFF, 0.56f, 0.24f, 1f, 0xFF939DAA, 0xFF232A36, 0.16f)
+        val NIGHT = Ice(0xFF121418, 0xFF090A0D, listOf(Shape(1.02f, 0.03f, 0.56f, 0xFF343943, 0.85f), Shape(-0.12f, 0.44f, 0.44f, 0xFF2B3037, 0.8f), Shape(0.92f, 1.0f, 0.5f, 0xFF31363E, 0.8f)), 0xFF24272C, 0.55f, 0.24f, 0.38f, 0xFF040508, 0xFF000000, 0.42f)
         val now get() = if (C.dark) NIGHT else DAY
         const val PLAIN = 0f; const val MELT = 1f; const val CARD = 2f
     }
@@ -43,7 +43,15 @@ internal class Ice(val top: Long, val bottom: Long, val shapes: List<Shape>, /**
         float3 ice(float2 p) {
           float2 w = float2(v[4], v[5]); float m = max(w.x, w.y); float3 c = mix(${c(top)}, ${c(bottom)}, clamp(p.y / w.y, 0.0, 1.0));
           ${shapes.joinToString("\n          ") { "c = mix(c, ${c(it.color)}, ${it.much} * (1.0 - smoothstep(0.35, 1.0, length(p - w * float2(${it.x}, ${it.y})) / (m * ${it.r}))));" }}
-          return c;
+          // A pair of brushed highlights in window space, refracted at the edges of cards.
+          float2 uv = p / w;
+          float trail = uv.y - 0.57 + 0.25 * sin(4.9 * uv.x - 2.9) + 0.42 * (uv.x - 0.55);
+          float fold = uv.y - 0.80 + 0.19 * sin(5.8 * uv.x - 3.2);
+          float shine = 0.105 * (1.0 - smoothstep(0.0, 0.15, abs(trail + 0.052)))
+                      - 0.068 * (1.0 - smoothstep(0.0, 0.17, abs(trail - 0.079)))
+                      + 0.047 * (1.0 - smoothstep(0.0, 0.009, abs(trail)))
+                      + 0.073 * (1.0 - smoothstep(0.0, 0.11, abs(fold)));
+          return clamp(c + shine, 0.0, 1.0);
         }
         float box(float2 q, float2 h, float r) { float2 d = abs(q) - h + r; return length(max(d, float2(0.0))) + min(max(d.x, d.y), 0.0) - r; }
         float grain(float2 p) { return (fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 170.0; }
@@ -55,8 +63,7 @@ internal class Ice(val top: Long, val bottom: Long, val shapes: List<Shape>, /**
           float s = box(q - float2(0.0, 7.0 * dp), h - 3.0 * dp, r); float fall = 1.0 - smoothstep(-6.0 * dp, 22.0 * dp, s); float under = $dim * fall * fall; float3 dark = ${c(shadow)};
           if (cover <= 0.0) return half4(half3(dark * under), under);
           float2 n = normalize(float2(box(q + float2(0.5, 0.0), h, r) - box(q - float2(0.5, 0.0), h, r), box(q + float2(0.0, 0.5), h, r) - box(q - float2(0.0, 0.5), h, r)) + 0.0001);
-          float e = max(-d, 0.0) / dp; float bend = 1.0 - clamp(e / 15.0, 0.0, 1.0); bend = bend * bend; float3 back;
-          if (bend > 0.0) { float2 o = p + at; float2 far = n * bend * 120.0 * dp; back = float3(ice(o - far * 0.82).r, ice(o - far).g, ice(o - far * 1.18).b); } else back = ice(p + at);
+          float e = max(-d, 0.0) / dp; float bend = 1.0 - clamp(e / 15.0, 0.0, 1.0); bend = bend * bend; float3 back = ice(p + at - n * bend * 64.0 * dp);
           float3 body = mix(${c(body)}, float3(v[9], v[10], v[11]), v[12]); float3 c = mix(back, body, mix($middle, $rim, bend));
           float side = dot(n, float2(-0.5547, -0.83205)); float ring = 1.0 - smoothstep(0.7, 1.9, e); float glow = 1.0 - smoothstep(0.0, 7.0, e);
           c = mix(c, ${c(shade)}, 0.30 * smoothstep(1.0, 2.2, e) * (1.0 - smoothstep(2.2, 8.0, e)) * (0.35 + 0.65 * clamp(-side, 0.0, 1.0)));

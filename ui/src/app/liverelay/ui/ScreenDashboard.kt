@@ -48,7 +48,7 @@ import kotlinx.coroutines.*
     // The short first check keeps this line as it is. Otherwise Cancel appears where the switch or Connect was, under a finger that is about to press again.
     val checking = state.phase == Phase.CHECKING && state.sessionId == null; var slow by remember { mutableStateOf(false) }; LaunchedEffect(checking) { slow = false; if (checking) { delay(4_000); slow = true } }
     if (state.phase.active && (!checking || slow)) return Column(modifier.fillMaxWidth().glass(cardRadius, C.heroTo.copy(alpha = 0.35f)).padding(start = 15.dp, end = 14.dp, top = 13.dp, bottom = 13.dp), Arrangement.spacedBy(13.dp)) { val recording = state.sessionId != null && state.phase in setOf(Phase.CONNECTED, Phase.CONNECTING, Phase.RECONNECTING); val shown = remember { System.nanoTime() }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Avatar(state.username.orEmpty(), null, if (wide) 48 else 46)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { UiAvatar(state.username.orEmpty(), null, if (wide) 48 else 46)
             Column(if (wide) Modifier.widthIn(max = 270.dp) else Modifier.weight(1f), Arrangement.spacedBy(2.dp)) { val phone = LocalHost.current.isPhone; val title = MaterialTheme.typography.titleMedium.copy(color = C.text)
                 // A long name is written smaller before it is cut off, never broken in two.
                 BasicText("@${state.username}", style = title, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minOf(12f, title.fontSize.value).sp, title.fontSize, 0.5.sp))

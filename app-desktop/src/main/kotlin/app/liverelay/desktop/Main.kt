@@ -80,7 +80,8 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
     application(exitProcessOnExit = true) {
         PopupWindow(app); DonationWindow(app); CommentWindow(app)
         var closing by remember { mutableStateOf(false) }; val state by app.production.monitor.state.collectAsState(); var palette by remember { mutableStateOf(false) }
-        val win = rememberWindowState(size = DpSize(1280.dp, 780.dp), position = WindowPosition(Alignment.Center)); val icon = remember { Tab::class.java.getResourceAsStream("/icon.png")?.use { BitmapPainter(loadImageBitmap(it)) } }
+        val win = rememberWindowState(size = DpSize(1280.dp, 780.dp), position = WindowPosition(Alignment.Center)); val darkIcon = C.dark
+        val icon = remember(darkIcon) { Tab::class.java.getResourceAsStream(if (darkIcon) "/icon-dark.png" else "/icon.png")?.use { BitmapPainter(loadImageBitmap(it)) } }
         fun quit() { runBlocking { withTimeoutOrNull(4000) { app.production.monitor.stop() } }; app.peers.stop(); exitApplication() }
         Window({ if (state.phase.active) closing = true else quit() }, win, title = if (state.phase == Phase.CONNECTED) "LiveRelay · recording @${state.username}" else "LiveRelay", icon = icon, onPreviewKeyEvent = { e -> if (e.type == KeyEventType.KeyDown && e.isCtrlPressed && e.key == Key.K) { palette = !palette; true } else false }) {
             LaunchedEffect(Unit) { window.minimumSize = Dimension(900, 540); window.background = java.awt.Color(C.bg.toArgb()) }
@@ -134,13 +135,13 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 
 @Composable private fun NavItem(t: Tab, on: Boolean, full: Boolean, air: androidx.compose.ui.unit.Dp, count: Int, news: Boolean, click: () -> Unit) {
     val number = if (count > 99) "99+" else "$count"
-    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).then(if (on) Modifier.drop(16.dp, C.selected.copy(alpha = 0.85f), false, false) else Modifier).clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 9.dp else 10.dp, vertical = air), verticalAlignment = Alignment.CenterVertically) {
-        val icon: @Composable () -> Unit = { Box(if (full) Modifier else Modifier.semantics { contentDescription = t.label }) { HueTile(t.icon, t.hue, if (air < 1.dp) 23 else 26) } }
-        val pill: @Composable (Modifier) -> Unit = { m -> Badge(m, containerColor = C.accent, contentColor = C.onAccent) { Text(number, Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold) } }
+    val row: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp).then(if (on) Modifier.drop(16.dp, C.accent, true, false) else Modifier).clip(RoundedCornerShape(16.dp)).selectable(on, role = Role.Tab, onClick = click).padding(horizontal = if (full) 9.dp else 10.dp, vertical = air), verticalAlignment = Alignment.CenterVertically) {
+        val icon: @Composable () -> Unit = { Box(if (full) Modifier else Modifier.semantics { contentDescription = t.label }) { Icon(t.icon, null, Modifier.size(if (air < 1.dp) 23.dp else 26.dp).padding(5.dp), tint = if (on) C.onAccent else C.text) } }
+        val pill: @Composable (Modifier) -> Unit = { m -> Badge(m, containerColor = if (on) C.onAccent else C.accent, contentColor = if (on) C.accent else C.onAccent) { Text(number, Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold) } }
         // With icons only, the number has to be on the icon.
-        val dot: @Composable (Modifier) -> Unit = { m -> Box(m.size(8.dp).background(C.accent, CircleShape).semantics { contentDescription = "New version" }) }
+        val dot: @Composable (Modifier) -> Unit = { m -> Box(m.size(8.dp).background(if (on) C.onAccent else C.accent, CircleShape).semantics { contentDescription = "New version" }) }
         if (full || count == 0 && !news) icon() else BadgedBox({ if (news) dot(Modifier) else pill(Modifier.offset(5.dp, (-3).dp)) }) { icon() }
-        if (full) { Text(t.label, Modifier.padding(start = 11.dp).weight(1f), color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier); if (news) dot(Modifier.padding(end = 0.dp)) } } }
+        if (full) { Text(t.label, Modifier.padding(start = 11.dp).weight(1f), color = if (on) C.onAccent else C.text, style = MaterialTheme.typography.labelLarge); if (count > 0) pill(Modifier); if (news) dot(Modifier.padding(end = 0.dp)) } } }
     @OptIn(ExperimentalMaterial3Api::class) if (full) row() else TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(), { PlainTooltip { Text(if (count > 0) "${t.label} · $count waiting" else if (news) "${t.label} · new version" else t.label) } }, rememberTooltipState()) { row() }
 }
 

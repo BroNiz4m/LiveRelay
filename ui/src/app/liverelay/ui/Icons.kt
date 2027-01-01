@@ -91,5 +91,8 @@ object Icons {
 
     /** The mark of LiveRelay, one brush stroke in the shape of an R. Drawn with its own colours. The same path is in tools/make-icon.cjs and in the icons of the phone app. */
     const val MARK = "M16 77C26 77 31 68 33.5 56C36 43 37 16.5 59 16.5C70 16.5 76 22 76 31C76 44 60 53 40 53.5M41 54.5C47 64 56 78 83 77"
-    val Mark by lazy(LazyThreadSafetyMode.NONE) { ImageVector.Builder("mark", 40.dp, 40.dp, 100f, 100f).apply { addPath(addPathNodes(MARK), stroke = Brush.linearGradient(listOf(Color(0xFF4B93FF), Color(0xFF1459FA), Color(0xFF0533C8)), androidx.compose.ui.geometry.Offset(20f, 10f), androidx.compose.ui.geometry.Offset(82f, 86f)), strokeLineWidth = 15f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) }.build() }
+    val Mark get() = if (C.dark) nightMark else dayMark
+    private val dayMark by lazy { mark(Color(0xFF535A64), Color(0xFF25292F), Color(0xFF111316)) }
+    private val nightMark by lazy { mark(Color.White, Color(0xFFE8EBEF), Color(0xFFB7BFCA)) }
+    private fun mark(top: Color, middle: Color, bottom: Color) = ImageVector.Builder("mark", 40.dp, 40.dp, 100f, 100f).apply { addPath(addPathNodes(MARK), stroke = Brush.linearGradient(listOf(top, middle, bottom), androidx.compose.ui.geometry.Offset(20f, 10f), androidx.compose.ui.geometry.Offset(82f, 86f)), strokeLineWidth = 15f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) }.build()
 }
