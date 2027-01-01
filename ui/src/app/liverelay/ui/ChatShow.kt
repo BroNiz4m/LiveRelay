@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -133,21 +134,36 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
     if (c.stickers.isNotEmpty()) Stickers(c.stickers, if (c.stickers.size == 1) 64 else 40, 6, Modifier.padding(start = 4.dp, top = 3.dp)) }
 
 @Composable private fun Bubble(l: ChatLine, smoke: Float, modifier: Modifier) {
-    val roles = l.roles.take(if (l.stickers.size > 1) 1 else 2)
-    val ink = roles.firstOrNull()?.tint ?: Ink.soft
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelStyle = LocalTextStyle.current.merge(BOLD).copy(fontSize = 9.sp, lineHeight = 11.sp,
+        fontWeight = FontWeight.ExtraBold, letterSpacing = 0.15.sp)
+    val candidates = l.roles.take(2)
+    val ink = candidates.firstOrNull()?.tint ?: Ink.soft
+    val labels = candidates.associateWith { role ->
+        when (role) {
+            ChatRole.GUEST -> "SPECIAL GUEST"
+            ChatRole.SUPER -> "SUPER FAN"
+            ChatRole.FAN -> "FAN ${l.badges.fanLevel}"
+            else -> role.name
+        }
+    }
+    val widths = labels.mapValues { (_, label) ->
+        measurer.measure(label, style = labelStyle, softWrap = false).size.width + with(density) { 10.dp.roundToPx() }
+    }
+    // Reserve avatar, padding, gaps and stickers before fitting the second pill.
+    val roles = if (candidates.size < 2) candidates else {
+        val available = with(density) { (ChatGeometry.WIDTH - ChatGeometry.EDGE - 41 - l.stickers.size * 25).dp.toPx() }
+        val nameWidth = measurer.measure(l.name, style = LocalTextStyle.current.merge(BOLD).copy(fontWeight = FontWeight.ExtraBold), softWrap = false).size.width
+        if (nameWidth + widths.values.sum() + with(density) { 10.sp.toPx() } <= available) candidates else candidates.take(1)
+    }
     val inline = roles.associate { role ->
-        role.name to InlineTextContent(Placeholder(if (role == ChatRole.FAN) 29.sp else 16.sp, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
-            Row(Modifier.fillMaxSize().background(Ink.edge.copy(alpha = .74f), CircleShape),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                if (role == ChatRole.MOD) Image(Icons.Guard, "Moderator", Modifier.size(12.dp))
-                else Icon(when (role) {
-                    ChatRole.GUEST -> Icons.Confetti
-                    ChatRole.SUPER -> Icons.StarFull
-                    ChatRole.VIP -> Icons.Crown
-                    ChatRole.SUB -> Icons.Check
-                    else -> Icons.HeartFull
-                }, role.name, Modifier.size(11.dp), tint = role.tint)
-                if (role == ChatRole.FAN) Text(l.badges.fanLevel.toString(), color = role.tint, style = BOLD.copy(fontSize = 9.sp, lineHeight = 10.sp))
+        val width = with(density) { widths.getValue(role).toFloat().toSp() }
+        role.name to InlineTextContent(Placeholder(width, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
+            Box(Modifier.fillMaxSize().background(Ink.edge.copy(alpha = .80f), CircleShape)
+                .background(role.tint.copy(alpha = .14f), CircleShape)
+                .border(.6.dp, role.tint.copy(alpha = .65f), CircleShape), contentAlignment = Alignment.Center) {
+                Text(labels.getValue(role), color = role.tint, style = labelStyle, maxLines = 1, softWrap = false)
             }
         }
     }
