@@ -43,6 +43,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.liverelay.core.alerts.AlertConfig
 import app.liverelay.core.alerts.AnnouncementDrag
 import app.liverelay.core.alerts.ChatConfig
+import app.liverelay.core.alerts.LayerConfig
 import app.liverelay.core.alerts.PopupConfig
 import app.liverelay.core.app.AppCore
 import app.liverelay.core.donations.DonationMedia
@@ -97,7 +98,20 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     fun start(scope: CoroutineScope) {
         app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener { override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}; override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) turned.value++ } }, Handler(Looper.getMainLooper()))
         scope.launch(Dispatchers.Main) {
-            combine(core.announcement, core.production.monitor.state.map { it.recording }.distinctUntilChanged(), turned, core.inFront) {
+            turned.collect { val a = area(); core.phoneSize.value = (a.w / density).toInt() to (a.h / density).toInt() }
+        }
+        scope.launch(Dispatchers.Main) {
+            combine(core.queueVisible, core.settings.map { it.overlays.queue }.distinctUntilChanged(), turned, core.inFront) {
+                visible, style, _, own -> (visible && !own) to style
+            }.collect { (visible, style) ->
+                try { drawQueue(visible, style) } catch (e: Exception) {
+                    core.diag.warn("popup", "Queue unavailable: ${e.javaClass.simpleName}")
+                    drawQueue(false, style)
+                }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            combine(core.announcement.combine(core.settings.map { it.overlays.noticeOpacity }.distinctUntilChanged()) { a, _ -> a }, core.production.monitor.state.map { it.recording }.distinctUntilChanged(), turned, core.inFront) {
                 notice, live, _, own -> live && !own && notice.visible
             }.collect { on ->
                 try { showBanner(on) } catch (e: Exception) {
@@ -107,12 +121,12 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
             }
         }
         scope.launch(Dispatchers.Main) {
-            combine(core.donation.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts }.distinctUntilChanged(), turned, core.inFront) { any, a, _, own -> (any && !own) to a }.collect { (any, a) ->
+            combine(core.donation.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts to it.overlays.donation }.distinctUntilChanged().map { it.first }, turned, core.inFront) { any, a, _, own -> (any && !own) to a }.collect { (any, a) ->
                 try { donation(any, a) } catch (e: Exception) { core.diag.warn("popup", "A donation cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeDonation() }
             }
         }
         scope.launch(Dispatchers.Main) {
-            combine(core.chat.map { it != null }.distinctUntilChanged(), core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.chat }.distinctUntilChanged(), turned, core.inFront) { any, one, c, _, own -> Triple(any && !own, one && !own, c) }.collectLatest { (any, one, c) ->
+            combine(core.chat.map { it != null }.distinctUntilChanged(), core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.chat to it.overlays.chatOpacity }.distinctUntilChanged().map { it.first }, turned, core.inFront) { any, one, c, _, own -> Triple(any && !own, one && !own, c) }.collectLatest { (any, one, c) ->
                 // The highlighted comment goes softly, and until then its window has to stay.
                 if (!any && !one && chatBar == null && chatLines != null) delay(260)
                 try { chat(any, one, c) } catch (e: Exception) { core.diag.warn("popup", "Comments cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeChat() }
@@ -155,12 +169,19 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     private var donationView: FrameLayout? = null; private var donationParams: WindowManager.LayoutParams? = null; private var donationOwner: Owner? = null; private class DonationState(val alerts: AlertConfig, val wide: Boolean); private val donationLook = mutableStateOf(DonationState(AlertConfig(), false))
     /** A donation: a picture and words without a background. The window takes no touches, because sideways it stands above the game. */
     private fun donation(on: Boolean, a: AlertConfig) {
-        if (!on || !Settings.canDrawOverlays(app)) return removeDonation()
-        val d = density; val area = area(); val wide = area.wide; val size = a.popup.size
+        val custom = core.settings.value.overlays.donation
+        if (!on || !Settings.canDrawOverlays(app) || custom?.shown == false) return removeDonation()
+        val d = density; val area = area(); val wide = area.wide; val size = custom?.size ?: a.popup.size
         val p = donationParams ?: WindowManager.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT).apply { title = "LiveRelay donation"; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL }
         core.popupsBesideDonation = DonationGeometry.beside(a, wide, area.w / d, area.h / d)
         p.width = (DonationGeometry.width(area.w / d, wide, size) * d).toInt(); p.y = (DonationGeometry.top(a.donations, wide, area.h / d, size) * d).toInt(); p.alpha = PhonePopups.maxOpacity(app) / 100f
-        donationLook.value = DonationState(a, wide); val v = donationView; if (v != null) { windows.updateViewLayout(v, p); return }
+        if (custom != null) {
+            p.gravity = Gravity.TOP or Gravity.LEFT
+            p.x = ((area.w - p.width).coerceAtLeast(0) * custom.at(wide).x).toInt()
+            p.y = ((area.h - DonationGeometry.height(size) * d).coerceAtLeast(0f) * custom.at(wide).y).toInt()
+            p.alpha = minOf(custom.opacity, PhonePopups.maxOpacity(app)) / 100f
+        }
+        donationLook.value = DonationState(a.copy(popup = a.popup.copy(size = size)), wide); val v = donationView; if (v != null) { windows.updateViewLayout(v, p); return }
         val o = Owner(); val f = FrameLayout(context); f.setViewTreeLifecycleOwner(o); f.setViewTreeSavedStateRegistryOwner(o)
         f.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { DrawnDonation() } } })
         windows.addView(f, p); o.start(); donationView = f; donationParams = p; donationOwner = o
@@ -184,11 +205,15 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         if (!on || !Settings.canDrawOverlays(app)) {
             val old = banner
             banner = null
+            core.noticeSize.value = 0 to 0
             old?.let(::drop)
             return
         }
         val current = banner
-        if (current != null) return positionBanner(current)
+        if (current != null) {
+            positionBanner(current)
+            return
+        }
         val p = pane("LiveRelay announcement", true, BannerGrip()) {
             AnnouncementBubble(core.announcement.collectAsState().value)
         }
@@ -209,6 +234,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
             val p = banner?.takeIf { it.view === this } ?: return false
+            if (core.announcement.value.stay) { drag = null; return true }
             val bounds = area()
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -238,42 +264,163 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     private fun positionBanner(p: Pane, area: Area = area()) {
         if (!p.view.isAttachedToWindow) return
         val grip = p.view as BannerGrip
-        if (grip.drag?.wide != area.wide) grip.drag = null
+        val stay = core.announcement.value.stay
+        if (stay || grip.drag?.wide != area.wide) grip.drag = null
+        core.noticeSize.value = (p.view.width / density).toInt() to (p.view.height / density).toInt()
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val flags = if (stay) p.params.flags or flag else p.params.flags and flag.inv()
+        val opacity = minOf(core.settings.value.overlays.noticeOpacity, PhonePopups.maxOpacity(app)) / 100f
+        val changed = flags != p.params.flags || p.params.alpha != opacity
+        p.params.flags = flags
+        p.params.alpha = opacity
         val at = grip.drag?.preview ?: core.announcement.value.place(area.wide)
         val x = ((area.w - p.view.width).coerceAtLeast(0) * at.x).toInt()
         val y = ((area.h - p.view.height).coerceAtLeast(0) * at.y).toInt()
-        if (p.params.x != x || p.params.y != y) {
+        if (changed || p.params.x != x || p.params.y != y) {
             p.params.x = x
             p.params.y = y
             runCatching { windows.updateViewLayout(p.view, p.params) }
         }
     }
 
+    private var queuePane: Pane? = null
+    private val queueStyle = mutableStateOf(LayerConfig())
+
+    private fun drawQueue(show: Boolean, style: LayerConfig) {
+        if (!show || !Settings.canDrawOverlays(app)) {
+            queuePane?.let(::drop)
+            queuePane = null
+            return
+        }
+        queueStyle.value = style
+        val p = queuePane ?: pane("LiveRelay player queue", false, FrameLayout(context)) {
+            LiveQueueCard(core.queuePlayers.collectAsState().value, queueStyle.value.size)
+        }.also { next ->
+            queuePane = next
+            next.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (queuePane === next) positionQueue(next)
+            }
+        }
+        p.params.alpha = minOf(style.opacity, PhonePopups.maxOpacity(app)) / 100f
+        if (p.view.isAttachedToWindow) positionQueue(p)
+        else { windows.addView(p.view, p.params); p.owner.start() }
+    }
+
+    private fun positionQueue(p: Pane) {
+        val a = area()
+        val at = queueStyle.value.at(a.wide)
+        p.params.x = ((a.w - p.view.width).coerceAtLeast(0) * at.x).toInt()
+        p.params.y = ((a.h - p.view.height).coerceAtLeast(0) * at.y).toInt()
+        if (p.view.isAttachedToWindow) runCatching { windows.updateViewLayout(p.view, p.params) }
+    }
+
+    private var full by mutableStateOf(false)
+    private var depth by mutableFloatStateOf(0f)
+    private var chatScale by mutableFloatStateOf(1f)
+    private var anchorX = 0
+    private var anchorY = 0
+
+    private fun switchPanel() {
+        full = !full
+        putChat(anchorX, anchorY, chatScale * density)
+    }
+
     private fun chat(on: Boolean, one: Boolean, c: ChatConfig) {
         if (!on && !one || !Settings.canDrawOverlays(app)) return removeChat()
-        val area = area(); val wide = area.wide; val d = density; chatLook.value = c to wide; val scale = ChatGeometry.scale(c, wide); val (x, y) = ChatGeometry.offset(c.place(wide), area.w / d, area.h / d, scale)
-        val new = ArrayList<Pane>(); if (!on) { chatBar?.let(::drop); chatBar = null }
-        if (chatLines == null) chatLines = pane("LiveRelay comments", false, FrameLayout(context)) { ChatLines(core.chat.collectAsState().value, chatLook.value.first, chatLook.value.second, card = core.comments.card.collectAsState().value) }.also { new += it }
-        if (on && chatBar == null) chatBar = pane("LiveRelay LIVE bar", true, Grip()) { core.chat.collectAsState().value?.let { v -> ChatBar(v, chatLook.value.first, chatLook.value.second) } }.also { new += it }
-        putChat((x * d).toInt(), (y * d).toInt(), scale * d); for (p in new) { windows.addView(p.view, p.params); p.owner.start() }
-    }
-    /** [unit]: pixels for one point of the comments' own size. */
-    private fun putChat(x: Int, y: Int, unit: Float) { val b = chatBar; val l = chatLines ?: return; b?.params?.x = x; b?.params?.y = y; l.params.x = x; l.params.y = y + ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * unit).toInt(); for (p in listOfNotNull(l, b)) if (p.view.isAttachedToWindow) windows.updateViewLayout(p.view, p.params) }
-    private fun drop(p: Pane) { runCatching { windows.removeViewImmediate(p.view) }; p.owner.stop() }
-    private fun removeChat() { listOfNotNull(chatBar, chatLines).forEach(::drop); chatBar = null; chatLines = null }
-    /** The bar under a finger: a tap folds the comments or brings them back, a longer way moves them. */
-    private inner class Grip : FrameLayout(context) {
-        private var downX = 0f; private var downY = 0f; private var fromX = 0; private var fromY = 0; private var moving = false; private val slop = ViewConfiguration.get(context).scaledTouchSlop
-        init { isClickable = true; contentDescription = "LIVE bar. Folds the comments or shows them again" }
-        override fun performClick(): Boolean { super.performClick(); core.chat.value?.let { core.foldChat(!it.folded) }; return true }
-        override fun onInterceptTouchEvent(e: MotionEvent) = true
-        override fun onTouchEvent(e: MotionEvent): Boolean { val p = chatBar?.params ?: return false; val a = area(); val (c, _) = chatLook.value; val d = density; val scale = ChatGeometry.scale(c, a.wide)
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; fromX = p.x; fromY = p.y; moving = false }
-                MotionEvent.ACTION_MOVE -> { if (!moving && abs(e.rawX - downX) < slop && abs(e.rawY - downY) < slop) return true; moving = true; putChat((fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - ChatGeometry.WIDTH * scale * d).toInt().coerceAtLeast(0)), (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - ChatGeometry.HEIGHT * scale * d).toInt().coerceAtLeast(0)), scale * d) }
-                MotionEvent.ACTION_UP -> if (moving) { val at = ChatGeometry.placeAt(p.x / d, p.y / d, a.w / d, a.h / d, scale); core.saveChat { it.with(a.wide, at) } } else performClick()
+        val a = area()
+        val d = density
+        chatLook.value = c to a.wide
+        chatScale = minOf(ChatGeometry.scale(c, a.wide), a.w / d / ChatGeometry.WIDTH)
+        val (x, y) = ChatGeometry.offset(c.place(a.wide), a.w / d, a.h / d, chatScale)
+        val new = ArrayList<Pane>()
+        if (!on) { chatBar?.let(::drop); chatBar = null; full = false }
+        if (chatLines == null) chatLines = pane("LiveRelay comments", false, FrameLayout(context)) {
+            // Keep the lines measured while hidden so Android cannot retain an old surface at zero size.
+            ChatLines(core.chat.collectAsState().value, chatLook.value.first, chatLook.value.second,
+                card = core.comments.card.collectAsState().value, scale = chatScale)
+        }.also { new += it }
+        if (on && chatBar == null) chatBar = pane("LiveRelay LIVE bar", true, Grip()) {
+            core.chat.collectAsState().value?.let { v ->
+                ChatBar(v, chatLook.value.first, chatLook.value.second, tap = {
+                    if (full) switchPanel() else core.foldChat(!v.folded)
+                }, panel = depth, toggle = ::switchPanel, scale = chatScale)
             }
-            return true }
+        }.also { new += it }
+        putChat((x * d).toInt(), (y * d).toInt(), chatScale * d)
+        for (p in new) { windows.addView(p.view, p.params); p.owner.start() }
+    }
+
+    private fun putChat(x: Int, y: Int, unit: Float) {
+        anchorX = x
+        anchorY = y
+        val lines = chatLines ?: return
+        val opacity = core.settings.value.overlays.chatOpacity
+        depth = if (full) ChatGeometry.depth(area().h.toFloat(), y.toFloat(), unit) else 0f
+        chatBar?.params?.apply {
+            this.x = x
+            this.y = y + (minOf(0f, depth) * unit).toInt()
+            alpha = .94f * opacity / 80f
+        }
+        // The bar and cards are separate WindowManager surfaces. Hide the entire old surface while reading.
+        lines.params.alpha = if (full) 0f else minOf(opacity, PhonePopups.maxOpacity(app)) / 100f
+        lines.params.x = x
+        lines.params.y = y + ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * unit).toInt()
+        for (p in listOfNotNull(lines, chatBar)) if (p.view.isAttachedToWindow) windows.updateViewLayout(p.view, p.params)
+    }
+
+    private fun drop(p: Pane) { runCatching { windows.removeViewImmediate(p.view) }; p.owner.stop() }
+    private fun removeChat() {
+        full = false
+        depth = 0f
+        chatBar?.let(::drop); chatBar = null
+        chatLines?.let(::drop); chatLines = null
+    }
+
+    /** Only intercept drags that begin on the header. The list owns the rest of the panel. */
+    private inner class Grip : FrameLayout(context) {
+        private var downX = 0f
+        private var downY = 0f
+        private var fromX = 0
+        private var fromY = 0
+        private var onHeader = false
+        private var dragging = false
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                downX = e.rawX; downY = e.rawY
+                fromX = anchorX; fromY = anchorY
+                val top = -minOf(depth, 0f)
+                onHeader = e.y / (chatScale * density) in top..(top + ChatGeometry.BAR + 2 * ChatGeometry.EDGE)
+                dragging = false
+            }
+            if (onHeader && e.actionMasked == MotionEvent.ACTION_MOVE &&
+                (abs(e.rawX - downX) >= slop || abs(e.rawY - downY) >= slop)) dragging = true
+            return dragging
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!dragging) return true
+            val a = area()
+            val d = density
+            val unit = chatScale * d
+            if (core.settings.value.overlays.chatLocked || e.pointerCount > 1 ||
+                e.actionMasked == MotionEvent.ACTION_CANCEL || a.wide != chatLook.value.second) {
+                dragging = false
+                val at = ChatGeometry.offset(core.settings.value.chat.place(a.wide), a.w / d, a.h / d, chatScale)
+                putChat((at.first * d).toInt(), (at.second * d).toInt(), unit)
+                return true
+            }
+            val x = (fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - ChatGeometry.WIDTH * unit).toInt().coerceAtLeast(0))
+            val y = (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - ChatGeometry.HEIGHT * unit).toInt().coerceAtLeast(0))
+            putChat(x, y, unit)
+            if (e.actionMasked == MotionEvent.ACTION_UP) {
+                dragging = false
+                val at = ChatGeometry.placeAt(x / d, y / d, a.w / d, a.h / d, chatScale)
+                core.saveChat { it.with(a.wide, at) }
+            }
+            return true
+        }
     }
 
     /** Not called Content: inside a ComposeView that name means the view's own content, which would then draw itself without end. */

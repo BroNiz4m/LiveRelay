@@ -468,6 +468,10 @@ class LiveStore(
         }
     }
     /** Comments stored after [seq], oldest first, for whoever follows the chat. */
+    fun fullChatAfter(sessionId: String, seq: Long, limit: Long = 256): List<Pair<Long, CanonicalEvent>> =
+        lock.withLock { q.fullChatAfter(seq, sessionId, limit).executeAsList() }
+            .map { it.seq to LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body) }
+
     fun chatAfter(sessionId: String, seq: Long, limit: Long = 2_000): List<Pair<Long, CanonicalEvent>> = lock.withLock { q.chatAfter(seq, sessionId, limit).executeAsList() }.map { it.seq to LiveJson.decodeFromString(CanonicalEvent.serializer(), it.body) }
     fun event(roomId: String, key: String): CanonicalEvent? = lock.withLock { q.eventByKey(sessionId(roomId), key).executeAsOneOrNull() }?.let { LiveJson.decodeFromString(CanonicalEvent.serializer(), it) }
 

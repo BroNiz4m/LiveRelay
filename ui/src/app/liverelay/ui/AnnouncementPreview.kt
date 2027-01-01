@@ -53,7 +53,7 @@ internal class PreviewBounds(screen: IntSize, private val bubble: IntSize) {
         var measured by remember(wide) { mutableStateOf(IntSize.Zero) }
         val bounds = remember(screen, measured) { PreviewBounds(screen, measured) }
         val d = LocalDensity.current
-        Box(Modifier.fillMaxSize().pointerHoverIcon(PointerIcon.Hand)
+        Box(if (value.stay) Modifier.fillMaxSize() else Modifier.fillMaxSize().pointerHoverIcon(PointerIcon.Hand)
             .pointerInput(bounds) { detectTapGestures { send(bounds.centre(it)) } }
             .pointerInput(bounds) {
                 try {

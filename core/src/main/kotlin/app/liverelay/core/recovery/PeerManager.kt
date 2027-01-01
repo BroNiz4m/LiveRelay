@@ -72,6 +72,7 @@ class PeerManager(
     private val joined: (Invite, String) -> Unit = { _, _ -> },
     /** How often to say that we are here while neither app records. The relay sleeps in between, which costs nothing. */
     private val idleBeatMs: Long = 60_000,
+    private val adjust: ((app.liverelay.core.alerts.OverlayEdit) -> Unit)? = null,
     private val receiveFeed: ((String, List<CanonicalEvent>, Boolean) -> Unit)? = null,
 ) {
     private val engine = SyncEngine(store)
@@ -376,6 +377,13 @@ class PeerManager(
                             }
                             null
                         }
+                        "LAYOUT" -> {
+                            val edit = m.layoutEdit ?: throw PeerError("INVALID")
+                            if (host || live[id]?.hello?.team == null || !edit.valid()) throw PeerError("INVALID")
+                            adjust?.invoke(edit) ?: throw PeerError("UNSUPPORTED")
+                            beatNow()
+                            Msg("LAYOUT")
+                        }
                         "GUEST" -> { showGuest(from, m.guest ?: throw PeerError("NO_NAME")); Msg("GUEST") }
                         "TEAM" -> { val x = m.team ?: throw PeerError("NO_RECORDS"); val t = team ?: throw PeerError("UNSUPPORTED"); taken(id, from, x, t); Msg("TEAM", team = TeamMsg(locked = t.locked())) }
                         "SOCIABUZZ" -> { takeSociabuzz(from, m.sociabuzz ?: throw PeerError("NO_SETUP")); Msg("SOCIABUZZ") }; else -> engine.answer(m) } }
@@ -517,6 +525,9 @@ class PeerManager(
     /** Asks every connected app to show a comment now. With each name comes null when it did, or the reason why not. */
     suspend fun show(c: CommentAsk) = ask(Msg("COMMENT", comment = c))
     suspend fun show(d: DonationAsk) = ask(Msg("DONATION", donation = d))
+    suspend fun adjustOverlay(peerId: String, edit: app.liverelay.core.alerts.OverlayEdit) =
+        ask(Msg("LAYOUT", layoutEdit = edit), peerId).singleOrNull()?.let { it.second == null } == true
+
     suspend fun showGuest(g: GuestAsk) = ask(Msg("GUEST", guest = g))
     suspend fun share(s: app.liverelay.core.donations.DonationSetup, peerId: String? = null) = ask(Msg("SOCIABUZZ", sociabuzz = s), peerId)
     private suspend fun ask(m: Msg, peerId: String? = null): List<Pair<String, String?>> = coroutineScope {

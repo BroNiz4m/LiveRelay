@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicLong
     val donation: String? = null,
     /** Where the comments for the streamer's screen are: one of [ChatState]. Only a phone says it, since version 1.17. */
     val chat: String? = null,
+    val layout: app.liverelay.core.alerts.OverlayLayout? = null,
 ) {
     /** A LIVE is being recorded, or was until a moment ago. */
     val recording get() = phase in setOf("CONNECTING", "CONNECTED", "RECONNECTING")
@@ -55,6 +56,7 @@ enum class ChatState { SHOWN, FOLDED, WAITING, OFF, FORBIDDEN }
     val t: String, val id: Long = 0, val re: Long = 0, val hello: Hello? = null, val beat: Beat? = null, val room: String? = null, val mode: String? = null,
     val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
     val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null, val team: app.liverelay.core.team.TeamMsg? = null, val guest: GuestAsk? = null,
+    val layoutEdit: app.liverelay.core.alerts.OverlayEdit? = null,
     val lives: List<Past>? = null, val seen: List<SeenRow>? = null,
 )
 

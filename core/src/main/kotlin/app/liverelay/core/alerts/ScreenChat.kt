@@ -153,20 +153,29 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
         if (seen.size > 2048) seen.remove(seen.first())
         val text = e.text.orEmpty().replace(SPACE, " ").trim()
         if (e.type == EventType.CHAT && !eligible(e)) { commands++; return null }
-        val gift = if (e.type == EventType.GIFT) {
-            val g = e.gift ?: return null
-            ChatGift(e.streakKey ?: return null, g.name?.takeIf { it.isNotBlank() } ?: "Gift", g.icon,
-                g.repeatCount.toLong().coerceAtLeast(1) * g.sendSize, g.repeatCount, g.repeatEnd)
-        } else null
+        val row = makeLine(e, text.take(200).dropLastWhile { it.isHighSurrogate() }, clock()) ?: return null
         if (peer) relayed++ else local++
-        return ChatLine(e.key, visibleName(u.nickname?.replace(SPACE, " ")) ?: visibleName(u.handle) ?: "Someone",
-            u.avatar, text.take(200).dropLastWhile { it.isHighSurrogate() }, e.stickers.orEmpty().mapNotNull { it.url }.take(3),
-            u.moderator, u.id, u.handle, u.badges, at = e.serverTime.takeIf { it > 0 } ?: clock(), gift = gift)
+        return row
     }
     companion object {
+        fun historyLine(e: CanonicalEvent): ChatLine? {
+            if (e.type != EventType.GIFT && !eligible(e)) return null
+            return makeLine(e, e.text.orEmpty(), e.serverTime)
+        }
+        private fun makeLine(e: CanonicalEvent, text: String, now: Long): ChatLine? {
+            val u = e.user ?: return null
+            val gift = if (e.type == EventType.GIFT) {
+                val g = e.gift ?: return null
+                ChatGift(e.streakKey ?: return null, g.name?.takeIf { it.isNotBlank() } ?: "Gift", g.icon,
+                    g.repeatCount.toLong().coerceAtLeast(1) * g.sendSize, g.repeatCount, g.repeatEnd)
+            } else null
+            return ChatLine(e.key, visibleName(u.nickname?.replace(SPACE, " ")) ?: visibleName(u.handle) ?: "Someone",
+                u.avatar, text, e.stickers.orEmpty().mapNotNull { it.url }.take(3),
+                u.moderator, u.id, u.handle, u.badges, at = e.serverTime.takeIf { it > 0 } ?: now, gift = gift)
+        }
         const val LINES = 4
         private val SPACE = Regex("""\s+""")
-        fun eligible(e: CanonicalEvent) = Highlights.usable(e) &&
+        fun eligible(e: CanonicalEvent) = Highlights.usable(e) && QueueRequest.parse(e.text) == null &&
             PlayerCommands.parse(e.text).none { it !is app.liverelay.core.players.PlayerCommand.Unclear }
     }
 

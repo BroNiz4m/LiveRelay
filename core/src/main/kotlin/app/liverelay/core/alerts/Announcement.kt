@@ -13,6 +13,7 @@ data class Announcement(
     val smoke: Int = 45,
     val upright: PopupPlace = PopupPlace(.5f, .14f),
     val sideways: PopupPlace = PopupPlace(.5f, .08f),
+    val stay: Boolean = false,
 ) {
     fun place(wide: Boolean) = if (wide) sideways else upright
     fun moved(wide: Boolean, position: PopupPlace) = if (wide) copy(sideways = position) else copy(upright = position)
@@ -42,6 +43,6 @@ class AnnouncementDrag(
 
     fun released(current: Announcement): Announcement {
         val at = preview ?: return current
-        return if (current.visible) current.moved(wide, at) else current
+        return if (current.visible && !current.stay) current.moved(wide, at) else current
     }
 }

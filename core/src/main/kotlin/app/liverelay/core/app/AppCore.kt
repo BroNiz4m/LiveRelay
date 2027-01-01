@@ -84,6 +84,7 @@ data class AppSettings(
     val listsLocked: Boolean = false,
     /** The comments above the game, on the streamer's phone. Whether they are there is kept together with the paired app. */
     val chat: ChatConfig = ChatConfig(),
+    val overlays: OverlayOptions = OverlayOptions(),
 )
 
 /** Everything a screen needs about one session, read in one go. */
@@ -198,7 +199,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     @Volatile private var updating = false
 
     val peers: PeerManager = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom,
-        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, { _, records -> team.take(records, !platform.isHost && settings.value.listsLocked) }), showGuest = ::guestFrom, receiveFeed = ::receiveFeed, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
+        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, { _, records -> team.take(records, !platform.isHost && settings.value.listsLocked) }), adjust = ::editOverlay, showGuest = ::guestFrom, receiveFeed = ::receiveFeed, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
 
     // ------------------------------------------------------------------ while this app was away
 
@@ -242,6 +243,139 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     val announcement = team.announcement
     fun announce(value: Announcement) = team.announce(value)
     fun moveAnnouncement(drag: AnnouncementDrag) = team.moveAnnouncement(drag)
+    // The queue uses the recording session, never the past session open on the dashboard.
+    val queuePlayers = MutableStateFlow<List<Waiting>>(emptyList())
+    private val queueRoom = MutableStateFlow<String?>(null)
+    val queueVisible = queueRoom.map { it != null }.stateIn(bg, SharingStarted.Eagerly, false)
+    private var queueTimer: Job? = null
+
+    @Synchronized fun displayQueue(request: QueueRequest) {
+        val m = production.monitor.state.value
+        if (request != QueueRequest.HIDE && (!m.recording || m.roomId == null)) return
+        queueTimer?.cancel()
+        queueRoom.value = m.roomId.takeUnless { request == QueueRequest.HIDE }
+        if (request == QueueRequest.TIMED) queueTimer = bg.launch {
+            delay(10_000)
+            synchronized(this@AppCore) {
+                if (queueTimer == coroutineContext[Job]) queueRoom.value = null
+            }
+        }
+    }
+
+    val phoneSize = MutableStateFlow(0 to 0)
+    val noticeSize = MutableStateFlow(0 to 0)
+    fun phoneLayout(): OverlayLayout? {
+        val (w, h) = phoneSize.value
+        if (platform.isHost || w <= 0 || h <= 0) return null
+        val s = settings.value
+        val options = s.overlays
+        val a = announcement.value
+        val c = s.chat
+        val p = s.alerts.popup
+        val layers = mapOf(
+            Layer.CHAT to LayerConfig(c.upright, c.sideways, c.size, options.chatOpacity, options.chatLocked, chatOn.value),
+            Layer.NOTICE to LayerConfig(a.upright, a.sideways, a.size, options.noticeOpacity, a.stay, a.enabled),
+            Layer.QUEUE to options.queue.copy(shown = queueRoom.value != null),
+            Layer.ALERTS to LayerConfig(p.upright, p.sideways, p.size, p.opacity, options.alertsLocked, p.enabled),
+            Layer.DONATION to (options.donation ?: LayerConfig(PopupPlace(.5f, s.alerts.donations.place), PopupPlace(.5f, .32f), p.size))
+        )
+        return OverlayLayout(w, h, layers, queuePlayers.value.size, noticeSize.value.first, noticeSize.value.second,
+            platform.popupsSeen, production.monitor.state.value.recording)
+    }
+
+    @Synchronized fun editOverlay(e: OverlayEdit) {
+        val layout = phoneLayout() ?: throw PeerError("OFF")
+        if (!e.valid() || e.position != null && e.wide != layout.wide) throw PeerError("STALE")
+        val original = layout.layers.getValue(e.layer)
+        if (e.position != null && original.locked) throw PeerError("LOCKED")
+        val v = original.edit(e)
+        if (e.layer == Layer.ALERTS && v.locked) placing.value = false
+        when (e.layer) {
+            Layer.CHAT -> {
+                e.shown?.let(::setChat)
+                saveSettings { s -> s.copy(chat = s.chat.copy(upright = v.portrait, sideways = v.landscape, size = v.size),
+                    overlays = s.overlays.copy(chatLocked = v.locked, chatOpacity = v.opacity)) }
+            }
+            Layer.NOTICE -> {
+                if (e.opacity != null) saveSettings { it.copy(overlays = it.overlays.copy(noticeOpacity = v.opacity)) }
+                else announce(announcement.value.copy(enabled = v.shown, stay = v.locked, size = v.size,
+                    upright = v.portrait, sideways = v.landscape))
+            }
+            Layer.QUEUE -> if (e.shown != null) {
+                if (!layout.recording && e.shown) throw PeerError("OFF")
+                displayQueue(if (e.shown) QueueRequest.PIN else QueueRequest.HIDE)
+            } else saveSettings { it.copy(overlays = it.overlays.copy(queue = v.copy(shown = true))) }
+            Layer.ALERTS -> saveSettings { s -> s.copy(alerts = s.alerts.copy(popup = s.alerts.popup.copy(
+                upright = v.portrait, sideways = v.landscape, size = v.size, opacity = v.opacity, enabled = v.shown)),
+                overlays = s.overlays.copy(alertsLocked = v.locked)) }
+            Layer.DONATION -> saveSettings { it.copy(overlays = it.overlays.copy(donation = v)) }
+        }
+    }
+
+    private fun watchLayout() {
+        if (platform.isHost) return
+        bg.launch {
+            production.current().collect { (id, live) ->
+                if (!live || id == null || queueRoom.value != production.monitor.state.value.roomId) displayQueue(QueueRequest.HIDE)
+            }
+        }
+        bg.launch {
+            merge(phoneSize, noticeSize, settings, announcement, chatOn, queueRoom, queuePlayers)
+                .map { phoneLayout() }.distinctUntilChanged().collect { peers.beatNow() }
+        }
+    }
+
+    /** Read only while the panel is open. Drain the event log in bounded batches, by stable local sequence. */
+    fun fullHistory(): Flow<List<ChatLine>> = chatFrom.flatMapLatest { source ->
+        val l = when (source) {
+            production.chat -> production
+            simLane?.chat -> simLane
+            else -> null
+        }
+        if (l == null) return@flatMapLatest if (source == null) emptyFlow() else trialHistory
+        l.current().flatMapLatest { (id, live) ->
+            if (id == null || !live) return@flatMapLatest emptyFlow<List<ChatLine>>()
+            flow {
+                val badges = ChatVips()
+                var seq = 0L
+                val lines = ArrayList<ChatLine>()
+                val gifts = HashMap<String, Int>()
+                emit(emptyList<ChatLine>())
+                l.store.revision.collect {
+                    var changed = false
+                    do {
+                        val page = l.store.fullChatAfter(id, seq)
+                        seq = page.lastOrNull()?.first ?: seq
+                        val events = page.mapNotNull { (_, e) -> ScreenChat.historyLine(e)?.let { e to it } }
+                        val raw = events.map { it.second }
+                        val batch = if (l === production) badges.apply(raw, vips.value.filter { it.active(System.currentTimeMillis()) }) else raw
+                        val known = came.value
+                        val special = guests.value
+                        for ((i, row) in batch.withIndex()) {
+                            val r = row.copy(special = special.any { g -> g.handle.equals(row.handle, true) || known[g.handle]?.userId == row.userId })
+                            val key = r.gift?.key
+                            val index = key?.let { gifts[it] }
+                            val prior = index?.let { lines[it].gift }
+                            val grouped = events[i].first.gift?.groupId?.let { it != "0" && it.isNotBlank() } == true
+                            val restart = !grouped && prior != null && r.gift != null &&
+                                (r.gift.repeat < prior.repeat || prior.ended && !(r.gift.ended && r.gift.repeat == prior.repeat))
+                            if (index == null || restart) {
+                                if (key != null) gifts[key] = lines.size
+                                lines.add(r)
+                            } else if (r.gift!!.count >= lines[index].gift!!.count) {
+                                lines[index] = r.copy(id = lines[index].id)
+                            }
+                            changed = true
+                        }
+                        currentCoroutineContext().ensureActive()
+                    } while (page.size == 256)
+                    if (changed) emit(lines.toList())
+                    delay(300)
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
     fun chatStats() = production.chat.summary()
     fun chatSkipped() = production.chat.skipped()
     fun chatRendered(ids: List<String>) { if (chatFrom.value === production.chat) production.chat.rendered(ids) }
@@ -330,7 +464,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }.stateIn(bg, SharingStarted.Eagerly, null)
     /** The streamer taps the bar: the comments fold into it, only on this phone. */
     fun foldChat(on: Boolean) { chatFrom.value?.fold(on) }
-    fun saveChat(f: (ChatConfig) -> ChatConfig) = saveSettings { it.copy(chat = f(it.chat)) }
+    fun saveChat(f: (ChatConfig) -> ChatConfig) = saveSettings {
+        val next = f(it.chat)
+        it.copy(chat = if (it.overlays.chatLocked) next.copy(upright = it.chat.upright, sideways = it.chat.sideways) else next)
+    }
     private fun chatState() = if (platform.isHost) null else (if (!chatOn.value) ChatState.OFF else if (!platform.popupsSeen) ChatState.FORBIDDEN else if (!production.monitor.state.value.recording) ChatState.WAITING else if (production.chat.view.value.folded) ChatState.FOLDED else ChatState.SHOWN).name
     /** Switched on again, or a new LIVE: they come out in full, and with what was said a moment ago. */
     private suspend fun followChat() = coroutineScope {
@@ -340,8 +477,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             runCatching { withContext(Dispatchers.IO) { val s = production.store; val near = s.comments(room, 40); val newest = near.firstOrNull()?.serverTime ?: 0; val x = s.stats(id); production.chat.fill(room, near.filter { newest - it.serverTime < 10 * 60_000 }.asReversed(), x.likesRoomTotal, x.viewers) } }.onFailure { diag.warn("alerts", "Comments: ${it.javaClass.simpleName}") } }
     }
     /** A few invented comments, one after the other, with the places and the glass as they are set. */
-    fun previewChat() = test({ false }) { val t = ScreenChat(); val r = Normalizer("trial"); fun say(n: Int) { (r.normalize(sample.chat(sample.users[n % 12], SimFactory.SAID[n % SimFactory.SAID.size]), "0") as? Normalizer.Result.Event)?.let { t.offer(it.event) } }
-        try { for (n in 0..3) say(n); t.fill("0", emptyList(), 7_914, 31); chatTrial.value = t; for (n in 4..9) { delay(1_600); say(n) }; delay(1_500) } finally { chatTrial.value = null } }
+    private val trialHistory = MutableStateFlow<List<ChatLine>>(emptyList())
+    fun previewChat() = test({ false }) { val t = ScreenChat(); val r = Normalizer("trial"); fun say(n: Int) { (r.normalize(sample.chat(sample.users[n % 12], SimFactory.SAID[n % SimFactory.SAID.size]), "0") as? Normalizer.Result.Event)?.let { t.offer(it.event)
+            ScreenChat.historyLine(it.event)?.let { row -> trialHistory.update { history -> history + row } }
+        } }
+        try { trialHistory.value = emptyList(); for (n in 0..3) say(n); t.fill("0", emptyList(), 7_914, 31); chatTrial.value = t; for (n in 4..9) { delay(1_600); say(n) }; delay(1_500) } finally { chatTrial.value = null; trialHistory.value = emptyList() } }
 
     // ------------------------------------------------------------------ highlighted comments
 
@@ -618,6 +758,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         diag.info("app", "LiveRelay ${platform.version} started on ${platform.name}")
         val update = Updater.afterRestart(production.store)
         update?.let { (p, ok) -> notice.value = if (ok) Notice("Updated to ${platform.version}") else Notice("The update to ${p.to} was not installed. Version ${platform.version} is still running.", true); diag.info("update", "Update ${p.from} -> ${p.to}: ${if (ok) "installed" else "not installed"}") }
+        watchLayout()
         attachAlerts(production); bg.launch { perform(trial, null) }; bg.launch { takeTurns() }
         bg.launch { settings.collect { s -> production.alerts.configure(s.alerts.copy(enabled = s.alerts.enabled && s.alertsOnThisDevice)); simLane?.alerts?.configure(s.alerts.copy(enabled = s.simulationAlerts)) } }
         bg.launch { while (true) { comments.card.first { it != null }; delay(200); comments.tick() } }
@@ -650,7 +791,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     internal fun beat(): Beat {
         val s = production.monitor.state.value
-        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value, chatState())
+        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value, chatState(), if (platform.isHost) null else phoneLayout())
     }
     @Volatile private var previousExit: String? = null
     @Volatile private var lastArrival: String? = null
@@ -714,10 +855,18 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         // The player list as a pop-up: after every change, whoever made it on whichever device, and when a viewer asks for the turn.
         launch(Dispatchers.IO) { val watch = QueueWatch(); combine(l.store.playersRevision, l.current(), team.vips) { _, now, vips -> now to vips }.conflate().collect { (now, vips) -> val (id, recording) = now; runCatching {
             val p = if (id != null && recording) roster(l, id, vips) else null; val m = l.monitor.state.value
+            if (l === production && !platform.isHost) queuePlayers.value = p?.queue().orEmpty()
             watch.look(id.takeIf { p != null }, p?.let { it.waiting + it.done }.orEmpty(), p?.queue().orEmpty(), System.currentTimeMillis() + m.serverOffset)?.let { (q, tell) -> m.roomId?.let { l.alerts.queue(q, it, tell = tell) } } }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } } }
         val questions = kotlinx.coroutines.channels.Channel<CanonicalEvent>(kotlinx.coroutines.channels.Channel.CONFLATED)
         launch(Dispatchers.IO) { for (e in questions) runCatching { l.alerts.queueAsked(PlayerQueue(roster(l, l.store.sessionId(e.roomId), team.vips.value).queue()), e.roomId, e.key) }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } }
-        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); l.chat.offer(e); if (l === production && platform.isHost) peers.forward(e); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && QueueQuestions.asks(e.text)) questions.trySend(e)
+        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); l.chat.offer(e); if (l === production && platform.isHost) peers.forward(e); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT) {
+            val request = QueueRequest.parse(e.text)
+            if (request == null) {
+                if (QueueQuestions.asks(e.text)) questions.trySend(e)
+            } else if (l === production && !platform.isHost && e.roomId == l.monitor.state.value.roomId && l.store.mayCommand(e)) {
+                displayQueue(request)
+            }
+        }
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
 
     /** Real LIVEs only are remembered: a guest in a simulation has not come. */
@@ -765,7 +914,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         }
     }
 
-    fun saveAlerts(f: (AlertConfig) -> AlertConfig) = saveSettings { it.copy(alerts = f(it.alerts)) }
+    fun saveAlerts(f: (AlertConfig) -> AlertConfig) = saveSettings {
+        val next = f(it.alerts)
+        it.copy(alerts = if (it.overlays.alertsLocked) next.copy(popup = next.popup.copy(
+            upright = it.alerts.popup.upright, sideways = it.alerts.popup.sideways)) else next)
+    }
 
     /** Copies a sound file into the app, without the silence around it and as loud as the others. */
     suspend fun addSound(name: String, file: File): String = withContext(Dispatchers.IO) { require(file.length() in 1..20L * 1024 * 1024) { "The file is empty or larger than 20 MB" }; library.add(name, platform.decode(file)).also { sounds.value = library.list() } }

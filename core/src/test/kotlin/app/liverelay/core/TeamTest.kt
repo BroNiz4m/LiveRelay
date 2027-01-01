@@ -240,6 +240,57 @@ class TeamTest {
         override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, deviceName, version); override fun asset(m: Manifest) = m.android; override suspend fun play(job: SoundJob) = delay(10); override suspend fun install(file: File, m: Manifest): String? = null
         override val donations = object : app.liverelay.core.donations.DonationSource { override suspend fun listen(address: String, key: String, take: (String) -> Unit) = awaitCancellation(); override suspend fun setToken(address: String, key: String, token: String) {}; override suspend fun forget(address: String, key: String) {} }
     }
+    @Test fun `paired layout commands and queue are scoped to the recording phone`() = runBlocking<Unit> {
+        withTimeout(40_000) {
+            val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val relay = MemoryRelay()
+                val source = SimConnector(0.0, seed = 5)
+                val phone = AppCore(Fake("android", "Phone", relay, source), s).also { it.start() }
+                val pc = AppCore(Fake("windows", "PC", relay), s).also { it.start() }
+                phone.phoneSize.value = 360 to 780
+                phone.announce(Announcement("W 1\nL 2", stay = true))
+                val invitation = pc.peers.createInvite("https://relay.example.dev")
+                phone.peers.accept(invitation)
+                val peer = pc.peers.peers.first { p -> p.any { it.health?.beat?.layout != null } }.first()
+                val at = PopupPlace(.6f, .2f)
+                assertFalse(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.NOTICE, position = at)))
+                assertTrue(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.NOTICE, locked = false)))
+                assertTrue(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.NOTICE, position = at)))
+                assertEquals(at, phone.announcement.value.upright)
+                phone.phoneSize.value = 780 to 360
+                pc.peers.peers.first { it.first().health?.beat?.layout?.wide == true }
+                assertFalse(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.NOTICE, position = at)))
+                assertTrue(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.CHAT, true, position = at)))
+                assertEquals(at, phone.settings.value.chat.sideways)
+                assertTrue(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.CHAT, locked = true)))
+                phone.saveChat { it.with(true, PopupPlace()) }
+                assertEquals(at, phone.settings.value.chat.sideways)
+                assertFalse(OverlayEdit(Layer.ALERTS, opacity = 120).valid())
+                assertFalse(OverlayEdit(Layer.CHAT, position = PopupPlace(-1f, .2f)).valid())
+                phone.setChat(true)
+                phone.connect("@streamer")
+                phone.monitorState.first { it.phase == Phase.CONNECTED }
+                val f = SimFactory(5, 7_000_000_000_000_000_005L)
+                val fan = SimUser(133, "fan", "Fan")
+                val mod = SimUser(134, "mod", "Mod", Badges(moderator = true))
+                source.inject(listOf(f.chat(fan, "!showqueue")) + (1..12).map { f.chat(fan, "hello $it") })
+                val rows = phone.fullHistory().first { it.size >= 12 }
+                assertEquals((1..12).map { "hello $it" }, rows.map { it.text })
+                assertFalse(phone.queueVisible.value)
+                source.inject(listOf(f.chat(mod, "!queue")))
+                phone.queueVisible.first { it }
+                phone.addPlayers(PlayerCommands.read("Akim 123456789"))
+                assertEquals("Akim", phone.queuePlayers.first { it.isNotEmpty() }.first().name)
+                phone.queueVisible.first { !it }
+                source.inject(listOf(f.chat(mod, "!showqueue")))
+                phone.queueVisible.first { it }
+                source.inject(listOf(f.chat(mod, "!hidequeue")))
+                phone.queueVisible.first { !it }
+            } finally { s.cancel() }
+        }
+    }
+
     @Test fun `two apps are one team after one link`() = runBlocking<Unit> { withTimeout(50_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
         val relay = MemoryRelay(); val lp = SimConnector(0.0, seed = 5); val lc = SimConnector(0.0, seed = 5); val phone = AppCore(Fake("android", "Redmi", relay, lp), s).also { it.start() }; val pc = AppCore(Fake("windows", "PC", relay, lc), s).also { it.start() }
         pc.connectSociabuzz("https://relay.example.dev", "streamer"); pc.saveVip(Vip(name = "Akim", matches = 2)); assertTrue(pc.addGuest("https://www.tiktok.com/@Dato.Amir")); assertFalse(pc.addGuest("not a name"))

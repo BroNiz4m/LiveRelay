@@ -58,7 +58,7 @@ enum class SetPart(val label: String, val icon: ImageVector, val hue: Int) { SOU
 @Composable private fun SettingsPart(p: SetPart) = when (p) { SetPart.SOUNDS -> Sounds(); SetPart.MOMENTS -> Moments(); SetPart.POPUPS -> PopupSettings(); SetPart.COMMENTS -> CommentSettings(); SetPart.LOOK -> { LookSection(); DataSettings() } }
 
 /** Cards beside each other, as many as have room, all of a row equally high. */
-@Composable private fun Grid(all: List<@Composable (Modifier) -> Unit>, least: Dp) = BoxWithConstraints(Modifier.fillMaxWidth()) { val n = ((maxWidth + 12.dp) / (least + 12.dp)).toInt().coerceIn(1, 4).coerceAtMost(all.size.coerceAtLeast(1))
+@Composable internal fun Grid(all: List<@Composable (Modifier) -> Unit>, least: Dp) = BoxWithConstraints(Modifier.fillMaxWidth()) { val n = ((maxWidth + 12.dp) / (least + 12.dp)).toInt().coerceIn(1, 4).coerceAtMost(all.size.coerceAtLeast(1))
     Column(verticalArrangement = gap) { all.chunked(n).forEach { l -> Row(Modifier.height(IntrinsicSize.Max), gap) { l.forEach { it(Modifier.weight(1f).fillMaxHeight()) }; repeat(n - l.size) { Spacer(Modifier.weight(1f)) } } } } }
 
 // -------------------------------------------------------------------- one kind of alert
@@ -127,7 +127,7 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
 
 // -------------------------------------------------------------------- pop-ups
 
-@Composable private fun Size(value: PopupSize, change: (PopupSize) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(9.dp)) { Text("Size", style = MaterialTheme.typography.titleSmall); Segments(value, PopupSize.entries.map { it to it.label }, change = change) }
+@Composable internal fun Size(value: PopupSize, change: (PopupSize) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(9.dp)) { Text("Size", style = MaterialTheme.typography.titleSmall); Segments(value, PopupSize.entries.map { it to it.label }, change = change) }
 @Composable private fun Dial(name: String, shown: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int = 0, change: (Float) -> Unit) = Column { Row { Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall); Text(shown, color = C.link, style = MaterialTheme.typography.titleSmall) }; Slide(value, change, range, steps = steps, about = name) }
 
 @OptIn(ExperimentalLayoutApi::class) @Composable private fun PopupSettings() {
@@ -140,7 +140,7 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
     Panel(gap = 12.dp) { Head(if (host.isPhone) "Tap the place" else "Click the place", Icons.Target, Hue.GREEN)
         if (host.popups.turns) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) { PlaceScreen(360f to 700f, false, p.upright, p.size, Modifier.weight(0.62f, false).widthIn(max = 170.dp)) { v -> set { it.with(false, v) } }; PlaceScreen(760f to 360f, true, p.sideways, p.size, Modifier.weight(1.2f, false).widthIn(max = 380.dp)) { v -> set { it.with(true, v) } } }
         else PlaceScreen(1120f to 520f, false, p.upright, p.size, Modifier.fillMaxWidth()) { v -> set { it.with(false, v) } }
-        FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewRush() }, enabled = !testing, primary = true, icon = Icons.PlayArrow); if (allowed) Btn(if (placing) "Stop moving" else "Move it with ${if (host.isPhone) "a finger" else "the mouse"}", { app.placing.value = !placing }, icon = Icons.OpenWith) }
+        FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewRush() }, enabled = !testing, primary = true, icon = Icons.PlayArrow); if (allowed && !s.overlays.alertsLocked) Btn(if (placing) "Stop moving" else "Move it with ${if (host.isPhone) "a finger" else "the mouse"}", { app.placing.value = !placing }, icon = Icons.OpenWith) }
         if (placing) Banner(if (host.isPhone) "Open TikTok now if you like, drag the pop-up to its place and tap Done. Turn the phone to set the other way of holding it." else "Drag the pop-up to its place and click Done.", Tone.INFO) }
     val clear = 100 - p.opacity.coerceAtMost(host.popups.maxOpacity)
     Grid(listOf({ m -> Panel(m, gap = 12.dp) { Dial("Stays", "${p.seconds} s", p.seconds.toFloat(), 2f..10f, 7) { v -> set { it.copy(seconds = Math.round(v)) } }; Dial("See-through", "$clear%", clear.toFloat(), (100 - host.popups.maxOpacity).toFloat()..60f) { v -> set { it.copy(opacity = 100 - Math.round(v / 5) * 5) } } } },
@@ -158,13 +158,14 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
         if (phone) { if (!allowed) Btn("Allow above other apps", { guide = true }, primary = true)
             FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Show an example", { app.previewChat() }, enabled = !testing, icon = Icons.PlayArrow); if (host.popups.mayAddTile) Btn("Add to quick settings", { host.popups.addTile() }, icon = Icons.Add) }
             Size(c.size) { v -> app.saveChat { it.copy(size = v) } }; Dial(if (c.smoke <= 25) "Clear glass" else "Darker glass", "${c.smoke}%", c.smoke.toFloat(), 0f..60f) { v -> app.saveChat { it.copy(smoke = Math.round(v)) } }
-            Muted("Drag the LIVE bar to move the comments. The game keeps your fingers everywhere else.") } else Muted("Size and place are set on the streamer's phone.") } }
+            Muted("Tap Full Chat for history. Drag the LIVE bar to move it or tap the arrow to fold.") } else Muted("Use Remote overlay preview below to adjust the phone layout.") } }
     val one: @Composable (Modifier) -> Unit = { m -> Panel(m, gap = 12.dp) { Option(Icons.Highlight, Hue.GOLD, "Highlighted comment", "A moderator answers a comment with !\u2060show", h.enabled, s.alerts.popup.enabled) { v -> set { it.copy(enabled = v) }; if (!v) app.comments.clear() }
         CommentsScreen(c, phone, true, Modifier.fillMaxWidth().graphicsLayer { alpha = if (h.enabled && s.alerts.popup.enabled) 1f else 0.55f }, if (host.popups.turns) null else { v -> app.saveChat { it.copy(upright = it.upright.copy(y = v)) } })
         if (h.enabled && s.alerts.popup.enabled) { Dial("Stays", "${h.seconds} s", h.seconds.toFloat(), 4f..20f, 15) { v -> set { it.copy(seconds = Math.round(v)) } }; Btn("Show an example", { app.previewComment() }, enabled = !testing, icon = Icons.PlayArrow) }
         Muted((if (phone) "On the paired computer there is a button for it too. " else "Click the place on the picture. ") + "!\u2060hide takes it away.") } }
     Grid(listOf(chat, one), 350.dp)
     AnnouncementSettings()
+    OverlayControls()
 }
 
 private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D4FF), Color(0xFF88F3BF), Color(0xFFFFA7CF))
@@ -196,6 +197,9 @@ private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D
                     primary = true, enabled = pending.valid() && pending.text.isNotEmpty() && pending.text != saved.text)
                 Btn("Clear", { draft = ""; app.announce(saved.copy(text = "")) }, enabled = saved.text.isNotEmpty() || draft.isNotEmpty())
             }
+            Toggle("Stay", "Lock the announcement in place during LIVE", saved.stay) {
+                app.announce(app.announcement.value.copy(stay = it))
+            }
             Size(saved.size) { app.announce(saved.copy(size = it)) }
             Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 noticeColours.forEachIndexed { i, color ->
@@ -217,10 +221,10 @@ private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D
             Text("Preview and position", style = MaterialTheme.typography.titleSmall)
             Segments(wide, listOf(false to "Portrait", true to "Landscape")) { wide = it }
             AnnouncementPreview(pending, wide, Modifier.align(Alignment.CenterHorizontally)) { position ->
-                app.announce(app.announcement.value.moved(wide, position))
+                if (!app.announcement.value.stay) app.announce(app.announcement.value.moved(wide, position))
             }
-            Muted("Tap or drag to move. Portrait and landscape keep separate positions.")
-            Btn("Reset position", { app.announce(app.announcement.value.moved(wide, Announcement().place(wide))) })
+            Muted(if (saved.stay) "Turn off Stay to move the announcement." else "Tap or drag to move. Portrait and landscape keep separate positions.")
+            Btn("Reset position", { app.announce(app.announcement.value.moved(wide, Announcement().place(wide))) }, enabled = !saved.stay)
         }
     }
     Grid(listOf(edit, place), 350.dp)

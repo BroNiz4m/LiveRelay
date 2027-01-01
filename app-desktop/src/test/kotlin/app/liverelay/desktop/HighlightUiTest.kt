@@ -88,6 +88,66 @@ class HighlightUiTest {
         val e = open(1280, 720, phone = false, d = 1f) { DesktopUi() }; try { app.missedLive.first { it != null }; e.run(900); e.shot("stopped-pc") } finally { e.close() }
         app.production.store.settle("streamer.demo", null); app.endedLive.first { it != null }; val p = open(360, 760) { Column { EndedBar {}; DashboardScreen({}, {}, {}, {}, {}) } }; try { p.run(900); p.shot("stopped-over-360") } finally { p.close() }
         val l = open(360, 500) { SessionsScreen {} }; try { l.run(700); l.shot("stopped-sessions-360") } finally { l.close() } }
+    @Test fun `overlay controls keep history and folding separate`() = desk {
+        val view = ChatView((1..18).map { ChatLine("$it", "Player $it", null, "Message $it", vip = it == 1) },
+            folded = true, fresh = 125, likes = 999999, viewers = 19234)
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        var folds = 0
+        val bar = open(335, 375, d = 1f) {
+            Box(Modifier.fillMaxSize()) {
+                ChatBar(view, ChatConfig(), true, { folds++ }, panel = if (open.value) 264f else 0f,
+                    toggle = { open.value = !open.value })
+            }
+        }
+        try {
+            bar.run(250)
+            bar.shot("full-bar")
+            bar.tap(29f, 18f)
+            assertTrue(open.value)
+            assertEquals(0, folds)
+            bar.shot("full-chat")
+            bar.tap(26f, 18f)
+            assertFalse(open.value)
+            bar.tap(108f, 18f)
+            assertEquals(1, folds)
+            assertTrue(ChatGeometry.depth(360f, 190f, 1f) < 0)
+        } finally { bar.close() }
+        val rows = androidx.compose.runtime.mutableStateOf(view.lines)
+        val state = androidx.compose.foundation.lazy.LazyListState()
+        val page = open(280, 200, d = 1f) { HistoryRows(rows.value, 195f, state) }
+        try {
+            page.run(150)
+            state.scrollToItem(17)
+            page.run(150)
+            val before = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset
+            rows.value += (19..100).map { ChatLine("$it", "Name", null, "New message $it") }
+            page.run(200)
+            assertEquals(before, state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset)
+        } finally { page.close() }
+    }
+
+    @Test fun `overlay layout reports overlap and renders both orientations`() = desk {
+        val targets = Layer.entries.associateWith { LayerConfig() } + mapOf(
+            Layer.CHAT to LayerConfig(PopupPlace(.02f, .56f), PopupPlace(.03f, .52f)),
+            Layer.QUEUE to LayerConfig(PopupPlace(.95f, .27f), PopupPlace(.98f, .14f)),
+            Layer.DONATION to LayerConfig(PopupPlace(.5f, .15f), PopupPlace(.5f, .15f), shown = false)
+        )
+        for (wide in listOf(false, true)) {
+            val layout = OverlayLayout(if (wide) 780 else 360, if (wide) 360 else 780,
+                targets + (Layer.NOTICE to LayerConfig(PopupPlace(.5f, .8f), PopupPlace(.5f, .7f))), count = 5)
+            assertTrue(layout.copy(layers = Layer.entries.associateWith { LayerConfig() }).conflicts().isNotEmpty())
+            assertTrue(layout.frame(Layer.CHAT).right <= layout.width)
+            val page = open(930, 740, phone = false, d = 1f) {
+                Column(Modifier.fillMaxSize().padding(15.dp)) { OverlayEditor(layout, false) {} }
+            }
+            try { page.run(300); page.shot("overlay-layout-$wide") } finally { page.close() }
+        }
+        val q = open(260, 200, d = 1f) {
+            Box { LiveQueueCard((1..8).map { Waiting("id$it", "Player $it", it == 1) }, PopupSize.MEDIUM) }
+        }
+        try { q.run(200); q.shot("overlay-queue") } finally { q.close() }
+    }
+
     @Test fun `announcement bounds account for the measured bubble at each edge`() {
         val b = PreviewBounds(IntSize(780, 360), IntSize(80, 60))
         assertEquals(PopupPlace(.5f, .5f), b.centre(Offset(390f, 180f)))

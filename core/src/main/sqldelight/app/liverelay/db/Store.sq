@@ -320,6 +320,9 @@ SELECT * FROM event WHERE session_id = ? AND type IN ? ORDER BY server_time DESC
 commentBodies:
 SELECT body FROM event WHERE session_id = ? AND type = 'CHAT' AND server_time <= ? ORDER BY server_time DESC, seq DESC LIMIT ? OFFSET ?;
 -- By seq, not by the index: only the few newest rows are read each time.
+fullChatAfter:
+SELECT seq, body FROM event WHERE seq > ? AND +session_id = ? AND +type IN ('CHAT', 'GIFT') ORDER BY seq LIMIT ?;
+
 chatAfter:
 SELECT seq, body FROM event WHERE seq > ? AND +session_id = ? AND +type = 'CHAT' ORDER BY seq LIMIT ?;
 eventByKey:
