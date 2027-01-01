@@ -134,16 +134,16 @@ val LocalNavSpace = androidx.compose.runtime.compositionLocalOf { 0.dp }
 // -------------------------------------------------------------------- buttons and fields
 
 @Composable fun Btn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, danger: Boolean = false, icon: ImageVector? = null, color: Color = C.tonal) { val solid = primary && !danger && enabled; val ink = if (!enabled) C.offText else if (danger) C.error else C.link; val r = dropRadius
-    Row(modifier.minimumInteractiveComponentSize().heightIn(min = if (LocalHost.current.isPhone) 44.dp else 38.dp).then(if (solid) Modifier.glassSelection(r) else Modifier.drop(r, if (!enabled) C.off.copy(alpha = 0.8f) else if (danger) C.errorBg else color, false, enabled)).clip(RoundedCornerShape(r)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 17.dp, vertical = 7.dp), Arrangement.Center, Alignment.CenterVertically) {
+    Row(modifier.minimumInteractiveComponentSize().heightIn(min = if (LocalHost.current.isPhone) 44.dp else 38.dp).then(if (solid) Modifier.glassSelection(r) else Modifier.drop(r, if (!enabled) C.off.copy(alpha = 0.8f) else if (danger) C.errorBg else color, false, enabled)).clip(RoundedCornerShape(r)).actionable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 17.dp, vertical = 7.dp), Arrangement.Center, Alignment.CenterVertically) {
         if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = ink); Spacer(Modifier.width(8.dp)) }; Text(text, color = ink, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center) } }
 
 /** A choice that is only a word: Cancel, Undo, or the way to a longer list. */
 @Composable fun TextBtn(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, more: Boolean = false) =
-    TextButton(onClick, modifier.heightIn(min = if (LocalHost.current.isPhone) 44.dp else 36.dp), enabled, RoundedCornerShape(dropRadius), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp), colors = ButtonDefaults.textButtonColors(contentColor = C.link, disabledContentColor = C.offText)) { Text(text); if (more) Icon(Icons.ChevronRight, null, Modifier.padding(start = 2.dp).size(14.dp)) }
+    TextButton(onClick, modifier.hand(enabled).heightIn(min = if (LocalHost.current.isPhone) 44.dp else 36.dp), enabled, RoundedCornerShape(dropRadius), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp), colors = ButtonDefaults.textButtonColors(contentColor = C.link, disabledContentColor = C.offText)) { Text(text); if (more) Icon(Icons.ChevronRight, null, Modifier.padding(start = 2.dp).size(14.dp)) }
 
 /** A round drop with only an icon. */
 @Composable fun IconBtn(icon: ImageVector, about: String, onClick: () -> Unit) { val shape = CircleShape
-    Box(Modifier.size(if (LocalHost.current.isPhone) 44.dp else 38.dp).drop(22.dp, C.raised.copy(alpha = if (C.dark) 0.7f else 0.75f), false).clip(shape).clickable(role = Role.Button, onClickLabel = about, onClick = onClick), contentAlignment = Alignment.Center) { Icon(icon, about, Modifier.size(20.dp), tint = C.link) } }
+    Box(Modifier.size(if (LocalHost.current.isPhone) 44.dp else 38.dp).drop(22.dp, C.raised.copy(alpha = if (C.dark) 0.7f else 0.75f), false).clip(shape).actionable(role = Role.Button, onClickLabel = about, onClick = onClick), contentAlignment = Alignment.Center) { Icon(icon, about, Modifier.size(20.dp), tint = C.link) } }
 
 /** A text field with a small name above what was typed. */
 @Composable fun Field(value: String, change: (String) -> Unit, modifier: Modifier = Modifier, label: String? = null, hint: String = "", prefix: String = "", leading: ImageVector? = null, trailing: @Composable (() -> Unit)? = null, wrong: Boolean = false, lines: Int = 1, secret: Boolean = false, keyboard: KeyboardOptions = KeyboardOptions.Default, actions: KeyboardActions = KeyboardActions.Default) {
@@ -161,7 +161,7 @@ val LocalNavSpace = androidx.compose.runtime.compositionLocalOf { 0.dp }
 @Composable fun <T> Choice(label: String, value: T, all: List<T>, name: (T) -> String, modifier: Modifier = Modifier, change: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }; val shape = MaterialTheme.shapes.small
     Box(modifier, propagateMinConstraints = true) {
-        Row(Modifier.heightIn(min = if (LocalHost.current.isPhone || label.isNotEmpty()) 50.dp else 42.dp).clip(shape).background(C.raised.copy(alpha = if (C.dark) 0.75f else 0.85f)).border(1.dp, C.field, shape).clickable(role = Role.DropdownList) { open = true }.padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = if (LocalHost.current.isPhone || label.isNotEmpty()) 50.dp else 42.dp).clip(shape).background(C.raised.copy(alpha = if (C.dark) 0.75f else 0.85f)).border(1.dp, C.field, shape).actionable(role = Role.DropdownList) { open = true }.padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column(Modifier.weight(1f, false)) { if (label.isNotEmpty()) Text(label, color = C.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1); Text(name(value), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Icon(Icons.ExpandMore, null, Modifier.padding(start = 8.dp).size(16.dp), tint = C.muted) }
         Menu(open, { open = false }) { all.forEachIndexed { i, v -> if (i > 0) Line(Modifier.padding(horizontal = 14.dp)); DropdownMenuItem({ Text(name(v), fontWeight = if (v == value) FontWeight.SemiBold else FontWeight.Normal) }, { open = false; change(v) }, trailingIcon = { if (v == value) Icon(Icons.Check, "selected", Modifier.size(18.dp), tint = C.link) }) } }
@@ -172,17 +172,17 @@ val LocalNavSpace = androidx.compose.runtime.compositionLocalOf { 0.dp }
 
 /** Two or three ways to see the same page. */
 @Composable fun <T> Segments(value: T, all: List<Pair<T, String>>, modifier: Modifier = Modifier, change: (T) -> Unit) = Row(modifier.fillMaxWidth().drop(dropRadius + 4.dp, Color.White.copy(alpha = if (C.dark) 0.05f else 0.25f), false).padding(4.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) { val r = dropRadius
-    all.forEach { (v, l) -> val on = v == value; Box(Modifier.weight(1f).heightIn(min = if (LocalHost.current.isPhone) 42.dp else 34.dp).then(if (on) Modifier.glassSelection(r) else Modifier).clip(RoundedCornerShape(r)).selectable(on, role = Role.Tab) { change(v) }.padding(horizontal = 6.dp, vertical = 6.dp), Alignment.Center) {
+    all.forEach { (v, l) -> val on = v == value; Box(Modifier.weight(1f).heightIn(min = if (LocalHost.current.isPhone) 42.dp else 34.dp).then(if (on) Modifier.glassSelection(r) else Modifier).clip(RoundedCornerShape(r)).hand().selectable(on, role = Role.Tab) { change(v) }.padding(horizontal = 6.dp, vertical = 6.dp), Alignment.Center) {
         Text(l, color = if (on) C.text else C.muted, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }
 
 /** Without [change] it only shows the state; the row around it is what is pressed. */
 @Composable fun Sw(on: Boolean, change: ((Boolean) -> Unit)?, modifier: Modifier = Modifier, enabled: Boolean = true, about: String? = null) {
     val x by animateDpAsState(if (on) 19.dp else 3.dp); val track by animateColorAsState(if (!enabled) (if (on) C.accent.copy(alpha = 0.4f) else C.off) else if (on) C.accent else C.switchOff)
-    Box(modifier.then(if (change == null) Modifier else Modifier.minimumInteractiveComponentSize().clip(CircleShape).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).semantics { if (about != null) contentDescription = about }), contentAlignment = Alignment.Center) {
+    Box(modifier.then(if (change == null) Modifier else Modifier.minimumInteractiveComponentSize().clip(CircleShape).hand(enabled).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).semantics { if (about != null) contentDescription = about }), contentAlignment = Alignment.Center) {
         Box(Modifier.size(48.dp, 27.dp).drawBehind { drawRoundRect(track, cornerRadius = CornerRadius(size.height / 2)); drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.10f), Color.Transparent)), cornerRadius = CornerRadius(size.height / 2)) }, Alignment.CenterStart) { Box(Modifier.offset(x = x).size(26.dp, 21.dp).drop(11.dp, if (C.dark) C.onAccent else Color.White, false)) } }
 }
 @Composable fun Toggle(title: String, about: String?, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) =
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).hand(enabled).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = change).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 14.dp)) { Text(title, style = MaterialTheme.typography.titleSmall); if (about != null) Muted(about) }; Sw(on, null, enabled = enabled) }
 
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun Slide(value: Float, change: (Float) -> Unit, range: ClosedFloatingPointRange<Float>, modifier: Modifier = Modifier, enabled: Boolean = true, steps: Int = 0, about: String = "") {
@@ -314,14 +314,14 @@ fun CanonicalEvent.sentence(): String { val who = who
         else -> type.lowercase().replaceFirstChar { it.uppercase() } } }
 
 /** A row about somebody opens their card. */
-@Composable private fun Modifier.opening(userId: String?): Modifier { val app = LocalApp.current; return if (userId.isNullOrBlank()) this else clickable(onClickLabel = "Open the card") { app.showPerson(userId) } }
+@Composable private fun Modifier.opening(userId: String?): Modifier { val app = LocalApp.current; return if (userId.isNullOrBlank()) this else actionable(onClickLabel = "Open viewer details") { app.showPerson(userId) } }
 
 /** While a streak is running TikTok sends one message per tap; the list shows only the newest of each streak. */
 fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { val seen = HashSet<String>(); return filter { a -> a.event.streakKey?.let { seen.add(it) } ?: true } }
 
 /** Brings a comment onto the streamer's screen, as often as wanted. [marked]: it was the last one. [word]: there is room to say what it does. */
 @Composable fun HighlightButton(marked: Boolean, word: Boolean = true, press: () -> Unit) { val shape = MaterialTheme.shapes.small; val label = if (marked) "Highlight this comment again" else "Highlight this comment"; val phone = LocalHost.current.isPhone
-    val m = Modifier.clip(shape).background(if (marked) C.accent else C.selected).clickable(onClickLabel = label, role = Role.Button, onClick = press); val ink = if (marked) C.onAccent else C.link
+    val m = Modifier.clip(shape).background(if (marked) C.accent else C.selected).actionable(onClickLabel = label, role = Role.Button, onClick = press); val ink = if (marked) C.onAccent else C.link
     if (!phone && word) Row(m.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Icon(Icons.Highlight, null, Modifier.size(15.dp), tint = ink); Text(if (marked) "Again" else "Highlight", color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     else Column(m.size(if (phone) 42.dp else 34.dp), Arrangement.Center, Alignment.CenterHorizontally) { Icon(Icons.Highlight, label, Modifier.size(if (phone) 18.dp else 16.dp), tint = ink); if (marked && phone) Fixed { Text("Again", color = ink, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 12.sp), fontWeight = FontWeight.SemiBold, maxLines = 1) } } }
 
@@ -330,7 +330,7 @@ fun List<LiveStore.Activity>.withoutStreakSteps(): List<LiveStore.Activity> { va
     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 4.dp), Arrangement.spacedBy(9.dp)) { Box(Modifier.padding(top = 3.dp).clip(CircleShape).opening(e.user?.id)) { UiAvatar(e.who, e.user?.avatar, 32) }
         Bubble(Modifier.weight(1f).clip(RoundedCornerShape(5.dp, 15.dp, 15.dp, 15.dp)).opening(e.user?.id), marked) { Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { if (mod) Icon(Icons.Shield, "Moderator", Modifier.size(14.dp), tint = Hue.ink(Hue.SHIELD)); if (e.user?.superFan == true) Icon(Icons.StarFull, "Super Fan", Modifier.size(13.dp), tint = C.warn)
-                    Text(e.who, Modifier.weight(1f, false), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(Fmt.clock(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp)); if (a.provenance != "LOCAL") RecoveredDot() }
+                    Text(e.who, Modifier.weight(1f, false), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(Fmt.clock(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp)); if (a.provenance != "LOCAL") RecoveredDot(); if (!e.user?.id.isNullOrBlank()) DetailsArrow(true) }
                 if (!e.text.isNullOrBlank() || pictures.isEmpty()) Text(e.text.orEmpty().ifBlank { "Sticker" }, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis); if (pictures.isNotEmpty()) Stickers(pictures, 34, 6, Modifier.padding(top = 4.dp)) }
             if (highlight != null && Highlights.usable(e)) HighlightButton(marked, word) { highlight(e) } else if (marked) Badge(Icons.Highlight, if (word) "Highlighted" else "", C.link) } } } }
 
@@ -344,10 +344,23 @@ private fun sign(type: String) = when (type) { EventType.FOLLOW -> Icons.PersonA
     Row(m, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) { val size = if (phone) 36 else 32
         if (g != null) GiftPicture(g.icon, size, plain = Hue.ink(Hue.PINK)) else sign(e.type).let { (icon, hue) -> HueTile(icon, hue, size) }
         if (e.user?.superFan == true && e.type != EventType.SUPER_FAN) Icon(Icons.StarFull, "Super Fan", Modifier.size(14.dp), tint = C.warn)
-        Text(remember(a, C.dark) { told(e) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        g?.coins?.let { Text(Fmt.n(it.toLong() * g.repeatCount * g.sendSize), color = C.coins, style = MaterialTheme.typography.titleSmall) }
-        if (a.provenance != "LOCAL") RecoveredDot()
-        Text(if (phone) Fmt.clock(e.serverTime) else Fmt.time(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp)) } }
+        val info: @Composable () -> Unit = {
+            g?.coins?.let { Text(Fmt.n(it.toLong() * g.repeatCount * g.sendSize), color = C.coins, style = MaterialTheme.typography.titleSmall) }
+            if (a.provenance != "LOCAL") RecoveredDot()
+            Text(if (phone) Fmt.clock(e.serverTime) else Fmt.time(e.serverTime), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp))
+        }
+        val message = remember(a, C.dark) { told(e) }
+        if (phone && largeText) {
+            Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                Text(message, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { info() }
+            }
+        } else {
+            Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            info()
+        }
+        if (!e.user?.id.isNullOrBlank()) DetailsArrow(true)
+    } }
 /** The same sentence as [sentence], with the name and the gift standing out. */
 private fun told(e: CanonicalEvent) = androidx.compose.ui.text.buildAnnotatedString { val all = e.sentence(); val who = e.who; if (!all.startsWith(who)) { append(all); return@buildAnnotatedString }
     val strong = androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold); pushStyle(strong); append(who); pop(); val rest = all.substring(who.length); val gift = if (e.type == EventType.GIFT) rest.removePrefix(" sent ") else null
@@ -355,8 +368,8 @@ private fun told(e: CanonicalEvent) = androidx.compose.ui.text.buildAnnotatedStr
 
 /** One of the first ten: how far they are from the first is seen at the bar. */
 @Composable fun RankRow(rank: Int, id: String, name: String, avatar: String?, amount: Long, part: Float, hue: Int, side: Dp = edge, badges: Badges = Badges(), recovered: Boolean = false, small: Boolean = false, about: String = "") { val app = LocalApp.current
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card") { app.showPerson(id) }.padding(horizontal = side, vertical = if (small) 6.dp else 8.dp), Arrangement.spacedBy(if (small) 9.dp else 12.dp), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().actionable(onClickLabel = "Open the card") { app.showPerson(id) }.padding(horizontal = side, vertical = if (small) 6.dp else 8.dp), Arrangement.spacedBy(if (small) 9.dp else 12.dp), Alignment.CenterVertically) {
         Text("$rank", Modifier.widthIn(min = 20.dp), color = if (rank <= 3) MEDALS[rank - 1] else C.muted, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center); UiAvatar(name, avatar, if (small) 32 else 42)
         Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) { if (small && badges.superFan) Icon(Icons.StarFull, "Super Fan", Modifier.size(14.dp), tint = C.warn); if (small && badges.moderator) Icon(Icons.Shield, "Moderator", Modifier.size(14.dp), tint = Hue.ink(Hue.SHIELD))
                 Row(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Text(name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); if (recovered) RecoveredDot() }; Text(Fmt.n(amount), color = if (hue == Hue.GOLD) C.coins else C.text, style = MaterialTheme.typography.titleSmall) }
-            Meter(part, Hue.mark(hue), high = 6.dp); if (about.isNotEmpty()) Muted(about); if (!small) PersonTags(badges) } } }
+            Meter(part, Hue.mark(hue), high = 6.dp); if (about.isNotEmpty()) Muted(about); if (!small) PersonTags(badges) }; DetailsArrow(true) } }

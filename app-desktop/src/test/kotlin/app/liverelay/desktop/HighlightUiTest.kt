@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -86,6 +88,47 @@ class HighlightUiTest {
         val e = open(1280, 720, phone = false, d = 1f) { DesktopUi() }; try { app.missedLive.first { it != null }; e.run(900); e.shot("stopped-pc") } finally { e.close() }
         app.production.store.settle("streamer.demo", null); app.endedLive.first { it != null }; val p = open(360, 760) { Column { EndedBar {}; DashboardScreen({}, {}, {}, {}, {}) } }; try { p.run(900); p.shot("stopped-over-360") } finally { p.close() }
         val l = open(360, 500) { SessionsScreen {} }; try { l.run(700); l.shot("stopped-sessions-360") } finally { l.close() } }
+    @Test fun `announcement bounds account for the measured bubble at each edge`() {
+        val b = PreviewBounds(IntSize(780, 360), IntSize(80, 60))
+        assertEquals(PopupPlace(.5f, .5f), b.centre(Offset(390f, 180f)))
+        assertEquals(PopupPlace(1f, 0f), b.centre(Offset(779f, 1f)))
+        assertEquals(700, b.offset(PopupPlace(1f, 1f)).x)
+        assertEquals(300, b.offset(PopupPlace(1f, 1f)).y)
+        val full = PreviewBounds(IntSize(80, 40), IntSize(80, 60))
+        val start = PopupPlace(.2f, .9f)
+        assertEquals(start, full.move(start, Offset(300f, -200f)))
+    }
+
+    @Test fun `announcement preview accepts tap and drag and keeps positions independent`() = desk {
+        val initial = Announcement("W 1\nL 2", colour = 1, smoke = 55, size = PopupSize.LARGE)
+        app.announce(initial)
+        for (wide in listOf(false, true)) {
+            val before = app.announcement.value
+            val w = if (wide) 520 else 196
+            val h = if (wide) 240 else 426
+            val screen = open(w, h, phone = !wide, d = 2f) {
+                Box(Modifier.fillMaxSize()) {
+                    AnnouncementPreview(app.announcement.collectAsState().value, wide) { at ->
+                        app.announce(app.announcement.value.moved(wide, at))
+                    }
+                }
+            }
+            try {
+                screen.run(400)
+                screen.tap(w / 2f, h / 2f)
+                val centre = app.announcement.value.place(wide)
+                assertTrue(centre.x in .48f.. .52f && centre.y in .48f.. .52f, centre.toString())
+                screen.push(w / 2f, h / 2f, w / 2f)
+                val after = app.announcement.value
+                assertTrue(after.place(wide).x > .9f)
+                assertEquals(before.moved(wide, after.place(wide)), after)
+                screen.shot(if (wide) "announcement-landscape" else "announcement-portrait")
+            } finally { screen.close() }
+        }
+        val full = open(1100, 1050, phone = false, d = 1f) { SettingsScreen(SetPart.COMMENTS) }
+        try { full.run(500); full.shot("announcement-settings") } finally { full.close() }
+    }
+
     @Test fun `settings of the comment`() = desk { val s = open(360, 1500) { AlertsScreen(SetPart.COMMENTS) }; try { s.run(600); s.shot("settings-360") } finally { s.close() } }
     @Test fun `a new version on the Dashboard`() = desk { val m = Manifest("9.0.0", notes = "Something new.", android = Asset("https://x/u.msi", "0".repeat(64), 3)); val board: @Composable () -> Unit = { DashboardScreen({}, {}, {}, {}, {}) }
         app.updater.set(UpdateState.Available(m)); app.updateCard.first { it != null }

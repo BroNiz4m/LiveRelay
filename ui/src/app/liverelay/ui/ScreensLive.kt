@@ -5,7 +5,6 @@ import app.liverelay.core.recovery.ChatState
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -68,21 +67,37 @@ private const val NOTHING_SAID = "What moderators write appears here."
         last?.takeIf { it.comment == null && it.roomId == snap.session?.room_id && snap.takenAt > 0 && System.currentTimeMillis() - it.at < 30_000 }?.let { Banner("“${it.said.trim().take(80)}” from ${it.by.nickname ?: it.by.handle ?: "a moderator"}: no comment like this was found, so nothing is shown.", Tone.WARN, Modifier.padding(start = side, end = side, bottom = 10.dp), Icons.Warning) }
         BoxWithConstraints(Modifier.weight(1f)) { val both = maxWidth >= 860.dp && type != MODERATORS && mods.isNotEmpty(); val card = maxWidth >= 560.dp && !LocalHost.current.isPhone
             val log: @Composable (Modifier, androidx.compose.ui.unit.Dp) -> Unit = { m, s -> Box(m) { if (shown.isEmpty()) Empty(if (id == null) "No LIVE right now" else "Nothing to show", if (id == null) "Past LIVEs are in Sessions." else if (type == MODERATORS && q.isBlank()) NOTHING_SAID else "No event matches.", icon = Icons.ListAlt) else Listing(Modifier.fillMaxSize(), feedState(shown.firstOrNull()?.seq), PaddingValues(top = 6.dp, bottom = 16.dp)) { items(shown, key = { it.seq }) { ActivityRow(it, s, it.event.key == last?.comment?.key, highlight = highlight) } } } }
-            if (!card) log(Modifier.fillMaxSize(), side) else Row(Modifier.fillMaxSize().padding(start = side, end = side, bottom = 16.dp), Arrangement.spacedBy(13.dp)) { log(Modifier.weight(1f).fillMaxHeight().glass(cardRadius), 18.dp)
+            if (!card) log(Modifier.fillMaxSize().padding(horizontal = side).glass(cardRadius), 12.dp) else Row(Modifier.fillMaxSize().padding(start = side, end = side, bottom = 16.dp), Arrangement.spacedBy(13.dp)) { log(Modifier.weight(1f).fillMaxHeight().glass(cardRadius), 18.dp)
                 if (both) Column(Modifier.width(if (this@BoxWithConstraints.maxWidth >= 1110.dp) 380.dp else 310.dp).fillMaxHeight().glass(cardRadius)) { Head("Moderators", Icons.Chat, Hue.VIOLET, Modifier.padding(start = 13.dp, end = 13.dp, top = 9.dp, bottom = 4.dp)); Listing(Modifier.fillMaxSize(), feedState(mods.firstOrNull()?.seq), PaddingValues(bottom = 10.dp)) { items(mods.take(200), key = { it.seq }) { SayRow(it, 14.dp, it.event.key == last?.comment?.key, false, highlight) } } } } } }
 }
 
 /** One LIVE that was recorded, with everything its card says. */
 class PastLive(val s: app.liverelay.db.Session, store: LiveStore) { val stats = store.stats(s.id); val c = store.coverage(s.id, System.currentTimeMillis()); val viewers = thin(store.viewerSeries(s.id), 160); val at = s.live_started_at ?: s.first_monitored
     val recorded = c.segments.filter { it.kind != Coverage.Kind.NONE }.sumOf { it.length }; val length = c.segments.sumOf { it.length } }
-@Composable fun PastCard(x: PastLive, current: Boolean, open: () -> Unit, modifier: Modifier = Modifier, remove: (() -> Unit)? = null) = BoxWithConstraints(modifier.fillMaxWidth().glass(cardRadius).clip(RoundedCornerShape(cardRadius)).clickable(onClickLabel = "Open", onClick = open)) { val narrow = maxWidth < 420.dp; val tight = narrow || largeText
+@Composable fun PastCard(x: PastLive, current: Boolean, open: () -> Unit, modifier: Modifier = Modifier, remove: (() -> Unit)? = null) = BoxWithConstraints(modifier.fillMaxWidth().glass(cardRadius).clip(RoundedCornerShape(cardRadius)).actionable(onClickLabel = "Open", onClick = open)) { val narrow = maxWidth < 420.dp; val tight = narrow || largeText
+    val stacked = maxWidth < 320.dp || (largeText && maxWidth < 520.dp)
     val numbers: @Composable (Modifier) -> Unit = { m -> val all = listOf<@Composable (Modifier) -> Unit>({ Stat("Coins", Fmt.n(x.stats.giftCoins), it, Icons.Coin, Hue.GOLD, 16) }, { Stat("Gifters", Fmt.n(x.stats.uniqueGifters), it, Icons.CardGiftcard, Hue.PINK, 16) }, { Stat("Likes", Fmt.n(x.stats.likesRoomTotal), it, Icons.Favorite, Hue.RED, 16) }, { Stat("Peak", Fmt.n(x.stats.viewersPeak), it, Icons.Visibility, Hue.SKY, 16) })
         Column(m, Arrangement.spacedBy(8.dp)) { all.chunked(if (tight) 2 else 4).forEach { l -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { l.forEach { it(Modifier.weight(1f)) } } } } }
     Column(Modifier.padding(14.dp), Arrangement.spacedBy(11.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) { Calendar(x.at, 58)
-            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(weekday(x.at), Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); if (current) Pill("Now", Hue.RED, icon = null, solid = C.accent) }; Text(long(x.length), style = MaterialTheme.typography.titleMedium); Text("@${x.s.streamer_handle}" + if (x.s.status == LiveStore.SUSPENDED) " · suspended by TikTok" else "", color = C.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            Spark(x.viewers, Hue.SKY, Modifier.width(if (narrow) 78.dp else 130.dp).height(42.dp), about = "Viewers over time")
-            if (remove != null && !current) IconButton(remove, Modifier.size(34.dp)) { Icon(Icons.Delete, "Delete this LIVE", Modifier.size(18.dp), tint = C.muted) } }
+        val summary: @Composable (Modifier) -> Unit = { m ->
+            Column(m, Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(weekday(x.at), Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    if (current) Pill("Now", Hue.RED, icon = null, solid = C.accent)
+                }
+                Text(long(x.length), style = MaterialTheme.typography.titleMedium)
+                Text("@${x.s.streamer_handle}" + if (x.s.status == LiveStore.SUSPENDED) " · suspended by TikTok" else "", color = C.muted, style = MaterialTheme.typography.bodySmall, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 13.dp)) {
+            Calendar(x.at, 58)
+            if (!stacked) summary(Modifier.weight(1f))
+            val chart = if (stacked) Modifier.weight(1f) else Modifier.width(if (narrow) 54.dp else 112.dp)
+            Spark(x.viewers, Hue.SKY, chart.height(42.dp), about = "Viewers over time")
+            DetailsArrow()
+            if (remove != null && !current) IconButton(remove, Modifier.size(if (narrow) 44.dp else 36.dp)) { Icon(Icons.Delete, "Delete this LIVE", Modifier.size(18.dp), tint = C.muted) }
+        }
+        if (stacked) summary(Modifier.fillMaxWidth())
         numbers(Modifier.fillMaxWidth())
         Column { CoverageBar(x.c, legend = false); Muted(if (x.c.complete) "Fully recorded" else "Recorded ${Fmt.pct(1 - x.c.none)}" + (if (!x.c.startKnown) " since recording began" else "") + if (!x.c.endKnown && !current) ", until ${Fmt.clock(x.c.segments.lastOrNull()?.to ?: x.s.first_monitored)}" else "", Modifier.padding(top = 6.dp)) } } }
 
@@ -93,9 +108,10 @@ class PastLive(val s: app.liverelay.db.Session, store: LiveStore) { val stats = 
     val items = list ?: return; val grid = rememberLazyGridState(); val phone = LocalHost.current.isPhone
     if (items.isEmpty()) return Empty("No LIVE recorded yet", "Every LIVE you monitor is kept here, on this device only.", icon = Icons.History)
     BoxWithConstraints(Modifier.fillMaxSize()) { val four = maxWidth >= 640.dp && !largeText
+        val totalColumns = if (four) 4 else if (maxWidth < 340.dp || (largeText && maxWidth < 520.dp)) 1 else 2
         LazyVerticalGrid(GridCells.Adaptive(if (phone) 320.dp else 440.dp), Modifier.fillMaxSize(), grid, PaddingValues(start = edge, end = edge, top = 4.dp, bottom = 20.dp + LocalNavSpace.current), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
             item(span = { GridItemSpan(maxLineSpan) }) { val sum = listOf(Total(Icons.History, Hue.GREEN, "LIVEs", Fmt.n(items.size)), Total(Icons.PlayArrow, Hue.BLUE, "Recorded", long(items.sumOf { it.recorded })), Total(Icons.Coin, Hue.GOLD, "Coins", Fmt.n(items.sumOf { it.stats.giftCoins })), Total(Icons.Favorite, Hue.RED, "Likes", Fmt.n(items.sumOf { it.stats.likesRoomTotal ?: 0 })))
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { sum.chunked(if (four) 4 else 2).forEach { l -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { l.forEach { t -> Row(Modifier.weight(1f).glass(cardRadius).padding(if (four) 14.dp else 11.dp).semantics(true) {}, Arrangement.spacedBy(if (four) 13.dp else 10.dp), Alignment.CenterVertically) { HueTile(t.icon, t.hue, if (four) 46 else 36); Column(Modifier.weight(1f)) { Muted(t.label); Number(t.value, if (four) 25 else 19, Modifier.fillMaxWidth()) } } } } } } }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { sum.chunked(totalColumns).forEach { l -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { l.forEach { t -> Row(Modifier.weight(1f).glass(cardRadius).padding(if (four) 14.dp else 11.dp).semantics(true) {}, Arrangement.spacedBy(if (four) 13.dp else 10.dp), Alignment.CenterVertically) { HueTile(t.icon, t.hue, if (four) 46 else 36); Column(Modifier.weight(1f)) { Muted(t.label); Number(t.value, if (four) 25 else 19, Modifier.fillMaxWidth()) } } } } } } }
             items(items, key = { it.s.id }) { x -> val current = x.s.id == state.sessionId && state.phase.active; PastCard(x, current, { app.viewing.value = if (current) null else x.s.id; open() }) { remove = x.s } } }
         LocalBar.current(grid, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
 }

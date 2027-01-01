@@ -1,6 +1,5 @@
 package app.liverelay.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.BasicText
@@ -68,7 +67,7 @@ import kotlinx.coroutines.*
             if (wide) Box(Modifier.padding(start = 20.dp).width(330.dp)) { wait() }
         }
         if (open && recent.isNotEmpty()) Panel(padding = PaddingValues(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) { recent.forEachIndexed { i, r -> if (i > 0) Line(Modifier.padding(end = 12.dp))
-            Row(Modifier.fillMaxWidth().clickable { name = r; open = false }, verticalAlignment = Alignment.CenterVertically) { Text("@$r", Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); IconButton({ app.lane.value.store.removeRecentUser(r); recent = recent - r }) { Icon(Icons.Close, "Forget $r", Modifier.size(16.dp), tint = C.muted) } } } }
+            Row(Modifier.fillMaxWidth().actionable { name = r; open = false }, verticalAlignment = Alignment.CenterVertically) { Text("@$r", Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); IconButton({ app.lane.value.store.removeRecentUser(r); recent = recent - r }) { Icon(Icons.Close, "Forget $r", Modifier.size(16.dp), tint = C.muted) } } } }
         when (state.phase) {
             Phase.NOT_LIVE -> Banner("@${state.username} is not live right now.", Tone.INFO, icon = Icons.Info)
             Phase.NO_USER -> Banner("TikTok has no user named @${state.username}.", Tone.ERROR, icon = Icons.Error)
@@ -167,9 +166,30 @@ private const val NO_MODS = "What moderators write appears here."
                 if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); now(Modifier); if (viewing == null && state.phase.active) ChatSwitch(Modifier.fillMaxWidth()); Numbers(snap, if (width >= 560.dp && font < 1.5f) 2 else 3) } }
             val title = Modifier.padding(start = side, end = side - 10.dp, top = 20.dp, bottom = 6.dp)
             if (top.isNotEmpty()) item { Head("Top gifters", Icons.Leaderboard, Hue.GOLD, title) { TextBtn("See Top 10", openTop, more = true) }; Podium(top.take(3).map { Winner(it.user_id, it.displayName, it.avatar_url, it.total_coins, "coins") }, 124.dp, Modifier.padding(horizontal = side).widthIn(max = 520.dp), true) }
-            item { Head("Moderators", Icons.Chat, Hue.VIOLET, title) { if (mods.isNotEmpty()) TextBtn("See all", openModerators, more = true) }; if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(horizontal = side)) }; items(mods.take(3), key = { "m" + it.seq }) { SayRow(it, side, it.event.key == marked, highlight = highlight) }
-            item { Head("Recent activity", Icons.ListAlt, Hue.BLUE, title) { TextBtn("Full log", openActivity, more = true) } }
-            if (list.isEmpty()) item { quiet() } else items(list.take(50), key = { it.seq }) { ActivityRow(it, side, it.event.key == marked, highlight = highlight) }
+            item("moderator-panel") {
+                Column(Modifier.padding(top = 16.dp).listSurface().padding(vertical = 8.dp)) {
+                    Head("Moderators", Icons.Chat, Hue.VIOLET, Modifier.padding(start = 14.dp, end = 4.dp)) {
+                        if (mods.isNotEmpty()) TextBtn("See all", openModerators, more = true)
+                    }
+                    if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                    mods.take(3).forEach { SayRow(it, 12.dp, it.event.key == marked, highlight = highlight) }
+                }
+            }
+            val recent = list.take(50)
+            item("activity-title") {
+                Column(Modifier.padding(top = 14.dp).listSurface(last = recent.isEmpty())) {
+                    Head("Recent activity", Icons.ListAlt, Hue.BLUE, Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 4.dp)) {
+                        TextBtn("Full log", openActivity, more = true)
+                    }
+                    if (recent.isEmpty()) quiet()
+                }
+            }
+            items(recent, key = { it.seq }) { entry ->
+                val last = entry.seq == recent.last().seq
+                Box(Modifier.listSurface(first = false, last = last).padding(bottom = if (last) 6.dp else 0.dp)) {
+                    ActivityRow(entry, 12.dp, entry.event.key == marked, highlight = highlight)
+                }
+            }
         }
     }
 }

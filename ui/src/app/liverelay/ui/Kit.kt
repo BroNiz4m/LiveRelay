@@ -101,7 +101,7 @@ internal fun long(ms: Long): String { val m = ms / 60_000; return if (m < 60) "$
 @Composable fun Bubble(modifier: Modifier = Modifier, marked: Boolean = false, content: @Composable ColumnScope.() -> Unit) = Column(modifier.background(if (marked) C.selected else C.soft, RoundedCornerShape(5.dp, 15.dp, 15.dp, 15.dp)).padding(horizontal = 12.dp, vertical = 8.dp), content = content)
 
 /** A round button that shows how something looks. */
-@Composable fun Play(about: String, enabled: Boolean = true, size: Int = 34, click: () -> Unit) = Box(Modifier.minimumInteractiveComponentSize().size(size.dp).then(if (enabled) Modifier.glassSelection((size / 2f).dp) else Modifier.background(C.off, CircleShape)).clip(CircleShape).clickable(enabled, onClickLabel = about, role = Role.Button, onClick = click), Alignment.Center) { Icon(Icons.PlayArrow, about, Modifier.size((size * 0.5f).dp), tint = if (enabled) C.link else C.offText) }
+@Composable fun Play(about: String, enabled: Boolean = true, size: Int = 34, click: () -> Unit) = Box(Modifier.minimumInteractiveComponentSize().size(size.dp).then(if (enabled) Modifier.glassSelection((size / 2f).dp) else Modifier.background(C.off, CircleShape)).clip(CircleShape).actionable(enabled, onClickLabel = about, role = Role.Button, onClick = click), Alignment.Center) { Icon(Icons.PlayArrow, about, Modifier.size((size * 0.5f).dp), tint = if (enabled) C.link else C.offText) }
 
 // -------------------------------------------------------------------- choices
 
@@ -109,7 +109,7 @@ class Pick<T>(val value: T, val label: String, val icon: ImageVector, val hue: I
 /** Which part of a list is shown. All of them can be seen at once where there is room; on a phone they are pushed along with a finger, up to the edge of the screen. */
 @OptIn(ExperimentalLayoutApi::class) @Composable fun <T> Picks(value: T, all: List<Pick<T>>, modifier: Modifier = Modifier, side: Dp = 0.dp, change: (T) -> Unit) { val phone = LocalHost.current.isPhone
     val each: @Composable () -> Unit = { all.forEach { c -> val on = c.value == value; val shape = CircleShape
-        Row(Modifier.heightIn(min = if (phone) 42.dp else 36.dp).then(if (on) Modifier.glassSelection(24.dp) else Modifier.drop(24.dp, Color.White.copy(alpha = if (C.dark) 0.045f else 0.23f), false, false)).clip(shape).selectable(on, role = Role.Tab) { change(c.value) }.padding(start = 6.dp, end = 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = if (phone) 42.dp else 36.dp).then(if (on) Modifier.glassSelection(24.dp) else Modifier.drop(24.dp, Color.White.copy(alpha = if (C.dark) 0.045f else 0.23f), false, false)).clip(shape).hand().selectable(on, role = Role.Tab) { change(c.value) }.padding(start = 6.dp, end = 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
             Box(Modifier.size(26.dp).background(Hue.back(c.hue), shape), Alignment.Center) { Icon(c.icon, null, Modifier.size(14.dp), tint = Hue.ink(c.hue)) }
             Text(c.label, color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1); c.count?.let { Text(Fmt.n(it), color = C.muted, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp), maxLines = 1) } } } }
     if (phone) Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = side).selectableGroup(), Arrangement.spacedBy(8.dp)) { each() }
@@ -133,10 +133,11 @@ val MEDALS get() = listOf(if (C.dark) Color(0xFFFFC845) else Color(0xFFE9A800), 
 /** Second, first, third, as after a race. [tall]: how high the highest step is. */
 @Composable fun Podium(all: List<Winner>, tall: Dp, modifier: Modifier = Modifier, small: Boolean = false) { val app = LocalApp.current; val order = listOf(1, 0, 2).filter { it < all.size }
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(if (small) 7.dp else 12.dp), Alignment.Bottom) { order.forEach { i -> val p = all[i]; val c = MEDALS[i]; val face = if (small) listOf(58, 46, 46)[i] else listOf(92, 70, 70)[i]; val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
-        Box(Modifier.weight(if (i == 0) 1.14f else 1f).clip(shape).clickable(onClickLabel = "Open the card") { app.showPerson(p.id) }.semantics(true) {}, Alignment.TopCenter) {
+        Box(Modifier.weight(if (i == 0) 1.14f else 1f).clip(shape).actionable(onClickLabel = "Open the card") { app.showPerson(p.id) }.semantics(true) {}, Alignment.TopCenter) {
             Column(Modifier.padding(top = (face * 0.58f).dp).fillMaxWidth().then(if (small) Modifier.heightIn(min = tall * listOf(1f, 0.84f, 0.72f)[i]) else Modifier.height(tall * listOf(1f, 0.8f, 0.68f)[i])).background(Brush.verticalGradient(listOf(c.copy(alpha = if (C.dark) 0.42f else 0.46f), c.copy(alpha = 0.10f))), shape).border(1.dp, c.copy(alpha = 0.45f), shape).padding(start = 8.dp, end = 8.dp, top = (face * 0.42f + if (small) 9 else 13).dp, bottom = if (small) 5.dp else 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(p.name, style = if (small) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis); Number(Fmt.n(p.amount), if (small) (if (i == 0) 19 else 16) else (if (i == 0) 30 else 23), Modifier.fillMaxWidth(), if (p.unit == "coins") C.coins else C.text, TextAlign.Center); Text(p.unit, color = C.muted, style = MaterialTheme.typography.labelSmall)
                 if (!small) p.more?.invoke(); if (!small) Spacer(Modifier.weight(1f)); Fixed { Text("${i + 1}", color = c, style = TextStyle(fontWeight = FontWeight.ExtraBold, fontSize = if (small) 30.sp else 60.sp, lineHeight = if (small) 32.sp else 60.sp)) } }
+            Box(Modifier.align(Alignment.TopEnd).padding(top = (face * .65f).dp, end = 3.dp)) { DetailsArrow(true) }
             Box(Modifier.size((face + 7).dp).background(c, CircleShape), Alignment.Center) { UiAvatar(p.name, p.avatar, face) } } } } }
 
 // -------------------------------------------------------------------- beside the title

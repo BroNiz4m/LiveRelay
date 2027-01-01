@@ -14,7 +14,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import app.liverelay.core.monitor.Phase
 import app.liverelay.core.store.PeopleFilter
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,7 +49,11 @@ import kotlinx.coroutines.*
         else { val k = AlertKind.valueOf(open); val list = people(k); Listing(Modifier.fillMaxSize()) {
             item { Column(Modifier.padding(start = side, end = side, top = 4.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp)) { ListsClosed(); AlertKind.ARRIVALS.chunked(if (largeText) 1 else 2).forEach { l -> Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) { l.forEach { x -> KindTile(x, people(x).size, x == k, Modifier.weight(1f)) { open = x.name } } } }
                 Column(Modifier.fillMaxWidth().glass(cardRadius).padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) { KindHead(k, alerts, 40); if (k == AlertKind.GUEST) AddGuest(); if (list.isEmpty()) Muted(nobody(k)) }; Muted(note) } }
-            items(list.take(MOST).size, key = { k.name + list[it].id }) { ComeRow(list[it], now, side) }
+            items(list.take(MOST).size, key = { k.name + list[it].id }) { index ->
+                val last = index == minOf(list.size, MOST) - 1
+                Box(Modifier.listSurface(index == 0, last).padding(top = if (index == 0) 6.dp else 0.dp,
+                    bottom = if (last) 6.dp else 0.dp)) { ComeRow(list[index], now, 13.dp) }
+            }
             if (list.size > MOST) item { Box(Modifier.fillMaxWidth(), Alignment.Center) { Btn("All ${Fmt.n(list.size)}", { openAll(FILTER.getValue(k)) }) } }
             item { SharedState(Modifier.padding(horizontal = side, vertical = 14.dp)) } } } }
 }
@@ -74,13 +77,13 @@ private fun since(at: Long) = if (Fmt.day(at) == Fmt.day(System.currentTimeMilli
         if (list.isEmpty()) { if (known) Muted(nobody(k), inner) } else Listing(Modifier.weight(1f), padding = PaddingValues(bottom = 10.dp)) { items(list.take(MOST).size, key = { list[it].id }) { ComeRow(list[it], now, 14.dp) } } } }
 /** The same on a phone: only how many there are, until it is pressed. */
 @Composable private fun KindTile(k: AlertKind, n: Int, on: Boolean, modifier: Modifier, click: () -> Unit) { val (icon, hue) = arrivalSign(k); val c = Hue.mark(hue)
-    Column(modifier.tinted(c).then(if (on) Modifier.border(2.dp, c, RoundedCornerShape(cardRadius)) else Modifier).clip(RoundedCornerShape(cardRadius)).selectable(on, role = Role.Tab, onClick = click).padding(13.dp), Arrangement.spacedBy(8.dp)) { Row(verticalAlignment = Alignment.CenterVertically) { HueTile(icon, hue, 40); Text(Fmt.n(n), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp), textAlign = TextAlign.End) }; Text(arrivalLabel(k) + "s", style = MaterialTheme.typography.titleSmall, maxLines = 1) } }
+    Column(modifier.tinted(c).then(if (on) Modifier.border(2.dp, c, RoundedCornerShape(cardRadius)) else Modifier).clip(RoundedCornerShape(cardRadius)).hand().selectable(on, role = Role.Tab, onClick = click).padding(13.dp), Arrangement.spacedBy(8.dp)) { Row(verticalAlignment = Alignment.CenterVertically) { HueTile(icon, hue, 40); Text(Fmt.n(n), Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp), textAlign = TextAlign.End) }; Text(arrivalLabel(k) + "s", style = MaterialTheme.typography.titleSmall, maxLines = 1) } }
 /** Glass that has a colour at its upper edge. */
 @Composable private fun Modifier.tinted(c: Color) = glass(cardRadius).clip(RoundedCornerShape(cardRadius)).drawBehind { drawRect(Brush.verticalGradient(listOf(c.copy(alpha = 0.025f), Color.Transparent), 0f, 190.dp.toPx())); drawRect(Color.White.copy(alpha = if (C.dark) 0.23f else 0.88f), size = Size(size.width, 1.dp.toPx())) }
 @Composable private fun ComeRow(p: Come, now: Boolean, side: androidx.compose.ui.unit.Dp) { val here = now && p.at != null && System.currentTimeMillis() - p.at < 5 * 60_000
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Open the card", onClick = p.open).padding(horizontal = side, vertical = 6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { UiAvatar(p.name, p.avatar, 38)
-        Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(p.name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); p.level?.let { Pill("$it", Hue.RED, icon = Icons.HeartFull) } }; if (here) Text("Here now", color = C.good, style = MaterialTheme.typography.labelMedium) else Muted(p.at?.let(::since) ?: "Not seen yet") }
-        if (p.remove != null && !LocalApp.current.listsClosed.collectAsState().value) IconButton(p.remove, Modifier.size(38.dp)) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(18.dp), tint = C.muted) } else if (here) Lamp(C.good, 9) } }
+    Row(Modifier.fillMaxWidth().actionable(onClickLabel = "Open the card", onClick = p.open).padding(start = side, end = if (p.remove != null) 3.dp else side, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { UiAvatar(p.name, p.avatar, 38)
+        Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(p.name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); p.level?.let { Pill("$it", Hue.RED, icon = Icons.HeartFull) }; DetailsArrow(true) }; if (here) Text("Here now", color = C.good, style = MaterialTheme.typography.labelMedium) else Muted(p.at?.let(::since) ?: "Not seen yet") }
+        if (p.remove != null && !LocalApp.current.listsClosed.collectAsState().value) IconButton(p.remove, Modifier.size(44.dp)) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(18.dp), tint = C.muted) } else if (here) Lamp(C.good, 9) } }
 @Composable private fun AddGuest() { val app = LocalApp.current; if (app.listsClosed.collectAsState().value) return; var name by remember { mutableStateOf("") }; var wrong by remember { mutableStateOf(false) }; fun add() { if (name.isBlank()) return; if (app.addGuest(name)) name = "" else wrong = true }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(name, { name = it.take(200); wrong = false }, Modifier.weight(1f), hint = "username", prefix = "@", wrong = wrong, keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { add() })); Btn("Add", ::add, primary = true, enabled = name.isNotBlank()) }
         if (wrong) Text("This is not a TikTok username. Use the @username, not the display name.", color = C.error, style = MaterialTheme.typography.bodySmall) } }

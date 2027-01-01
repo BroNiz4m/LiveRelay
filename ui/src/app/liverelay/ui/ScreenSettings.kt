@@ -1,9 +1,6 @@
 package app.liverelay.ui
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -49,7 +46,7 @@ enum class SetPart(val label: String, val icon: ImageVector, val hue: Int) { SOU
     BoxWithConstraints(Modifier.fillMaxSize()) { val names = maxWidth >= 860.dp
         Row(Modifier.fillMaxSize().padding(start = edge), Arrangement.spacedBy(4.dp)) {
             Column(Modifier.padding(bottom = 14.dp).width(if (names) 226.dp else 62.dp).glass(cardRadius).padding(9.dp).selectableGroup(), Arrangement.spacedBy(4.dp)) {
-                SetPart.entries.forEach { p -> val on = p == part; Row(Modifier.fillMaxWidth().then(if (on) Modifier.glassSelection(13.dp) else Modifier).clip(RoundedCornerShape(13.dp)).selectable(on, role = Role.Tab) { part = p }.semantics { if (!names) contentDescription = p.label }.padding(6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { HueTile(p.icon, p.hue, 32); if (names) Text(p.label, color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
+                SetPart.entries.forEach { p -> val on = p == part; Row(Modifier.fillMaxWidth().then(if (on) Modifier.glassSelection(13.dp) else Modifier).clip(RoundedCornerShape(13.dp)).hand().selectable(on, role = Role.Tab) { part = p }.semantics { if (!names) contentDescription = p.label }.padding(6.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) { HueTile(p.icon, p.hue, 32); if (names) Text(p.label, color = if (on) C.link else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1) } }
                 Line(Modifier.padding(vertical = 5.dp)); AboutSection(Modifier.padding(6.dp), names) }
             key(part) { Scrolling(Modifier.weight(1f), PaddingValues(start = 10.dp, end = edge, top = 2.dp, bottom = 18.dp), 12.dp) { SettingsPart(part) } } } } }
 
@@ -61,7 +58,7 @@ enum class SetPart(val label: String, val icon: ImageVector, val hue: Int) { SOU
 @Composable private fun SettingsPart(p: SetPart) = when (p) { SetPart.SOUNDS -> Sounds(); SetPart.MOMENTS -> Moments(); SetPart.POPUPS -> PopupSettings(); SetPart.COMMENTS -> CommentSettings(); SetPart.LOOK -> { LookSection(); DataSettings() } }
 
 /** Cards beside each other, as many as have room, all of a row equally high. */
-@Composable private fun Grid(all: List<@Composable (Modifier) -> Unit>, least: Dp) = BoxWithConstraints(Modifier.fillMaxWidth()) { val n = ((maxWidth + 12.dp) / (least + 12.dp)).toInt().coerceIn(1, 4)
+@Composable private fun Grid(all: List<@Composable (Modifier) -> Unit>, least: Dp) = BoxWithConstraints(Modifier.fillMaxWidth()) { val n = ((maxWidth + 12.dp) / (least + 12.dp)).toInt().coerceIn(1, 4).coerceAtMost(all.size.coerceAtLeast(1))
     Column(verticalArrangement = gap) { all.chunked(n).forEach { l -> Row(Modifier.height(IntrinsicSize.Max), gap) { l.forEach { it(Modifier.weight(1f).fillMaxHeight()) }; repeat(n - l.size) { Spacer(Modifier.weight(1f)) } } } } }
 
 // -------------------------------------------------------------------- one kind of alert
@@ -69,9 +66,12 @@ enum class SetPart(val label: String, val icon: ImageVector, val hue: Int) { SOU
 /** What happens, how it looks, and whether it is on. The picture plays it; the words lead to its sound. */
 @Composable private fun KindOption(k: AlertKind, about: String, r: AlertRule, on: Boolean, testing: Boolean, modifier: Modifier, play: Boolean, edit: () -> Unit, add: () -> Unit, change: (Boolean) -> Unit) { val app = LocalApp.current; val phone = LocalHost.current.isPhone; val quiet = k == AlertKind.PLAYER
     val sign: @Composable (Modifier) -> Unit = { m -> PlayPicture(k, "Try ${k.label}", play && !testing, m, !on) { app.previewAlert(k) } }
-    val words: @Composable (Modifier) -> Unit = { m -> Column(m, Arrangement.spacedBy(1.dp)) { Text(k.label, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis); Muted(about) } }
-    val sound: @Composable () -> Unit = { if (!quiet) Row(Modifier.clip(CircleShape).background(C.soft).clickable(onClickLabel = "Sound of ${k.label}") { if (r.sound.isEmpty()) add() else edit() }.heightIn(min = if (phone) 36.dp else 30.dp).padding(horizontal = 11.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Icon(if (r.sound.isEmpty()) Icons.Add else Icons.VolumeUp, null, Modifier.size(15.dp), tint = C.link); Text(if (r.sound.isEmpty()) (if (k.needsSound) "Needs a sound" else "Add a sound") else SoundLibrary.name(r.sound), color = C.link, style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-    val card = modifier.glass(cardRadius).clip(RoundedCornerShape(cardRadius)).then(if (quiet) Modifier else Modifier.clickable(onClickLabel = "Change ${k.label}", onClick = edit))
+    val words: @Composable (Modifier) -> Unit = { m -> Column(m, Arrangement.spacedBy(1.dp)) { Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(k.label, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!quiet) DetailsArrow(true)
+        }; Muted(about) } }
+    val sound: @Composable () -> Unit = { if (!quiet) Row(Modifier.clip(CircleShape).background(C.soft).actionable(onClickLabel = "Sound of ${k.label}") { if (r.sound.isEmpty()) add() else edit() }.heightIn(min = if (phone) 36.dp else 30.dp).padding(horizontal = 11.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Icon(if (r.sound.isEmpty()) Icons.Add else Icons.VolumeUp, null, Modifier.size(15.dp), tint = C.link); Text(if (r.sound.isEmpty()) (if (k.needsSound) "Needs a sound" else "Add a sound") else SoundLibrary.name(r.sound), color = C.link, style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+    val card = modifier.glass(cardRadius).clip(RoundedCornerShape(cardRadius)).then(if (quiet) Modifier else Modifier.actionable(onClickLabel = "Change ${k.label}", onClick = edit))
     if (phone) Column(card.padding(10.dp), Arrangement.spacedBy(9.dp)) { /* These two are high: in a low picture nobody could see who fights. */ sign(Modifier.fillMaxWidth().height(if (k == AlertKind.TOP || k == AlertKind.TAPPER) 146.dp else 88.dp)); Row(Modifier.padding(start = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Column(Modifier.weight(1f)) { words(Modifier); if (r.sound.isNotEmpty()) Text(SoundLibrary.name(r.sound), color = C.link, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         if (!quiet) IconBtn(if (r.sound.isEmpty()) Icons.Add else Icons.VolumeUp, if (r.sound.isEmpty()) "Add a sound to ${k.label}" else "Sound of ${k.label}") { if (r.sound.isEmpty()) add() else edit() }; Sw(on, change, about = k.label) } }
     else Column(card.padding(11.dp), Arrangement.spacedBy(9.dp)) { sign(Modifier.fillMaxWidth().height(92.dp)); Row(verticalAlignment = Alignment.Top) { words(Modifier.weight(1f)); Sw(on, change, Modifier.padding(start = 6.dp), about = k.label) }; if (!quiet) { Spacer(Modifier.weight(1f)); sound() } } }
@@ -94,7 +94,7 @@ private val SPECIAL = listOf(AlertKind.COMBO to "5 or more gifts in a row", Aler
 private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Unit, set: (String) -> Unit) { try { host.pickSound()?.let { (name, file) -> busy(true); set(app.addSound(name, file)) } } catch (e: CancellationException) { throw e } catch (e: Exception) { app.notice.value = Notice("Sound not added: ${e.message}", true) } finally { busy(false) } }
 
 /** A switch for everything on the page, large and first. */
-@Composable private fun Master(icon: ImageVector, hue: Int, title: String, about: String, on: Boolean, change: (Boolean) -> Unit) = Row(Modifier.fillMaxWidth().glass(cardRadius).clip(RoundedCornerShape(cardRadius)).clickable(role = Role.Switch) { change(!on) }.padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+@Composable private fun Master(icon: ImageVector, hue: Int, title: String, about: String, on: Boolean, change: (Boolean) -> Unit) = Row(Modifier.fillMaxWidth().glass(cardRadius).clip(RoundedCornerShape(cardRadius)).actionable(role = Role.Switch) { change(!on) }.padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
     HueTile(icon, hue, 42); Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp)); Muted(about) }; Sw(on, null) }
 
 @Composable private fun AlertsOff() { val app = LocalApp.current; val s by app.settings.collectAsState(); if (!s.alertsOnThisDevice && LocalHost.current.isPhone) Banner("Alerts are switched off on this phone.", Tone.INFO, icon = Icons.Info, action = "Switch on", button = true, onAction = { app.saveSettings { it.copy(alertsOnThisDevice = true) } }) }
@@ -107,9 +107,9 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
     if (adding) GiftChoice(a.giftRules.map { it.giftName }, { adding = false }) { adding = false; new(it) }
     Master(Icons.VolumeUp, Hue.BLUE, "Alerts on this ${if (host.isPhone) "phone" else "computer"}", if (host.isPhone) "Sounds and pop-ups during your LIVE" else "Normally off: only the phone makes a sound", s.alertsOnThisDevice) { v -> app.saveSettings { it.copy(alertsOnThisDevice = v) } }
     val icons = rememberGifts()
-    val own = a.giftRules.mapIndexed<GiftRule, @Composable (Modifier) -> Unit> { i, g -> { m -> Row(m.glass(cardRadius).clip(RoundedCornerShape(cardRadius)).clickable(onClickLabel = "Change ${g.giftName}") { gift = i }.padding(13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.size(58.dp).background(Hue.back(Hue.PINK), RoundedCornerShape(17.dp)), Alignment.Center) { GiftPicture(icons[g.giftName.lowercase()], 44) }
+    val own = a.giftRules.mapIndexed<GiftRule, @Composable (Modifier) -> Unit> { i, g -> { m -> Row(m.glass(cardRadius).clip(RoundedCornerShape(cardRadius)).actionable(onClickLabel = "Change ${g.giftName}") { gift = i }.padding(13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.size(58.dp).background(Hue.back(Hue.PINK), RoundedCornerShape(17.dp)), Alignment.Center) { GiftPicture(icons[g.giftName.lowercase()], 44) }
         Column(Modifier.weight(1f)) { Text(g.giftName, style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp), maxLines = 2, overflow = TextOverflow.Ellipsis); Muted(if (g.rule.sound.isEmpty()) "No sound" else SoundLibrary.name(g.rule.sound)) }; Icon(Icons.ChevronRight, null, Modifier.size(18.dp), tint = C.link) } } }
-    val more: @Composable (Modifier) -> Unit = { m -> val line = C.link.copy(alpha = 0.5f); Column(m.clip(RoundedCornerShape(cardRadius)).drawBehind { drawRoundRect(line, cornerRadius = CornerRadius(20.dp.toPx()), style = Stroke(1.6.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 6.dp.toPx())))) }.clickable(role = Role.Button) { adding = true }.padding(15.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+    val more: @Composable (Modifier) -> Unit = { m -> val line = C.link.copy(alpha = 0.5f); Column(m.clip(RoundedCornerShape(cardRadius)).drawBehind { drawRoundRect(line, cornerRadius = CornerRadius(20.dp.toPx()), style = Stroke(1.6.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 6.dp.toPx())))) }.actionable(role = Role.Button) { adding = true }.padding(15.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { listOf(SimFactory.ROSE, SimFactory.FINGER_HEART, SimFactory.HAT, SimFactory.GALAXY, SimFactory.LION).forEach { GiftPicture(SimFactory.picture(it), 32) } }; Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { Icon(Icons.Add, null, Modifier.size(18.dp), tint = C.link); Text("One gift, own sound", color = C.link, style = MaterialTheme.typography.titleSmall) } } }
     Kinds(PLAIN, busy, { busy = it }, own + more)
     Muted(if (host.isPhone) "Viewers hear the sounds only if your LIVE picks them up. If you share your screen, they may see the pop-ups too." else "The sounds come from this computer only.") }
@@ -120,7 +120,7 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
 @OptIn(ExperimentalLayoutApi::class) @Composable private fun GiftChoice(had: List<String>, close: () -> Unit, take: (String) -> Unit) { val snap by LocalApp.current.snapshot.collectAsState(); val icons = rememberGifts(); var name by remember { mutableStateOf("") }
     val all = remember(snap.giftTypes, had) { (snap.giftTypes.mapNotNull { it.gift_name } + SimFactory.KNOWN.map { it.name }).distinctBy { it.lowercase() }.filter { n -> had.none { it.equals(n, true) } }.take(12) }
     Sheet("Which gift?", close, { Btn("Next", { take(name) }, primary = true, enabled = name.isNotBlank()) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = gap) {
-        FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { all.forEach { n -> Column(Modifier.width(92.dp).clip(RoundedCornerShape(16.dp)).background(C.soft).clickable(role = Role.Button) { take(n) }.padding(8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) { GiftPicture(icons[n.lowercase()], 40); Text(n, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis) } } }
+        FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { all.forEach { n -> Column(Modifier.width(92.dp).clip(RoundedCornerShape(16.dp)).background(C.soft).actionable(role = Role.Button) { take(n) }.padding(8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) { GiftPicture(icons[n.lowercase()], 40); Text(n, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis) } } }
         Field(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = "Another gift", hint = "Its name on TikTok") } } }
 
 @Composable private fun Moments() { var busy by remember { mutableStateOf(false) }; AlertsOff(); Kinds(SPECIAL, busy, { busy = it }) }
@@ -200,7 +200,7 @@ private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D
             Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 noticeColours.forEachIndexed { i, color ->
                     val label = listOf("White", "Gold", "Blue", "Mint", "Pink")[i]
-                    Box(Modifier.size(44.dp).selectable(saved.colour == i, role = Role.RadioButton) {
+                    Box(Modifier.size(44.dp).hand().selectable(saved.colour == i, role = Role.RadioButton) {
                         app.announce(saved.copy(colour = i))
                     }.semantics { contentDescription = label }.padding(3.dp)
                         .border(if (saved.colour == i) 3.dp else 1.dp, if (saved.colour == i) C.link else Color.Gray, CircleShape)
@@ -215,31 +215,12 @@ private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D
     val place: @Composable (Modifier) -> Unit = { m ->
         Panel(m, gap = 12.dp) {
             Text("Preview and position", style = MaterialTheme.typography.titleSmall)
-            Box(Modifier.fillMaxWidth().background(Color(0xFF344458), RoundedCornerShape(18.dp)).padding(8.dp), Alignment.Center) {
-                AnnouncementBubble(pending.copy(text = pending.text.ifEmpty { "Your announcement" }))
-            }
             Segments(wide, listOf(false to "Portrait", true to "Landscape")) { wide = it }
-            Muted("Tap or drag to move. Each orientation keeps its own position.")
-            var at by remember(wide) { mutableStateOf(saved.place(wide)) }
-            LaunchedEffect(saved.place(wide)) { at = saved.place(wide) }
-            fun put() = app.announce(app.announcement.value.moved(wide, at))
-            Box(Modifier.align(Alignment.CenterHorizontally).heightIn(max = 224.dp)
-                .aspectRatio(if (wide) 16f / 9 else 9f / 16).clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF344458)).padding(6.dp)
-                .pointerInput(wide) { detectTapGestures { p ->
-                    at = PopupPlace((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f)); put()
-                } }.pointerInput(wide) {
-                    detectDragGestures(onDragEnd = { put() }, onDragCancel = { at = app.announcement.value.place(wide) }) { ch, delta ->
-                        ch.consume()
-                        at = PopupPlace((at.x + delta.x / size.width).coerceIn(0f, 1f), (at.y + delta.y / size.height).coerceIn(0f, 1f))
-                    }
-                }) {
-                Box(Modifier.align(androidx.compose.ui.BiasAlignment(at.x * 2 - 1, at.y * 2 - 1))
-                    .size(58.dp, 20.dp).clear(10.dp, .55f), Alignment.Center) {
-                    Text("Aa", color = noticeColours[saved.colour], fontSize = 11.sp, lineHeight = 13.sp)
-                }
+            AnnouncementPreview(pending, wide, Modifier.align(Alignment.CenterHorizontally)) { position ->
+                app.announce(app.announcement.value.moved(wide, position))
             }
-            Btn("Reset position", { app.announce(saved.moved(wide, Announcement().place(wide))) })
+            Muted("Tap or drag to move. Portrait and landscape keep separate positions.")
+            Btn("Reset position", { app.announce(app.announcement.value.moved(wide, Announcement().place(wide))) })
         }
     }
     Grid(listOf(edit, place), 350.dp)
