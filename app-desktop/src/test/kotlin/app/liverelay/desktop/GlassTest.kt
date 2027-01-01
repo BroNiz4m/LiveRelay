@@ -63,6 +63,17 @@ class GlassTest {
         for (dark in listOf(false, true)) for (wide in listOf(false, true)) { val n = "${if (wide) "sideways" else "upright"}-${if (dark) "dark" else "bright"}"
             shot("popups-$n", if (wide) 780 else 790, if (wide) 390 else 640, 1.5f, 32, false) { Game(dark) { Row(Modifier.graphicsLayer { alpha = 0.8f }.padding(8.dp), Arrangement.spacedBy(if (wide) 10.dp else 12.dp)) { pages.forEach { l -> PopupStack(l, PopupSize.MEDIUM, wide, false, Modifier.width(250.dp), still = if (l === three) 0.97f else null) } } } }
             val said = listOf("Akim" to "gg bang, mantap", "Farah ✨" to "lepas ni siapa main? aku nak join sekali boleh tak bang", "小雨" to "savage tadi lawa 🔥", "Mira" to "push tower dulu").mapIndexed { i, (a, b) -> ChatLine("$i", a, null, b, moderator = i == 3, special = i == 1 && dark, vip = i == 1 || i == 2, badges = Badges(subscriber = i == 3, superFan = i == 1 && !dark, fanLevel = if (i == 2) 12 else null)) }; val v = ChatView(said, likes = 7_914, viewers = 31)
+            shot("giftchat-$n", if (wide) 780 else 390, if (wide) 360 else 700, 2f, 12, false) {
+                Game(dark) {
+                    val lines = said.take(3) + said.last().copy(text = "", gift = ChatGift("gift", "Rose", null, 12, 12, true))
+                    val screen = v.copy(lines = lines)
+                    AnnouncementBubble(Announcement("Next match · 9 PM", colour = 1), Modifier.padding(20.dp))
+                    Box(Modifier.padding(start = 10.dp, top = 100.dp)) {
+                        ChatLines(screen, ChatConfig(), wide, Modifier.offset(y = 37.dp), still = true)
+                        ChatBar(screen, ChatConfig(), wide)
+                    }
+                }
+            }
             shot("chat-$n", if (wide) 780 else 390, if (wide) 360 else 700, 2f, 12, false) { Game(dark) { val c = ChatConfig(); Box(Modifier.padding(start = 10.dp, top = 120.dp)) { ChatLines(v, c, wide, Modifier.offset(y = 37.dp).graphicsLayer { alpha = 0.8f }); ChatBar(v, c, wide) }; if (wide) Box(Modifier.padding(start = 380.dp, top = 40.dp)) { ChatBar(v.copy(folded = true, fresh = 3), c, true) }
                 } } }
         println("GLASS RENDERS " + out.list()!!.size)

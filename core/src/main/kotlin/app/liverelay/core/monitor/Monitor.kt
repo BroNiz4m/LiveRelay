@@ -186,7 +186,12 @@ class Monitor(
                 r.failed.take(3).forEach { diag.error("decode", it) }
                 r.inserted.lastOrNull()?.let { diag.lastEventAt = it.receivedAt; diag.lastDelayMs = it.receivedAt - it.serverTime }
                 // The first answer repeats a few messages from before we connected; those are stored but never alerted.
-                r.inserted.filter { it.serverTime >= openedAt - 5_000 }.forEach { _live.tryEmit(it) }
+                for (event in r.inserted) if (event.serverTime >= openedAt - 5_000) {
+                    if (!_live.tryEmit(event) && event.type in listOf(EventType.CHAT, EventType.GIFT)) {
+                        // The row has been saved. Wait for a slot rather than silently losing its overlay.
+                        _live.emit(event)
+                    }
+                }
                 for (e in r.inserted) if (e.type == EventType.CONTROL) when (e.action) {
                     ControlAction.ENDED -> { ended = ControlAction.ENDED; store.setStatus(sessionId, LiveStore.ENDED, e.serverTime) }
                     ControlAction.SUSPENDED -> { ended = ControlAction.SUSPENDED; store.setStatus(sessionId, LiveStore.SUSPENDED) }

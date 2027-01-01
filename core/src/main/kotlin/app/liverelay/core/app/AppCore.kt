@@ -198,7 +198,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     @Volatile private var updating = false
 
     val peers: PeerManager = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom,
-        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, { _, records -> team.take(records, !platform.isHost && settings.value.listsLocked) }), showGuest = ::guestFrom, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
+        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, { _, records -> team.take(records, !platform.isHost && settings.value.listsLocked) }), showGuest = ::guestFrom, receiveFeed = ::receiveFeed, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
 
     // ------------------------------------------------------------------ while this app was away
 
@@ -239,6 +239,40 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     // ------------------------------------------------------------------ comments on the screen
 
     /** The switch that both apps share: comments above the game on the streamer's phone. */
+    val announcement = team.announcement
+    fun announce(value: Announcement) = team.announce(value)
+    fun chatStats() = production.chat.summary()
+    fun chatSkipped() = production.chat.skipped()
+    fun chatRendered(ids: List<String>) { if (chatFrom.value === production.chat) production.chat.rendered(ids) }
+
+    private fun receiveFeed(room: String, events: List<CanonicalEvent>, history: Boolean) {
+        val m = production.monitor.state.value
+        val id = m.sessionId ?: return
+        if (platform.isHost || !chatOn.value || !m.recording || room != m.roomId) return
+        val now = production.monitor.serverNow
+        val items = events.filter { e ->
+            e.roomId == room && e.serverTime in (now - 600_000)..(now + 30_000) &&
+                e.key.length in 3..80 && e.user != null && e.user.id.length in 1..80 &&
+                (e.user.avatar == null || picture(e.user.avatar)) &&
+                e.stickers.orEmpty().all { it.url == null || picture(it.url) } &&
+                when (e.type) {
+                    EventType.CHAT -> e.gift == null && ScreenChat.eligible(e)
+                    EventType.GIFT -> e.gift != null && e.gift.repeatCount in 1..1_000_000 &&
+                        e.gift.groupCount in 0..100_000 && (e.gift.icon == null || picture(e.gift.icon))
+                    else -> false
+                }
+        }
+        if (items.isEmpty()) return
+        production.chat.supplement(room, items, history)
+        // Give the direct TikTok stream first claim. Store only missing ordinary comments.
+        val comments = items.filter { it.type == EventType.CHAT }
+        if (comments.isNotEmpty()) bg.launch(Dispatchers.IO) {
+            delay(5_000)
+            runCatching { production.store.restoreComments(id, comments) }
+                .onFailure { diag.warn("recovery", "Chat backlog: ${it.javaClass.simpleName}") }
+        }
+    }
+
     val chatOn: StateFlow<Boolean> = team.chat
     fun setChat(on: Boolean) { if (on != chatOn.value) team.setChat(on) }
     /** Invented comments, while somebody tries out how it looks. */
@@ -630,6 +664,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         "Stored" to "${diag.stored.get()}", "Duplicates ignored" to "${diag.duplicates.get()}", "Could not be read" to "${diag.decodeErrors.get()}", "Database" to "${databaseBytes() / 1_048_576} MB").apply {
         previousExit?.let { put("Android exit", it) }
         lastArrival?.let { put("Last arrival", it) }
+        put("Chat and gifts", chatStats())
+        put("Skipped on screen", chatSkipped())
     }
     private fun leaseBusy() = peers.leases.isUpdating
 
@@ -680,7 +716,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             watch.look(id.takeIf { p != null }, p?.let { it.waiting + it.done }.orEmpty(), p?.queue().orEmpty(), System.currentTimeMillis() + m.serverOffset)?.let { (q, tell) -> m.roomId?.let { l.alerts.queue(q, it, tell = tell) } } }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } } }
         val questions = kotlinx.coroutines.channels.Channel<CanonicalEvent>(kotlinx.coroutines.channels.Channel.CONFLATED)
         launch(Dispatchers.IO) { for (e in questions) runCatching { l.alerts.queueAsked(PlayerQueue(roster(l, l.store.sessionId(e.roomId), team.vips.value).queue()), e.roomId, e.key) }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } }
-        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); l.chat.offer(e); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && QueueQuestions.asks(e.text)) questions.trySend(e)
+        l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); l.chat.offer(e); if (l === production && platform.isHost) peers.forward(e); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT && QueueQuestions.asks(e.text)) questions.trySend(e)
         if (e.type == EventType.CHAT) Highlights.parse(e.text)?.let { c -> commands.trySend(e to c) } } }
 
     /** Real LIVEs only are remembered: a guest in a simulation has not come. */

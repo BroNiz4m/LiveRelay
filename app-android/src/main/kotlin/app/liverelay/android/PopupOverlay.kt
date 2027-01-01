@@ -96,6 +96,16 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     fun start(scope: CoroutineScope) {
         app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener { override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}; override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) turned.value++ } }, Handler(Looper.getMainLooper()))
         scope.launch(Dispatchers.Main) {
+            combine(core.announcement, core.production.monitor.state.map { it.recording }.distinctUntilChanged(), turned, core.inFront) {
+                notice, live, _, own -> live && !own && notice.visible
+            }.collect { on ->
+                try { showBanner(on) } catch (e: Exception) {
+                    core.diag.warn("popup", "Announcement unavailable: ${e.javaClass.simpleName}")
+                    showBanner(false)
+                }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
             combine(core.donation.map { it != null }.distinctUntilChanged(), core.settings.map { it.alerts }.distinctUntilChanged(), turned, core.inFront) { any, a, _, own -> (any && !own) to a }.collect { (any, a) ->
                 try { donation(any, a) } catch (e: Exception) { core.diag.warn("popup", "A donation cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeDonation() }
             }
@@ -164,11 +174,44 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
      * see-through themselves; only the small bar above them can be touched, to fold them and to move them. A highlighted
      * comment stands among the lines, also when there are no other comments on the screen ([on] is false).
      */
+    private fun pane(name: String, touch: Boolean, view: FrameLayout, draw: @Composable () -> Unit): Pane { val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (touch) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE), PixelFormat.TRANSLUCENT).apply { title = name; gravity = Gravity.START or Gravity.TOP; alpha = if (touch) 0.94f else PhonePopups.maxOpacity(app) / 100f }
+        val o = Owner(); view.setViewTreeLifecycleOwner(o); view.setViewTreeSavedStateRegistryOwner(o); view.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { draw() } } }); return Pane(view, p, o) }
+
+    private var banner: Pane? = null
+
+    private fun showBanner(on: Boolean) {
+        if (!on || !Settings.canDrawOverlays(app)) {
+            banner?.let(::drop)
+            banner = null
+            return
+        }
+        val current = banner
+        if (current != null) return positionBanner(current)
+        val p = pane("LiveRelay announcement", false, FrameLayout(context)) {
+            AnnouncementBubble(core.announcement.collectAsState().value)
+        }
+        banner = p
+        p.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (banner === p) positionBanner(p) }
+        windows.addView(p.view, p.params)
+        p.owner.start()
+    }
+
+    private fun positionBanner(p: Pane) {
+        if (!p.view.isAttachedToWindow) return
+        val area = area()
+        val at = core.announcement.value.place(area.wide)
+        val x = ((area.w - p.view.width).coerceAtLeast(0) * at.x).toInt()
+        val y = ((area.h - p.view.height).coerceAtLeast(0) * at.y).toInt()
+        if (p.params.x != x || p.params.y != y) {
+            p.params.x = x
+            p.params.y = y
+            runCatching { windows.updateViewLayout(p.view, p.params) }
+        }
+    }
+
     private fun chat(on: Boolean, one: Boolean, c: ChatConfig) {
         if (!on && !one || !Settings.canDrawOverlays(app)) return removeChat()
         val area = area(); val wide = area.wide; val d = density; chatLook.value = c to wide; val scale = ChatGeometry.scale(c, wide); val (x, y) = ChatGeometry.offset(c.place(wide), area.w / d, area.h / d, scale)
-        fun pane(name: String, touch: Boolean, view: FrameLayout, draw: @Composable () -> Unit): Pane { val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (touch) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE), PixelFormat.TRANSLUCENT).apply { title = name; gravity = Gravity.START or Gravity.TOP; alpha = if (touch) 0.94f else PhonePopups.maxOpacity(app) / 100f }
-            val o = Owner(); view.setViewTreeLifecycleOwner(o); view.setViewTreeSavedStateRegistryOwner(o); view.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { draw() } } }); return Pane(view, p, o) }
         val new = ArrayList<Pane>(); if (!on) { chatBar?.let(::drop); chatBar = null }
         if (chatLines == null) chatLines = pane("LiveRelay comments", false, FrameLayout(context)) { ChatLines(core.chat.collectAsState().value, chatLook.value.first, chatLook.value.second, card = core.comments.card.collectAsState().value) }.also { new += it }
         if (on && chatBar == null) chatBar = pane("LiveRelay LIVE bar", true, Grip()) { core.chat.collectAsState().value?.let { v -> ChatBar(v, chatLook.value.first, chatLook.value.second) } }.also { new += it }

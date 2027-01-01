@@ -17,7 +17,8 @@ data class ChatConfig(val upright: PopupPlace = PopupPlace(0.02f, 0.6f), val sid
 /** One comment, cut down to what fits into a line. */
 data class ChatLine(val id: String, val name: String, val avatar: String?, val text: String, val stickers: List<String> = emptyList(), val moderator: Boolean = false,
     val userId: String = "", val handle: String? = null, val badges: Badges = Badges(),
-    val vip: Boolean = false, val special: Boolean = false) {
+    val vip: Boolean = false, val special: Boolean = false,
+    val at: Long = 0, val gift: ChatGift? = null) {
     val roles get() = buildList {
         if (special) add(ChatRole.GUEST)
         if (badges.superFan) add(ChatRole.SUPER)
@@ -54,6 +55,8 @@ internal fun visibleName(name: String?): String? = name?.trim()?.takeIf { n ->
         cp !in 0xFE00..0xFE0F && cp != 0x2800 && cp != 0x3164 && cp != 0x115F && cp != 0x1160 }
 }
 
+data class ChatGift(val key: String, val name: String, val image: String?, val count: Long, val repeat: Int, val ended: Boolean)
+
 /** What is on the screen. [folded]: only the bar, which says how many comments are [fresh] since then. */
 data class ChatView(val lines: List<ChatLine> = emptyList(), val folded: Boolean = false, val fresh: Int = 0, val likes: Long? = null, val viewers: Long? = null)
 
@@ -64,32 +67,91 @@ data class ChatView(val lines: List<ChatLine> = emptyList(), val folded: Boolean
 class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
     private val _view = MutableStateFlow(ChatView()); val view: StateFlow<ChatView> = _view
     private var room: String? = null
-    /** Who said what, and when: the same again within a minute is left out. */
-    private val said = LinkedHashMap<String, Long>()
-
     private val seen = LinkedHashSet<String>()
+    private val painted = LinkedHashSet<String>()
+    private var local = 0
+    private var relayed = 0
+    private var duplicate = 0
+    private var commands = 0
+    private var invalid = 0
+    private var displayed = 0
+    @Synchronized fun rendered(ids: List<String>) {
+        for (id in ids) if (id in seen && painted.add(id)) displayed++
+        while (painted.size > 512) painted.remove(painted.first())
+    }
+    @Synchronized fun summary() = "Local $local · peer $relayed · drawn $displayed"
+    @Synchronized fun skipped() = "Duplicate $duplicate · command $commands · invalid $invalid"
+
     @Synchronized fun offer(e: CanonicalEvent) {
         if (e.roomId != room) { clear(); room = e.roomId }
-        val v = _view.value; val counted = v.copy(likes = e.likeTotal ?: v.likes, viewers = e.viewers ?: v.viewers); val line = if (e.type == EventType.CHAT) line(e) else null
-        _view.value = if (line == null) counted else counted.copy(lines = (v.lines + line).takeLast(LINES), fresh = if (v.folded) v.fresh + 1 else 0)
+        val v = _view.value
+        val counted = v.copy(likes = e.likeTotal ?: v.likes, viewers = e.viewers ?: v.viewers)
+        _view.value = append(counted, e, false, true)
     }
+
+    /** A peer can supplement the visible feed but cannot trigger notifications or moderator actions. */
+    @Synchronized fun supplement(roomId: String, events: List<CanonicalEvent>, history: Boolean) {
+        if (room != null && room != roomId) return
+        room = roomId
+        var v = _view.value
+        for (e in events.sortedBy { it.serverTime }) if (e.roomId == roomId) v = append(v, e, true, !history)
+        _view.value = v
+    }
+
+    private fun append(v: ChatView, e: CanonicalEvent, peer: Boolean, fresh: Boolean): ChatView {
+        if (e.type != EventType.CHAT && e.type != EventType.GIFT) return v
+        val item = line(e, peer) ?: return v
+        val g = item.gift
+        if (g != null) {
+            val idx = v.lines.indexOfLast { it.gift?.key == g.key }
+            if (idx >= 0) {
+                val old = v.lines[idx]
+                val prior = old.gift!!
+                val grouped = e.gift?.groupId?.let { it != "0" && it.isNotBlank() } == true
+                val restart = !grouped && (g.repeat < prior.repeat || prior.ended && !(g.ended && g.repeat == prior.repeat))
+                if (item.at < old.at && !grouped) return v
+                if (!restart) {
+                    val next = prior.copy(count = maxOf(prior.count, g.count), repeat = maxOf(prior.repeat, g.repeat),
+                        ended = prior.ended || g.ended, image = prior.image ?: g.image)
+                    return v.copy(lines = v.lines.toMutableList().apply { set(idx, old.copy(gift = next)) })
+                }
+            }
+        }
+        val entries = v.lines + item
+        val lines = (if (fresh) entries else entries.sortedBy { it.at }).takeLast(LINES)
+        return v.copy(lines = lines, fresh = if (v.folded && fresh && item in lines) v.fresh + 1 else v.fresh)
+    }
+
     /** What was said before this app was there, oldest first. Counts as nothing new. */
     @Synchronized fun fill(roomId: String, before: List<CanonicalEvent>, likes: Long? = null, viewers: Long? = null) {
         if (roomId != room) { clear(); room = roomId }; val v = _view.value
-        _view.value = v.copy(lines = (before.mapNotNull(::line) + v.lines).takeLast(LINES), likes = v.likes ?: likes, viewers = v.viewers ?: viewers)
+        _view.value = v.copy(lines = (before.filter { it.roomId == roomId }.mapNotNull { line(it, false) } + v.lines).takeLast(LINES), likes = v.likes ?: likes, viewers = v.viewers ?: viewers)
     }
     @Synchronized fun fold(on: Boolean) { _view.value = _view.value.copy(folded = on, fresh = 0) }
-    @Synchronized fun clear() { room = null; said.clear(); seen.clear(); _view.value = ChatView() }
+    @Synchronized fun clear() { room = null; seen.clear(); painted.clear(); local = 0; relayed = 0; duplicate = 0; commands = 0; invalid = 0; displayed = 0; _view.value = ChatView() }
 
-    private fun line(e: CanonicalEvent): ChatLine? {
-        // Commands are for LiveRelay, not for the streamer.
-        val text = e.text.orEmpty().replace(SPACE, " ").trim(); if (!Highlights.usable(e) || text.startsWith("!") || text.startsWith("！") || PlayerCommands.parse(text).isNotEmpty()) return null
-        val u = e.user!!; val stickers = e.stickers.orEmpty().mapNotNull { it.url }; val now = clock(); said.values.removeAll { now - it > SAME_AGAIN }
-        if (!seen.add(e.key)) return null
-        if (seen.size > 512) seen.remove(seen.first())
-        // Distinct reactions can contain the same emoji or sticker.
-        if (e.stickers.isNullOrEmpty() && text.any(Char::isLetterOrDigit) && !text.contains('\u20E3') && said.put("${u.id}\n${text.lowercase().ifEmpty { stickers.joinToString() }}", now) != null) return null
-        return ChatLine(e.key, visibleName(u.nickname?.replace(SPACE, " ")) ?: visibleName(u.handle) ?: "Someone", u.avatar, text.take(200).dropLastWhile { it.isHighSurrogate() }, stickers.take(3), u.moderator, u.id, u.handle, u.badges)
+    private fun line(e: CanonicalEvent, peer: Boolean): ChatLine? {
+        val u = e.user
+        if (u == null || (e.type == EventType.CHAT && e.text.isNullOrBlank() && e.stickers.isNullOrEmpty())) { invalid++; return null }
+        if (!seen.add(e.key)) { duplicate++; return null }
+        if (seen.size > 2048) seen.remove(seen.first())
+        val text = e.text.orEmpty().replace(SPACE, " ").trim()
+        if (e.type == EventType.CHAT && !eligible(e)) { commands++; return null }
+        val gift = if (e.type == EventType.GIFT) {
+            val g = e.gift ?: return null
+            ChatGift(e.streakKey ?: return null, g.name?.takeIf { it.isNotBlank() } ?: "Gift", g.icon,
+                g.repeatCount.toLong().coerceAtLeast(1) * g.sendSize, g.repeatCount, g.repeatEnd)
+        } else null
+        if (peer) relayed++ else local++
+        return ChatLine(e.key, visibleName(u.nickname?.replace(SPACE, " ")) ?: visibleName(u.handle) ?: "Someone",
+            u.avatar, text.take(200).dropLastWhile { it.isHighSurrogate() }, e.stickers.orEmpty().mapNotNull { it.url }.take(3),
+            u.moderator, u.id, u.handle, u.badges, at = e.serverTime, gift = gift)
     }
-    companion object { const val LINES = 4; const val SAME_AGAIN = 60_000L; private val SPACE = Regex("""\s+""") }
+    companion object {
+        const val LINES = 4
+        private val SPACE = Regex("""\s+""")
+        fun eligible(e: CanonicalEvent) = Highlights.usable(e) &&
+            PlayerCommands.parse(e.text).none { it !is app.liverelay.core.players.PlayerCommand.Unclear }
+    }
+
 }

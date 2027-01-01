@@ -127,13 +127,35 @@ class ScreenChatTest {
         assertEquals(listOf(0L, 20_000L, 40_000L), delays)
     }
 
+    @Test fun `a gift takes one comment slot, a combo changes quantity and peer replay stays silent`() {
+        say(1, "!wow")
+        val user = f.users[2]
+        val first = ev(f.gift(user, SimFactory.ROSE, 1, false, 909))
+        val last = ev(f.gift(user, SimFactory.ROSE, 5, true, 909))
+        chat.offer(first); chat.offer(last); chat.offer(first)
+        assertEquals(2, texts.size)
+        assertEquals("!wow", texts.first())
+        assertEquals(5L, chat.view.value.lines.last().gift?.count)
+        assertEquals(first.key, chat.view.value.lines.last().id)
+        chat.fold(true)
+        val old = ev(f.chat(user, "missed"))
+        chat.supplement("7", listOf(last, old, old), true)
+        chat.offer(old)
+        assertEquals(1, texts.count { it == "missed" })
+        assertEquals(0, chat.view.value.fresh)
+        chat.supplement("9", listOf(old.copy(roomId = "9", key = "wrong")), false)
+        assertEquals(3, texts.size)
+        chat.offer(ev(f.gift(user, SimFactory.ROSE, 1, true, 910)))
+        assertEquals(2, chat.view.value.lines.count { it.gift != null })
+    }
+
     @Test fun `a new comment comes in at the bottom and the topmost goes`() {
         for (i in 1..4) say(i, "nombor $i"); assertEquals(listOf("nombor 1", "nombor 2", "nombor 3", "nombor 4"), texts); say(5, "  dua\n baris "); assertEquals(listOf("nombor 2", "nombor 3", "nombor 4", "dua baris"), texts); now += 3_600_000; assertEquals(4, texts.size, "nothing fades by itself")
         val l = chat.view.value.lines.last(); assertEquals(f.users[5].nickname, l.name); assertFalse(l.moderator); say(7, "aku mod"); assertTrue(chat.view.value.lines.last().moderator)
     }
-    @Test fun `commands and the same comment again within a minute are left out`() {
-        say(1, "gg"); say(1, "GG"); say(2, "gg"); assertEquals(listOf("gg", "gg"), texts); for (c in listOf("!main Akim 737373737 (1234)", "!show 8078", "!hide", "! buang 737373737", "@Akim !main 737373737")) say(3, c); assertEquals(2, texts.size)
-        now += 61_000; say(1, "gg"); assertEquals(3, texts.size); say(4, "", stickers = listOf(1, 2)); assertEquals(2, chat.view.value.lines.last().stickers.size); say(4, "", stickers = listOf(1, 2)); assertEquals(4, texts.size); say(4, "", stickers = listOf(3)); assertEquals(1, chat.view.value.lines.last().stickers.size)
+    @Test fun `only real commands and duplicate event IDs are left out`() {
+        say(1, "gg"); say(1, "GG"); say(2, "gg"); assertEquals(listOf("gg", "GG", "gg"), texts); for (c in listOf("!main Akim 737373737 (1234)", "!show 8078", "!hide", "! buang 737373737", "@Akim !main 737373737")) say(3, c); assertEquals(3, texts.size)
+        now += 61_000; say(1, "gg"); assertEquals(4, texts.size); say(4, "", stickers = listOf(1, 2)); assertEquals(2, chat.view.value.lines.last().stickers.size); say(4, "", stickers = listOf(1, 2)); assertEquals(4, texts.size); say(4, "", stickers = listOf(3)); assertEquals(1, chat.view.value.lines.last().stickers.size)
     }
     @Test fun `folded it counts what is new, and unfolds with the next LIVE`() {
         say(1, "a"); chat.fold(true); say(2, "b"); say(3, "c"); chat.offer(ev(f.like(f.users[1], 5, 7_914))); chat.offer(ev(f.viewers(31))); chat.view.value.let { assertEquals(2, it.fresh); assertEquals(7_914L, it.likes); assertEquals(31L, it.viewers); assertTrue(it.folded); assertEquals(3, it.lines.size) }

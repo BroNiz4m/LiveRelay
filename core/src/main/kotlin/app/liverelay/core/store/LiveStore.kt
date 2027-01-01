@@ -200,13 +200,26 @@ class LiveStore(
         return result.copy(rejected = bad.size)
     }
 
-    private fun reject(e: CanonicalEvent, s: Session): String? {
+    /** Only ordinary text and stickers for the current paired LIVE. No commands or gift accounting. */
+    internal fun restoreComments(id: String, events: List<CanonicalEvent>) {
+        val s = session(id) ?: return
+        val missing = lock.withLock {
+            events.filter { it.type == EventType.CHAT && it.gift == null && it.user != null &&
+                reject(it, s, allowChat = true) == null && app.liverelay.core.alerts.ScreenChat.eligible(it) &&
+                PlayerCommands.parse(it.text).isEmpty() && q.eventIdentity(id, it.key).executeAsOneOrNull() == null }
+        }
+        if (missing.isNotEmpty()) merge(id, missing.map {
+            Incoming(it, LiveJson.encodeToString(CanonicalEvent.serializer(), it), Provenance.PEER)
+        }, null)
+    }
+
+    private fun reject(e: CanonicalEvent, s: Session, allowChat: Boolean = false): String? {
         val g = e.gift
         val earliest = (s.live_started_at ?: (s.first_monitored - 24 * HOUR)) - 5 * 60_000
         return when {
             e.v !in Versions.EVENT_SCHEMA_MIN_READ..Versions.EVENT_SCHEMA -> "VERSION"
             e.roomId != s.room_id -> "WRONG_ROOM"
-            e.type !in EventType.RECOVERABLE -> "TYPE"
+            e.type !in EventType.RECOVERABLE && !(allowChat && e.type == EventType.CHAT) -> "TYPE"
             e.key.length !in 3..80 || !(e.key.startsWith("m:") || e.key.startsWith("f:")) -> "KEY"
             e.serverTime < earliest || e.serverTime > clock() + HOUR -> "TIME"
             e.type == EventType.GIFT && (g == null || e.user == null) -> "GIFT"

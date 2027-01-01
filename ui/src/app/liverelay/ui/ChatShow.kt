@@ -103,6 +103,10 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
         if (space < -1f && (room > 0 || first < lines.size)) break
         first = i
     }
+    if (!still && v?.folded == false) {
+        val app = LocalApp.current
+        LaunchedEffect(lines, first) { app.chatRendered(lines.drop(first).map { it.id }) }
+    }
     Box(modifier.width(ChatGeometry.WIDTH.dp).heightIn(min = (ChatGeometry.ROW * ScreenChat.LINES).dp)) {
         last.value?.let { Lifted(it, c.smoke / 100f, Modifier.onSizeChanged { s -> high = s.height }.graphicsLayer {
             val o = here.value; alpha = o; translationX = -26.dp.toPx() * (1 - o)
@@ -166,14 +170,25 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
                 Text(labels.getValue(role), color = role.tint, style = labelStyle, maxLines = 1, softWrap = false)
             }
         }
+    }.toMutableMap()
+    val gift = l.gift
+    val gold = Color(0xFFFFDA85)
+    if (gift != null) inline["gift"] = InlineTextContent(Placeholder(16.sp, 16.sp, PlaceholderVerticalAlign.TextCenter)) {
+        picture(gift.image)?.let { Image(it, gift.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            ?: Icon(Icons.CardGiftcard, gift.name, Modifier.fillMaxSize(), tint = gold)
     }
     val message = buildAnnotatedString {
         withStyle(SpanStyle(color = ink, fontWeight = FontWeight.ExtraBold)) { append(l.name) }
         roles.forEach { append(" "); appendInlineContent(it.name) }
-        if (l.text.isNotEmpty() || l.stickers.isEmpty()) { append("  "); append(l.text.ifEmpty { "Sticker" }) }
+        if (gift != null) {
+            append("  sent ")
+            appendInlineContent("gift", "gift")
+            append(" " + gift.name.take(30).dropLastWhile { it.isHighSurrogate() })
+            withStyle(SpanStyle(color = gold, fontWeight = FontWeight.ExtraBold)) { append(" ×" + Fmt.n(gift.count)) }
+        } else if (l.text.isNotEmpty() || l.stickers.isEmpty()) { append("  "); append(l.text.ifEmpty { "Sticker" }) }
     }
     Row(modifier.widthIn(max = ChatGeometry.WIDTH.dp).padding(start = ChatGeometry.EDGE.dp, end = 2.dp)
-        .clear(13.dp, smoke).gleam(13.dp).padding(start = 3.dp, end = 11.dp, top = 3.dp, bottom = 3.dp),
+        .clear(13.dp, smoke, if (gift == null) Color.White else gold).gleam(13.dp).padding(start = 3.dp, end = 11.dp, top = 3.dp, bottom = 3.dp),
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Avatar(l.name, l.avatar, 19)
         Text(message, Modifier.weight(1f, false), color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,

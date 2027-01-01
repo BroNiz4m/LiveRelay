@@ -149,6 +149,56 @@ class AppCoreTest {
             phone.disconnect(); phone.monitorState.first { !it.recording }; refused("not recording this LIVE"); phone.peers.stop(); pc.peers.peers.first { l -> l.none { it.online } }; refused("not connected")
             assertEquals(0, pc.production.store.read { it.recentDeliveries(50).executeAsList() }.count { d -> AlertKind.ARRIVALS.none { it.name == d.kind } }, "a highlight is no alert")
         } finally { s.cancel() } } }
+    @Test fun `paired announcements and missing chat on an otherwise connected phone`() = runBlocking<Unit> { withTimeout(40_000) {
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val mobile = SimConnector(0.0, seed = 5)
+            val desktop = SimConnector(0.0, seed = 5)
+            val phone = AppCore(FakePlatform(live = mobile), s).also { it.start() }
+            val pc = AppCore(FakePlatform(live = desktop, name = "windows", isHost = true), s).also { it.start() }
+            phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code())
+            val text = Announcement("Next game at 9 🎮", colour = 2).moved(true, PopupPlace(.3f, .8f))
+            assertFalse(phone.announcement.value.visible)
+            pc.announce(text)
+            phone.announcement.first { it == text }
+            phone.announce(text.copy(enabled = false))
+            val hidden = pc.announcement.first { !it.enabled }
+            assertFalse(hidden.visible)
+            assertEquals(text.text, hidden.text)
+            assertNotEquals(hidden.upright, hidden.sideways)
+            pc.announce(Announcement())
+            phone.announcement.first { it.text.isEmpty() }
+            pc.setChat(true)
+            phone.chatOn.first { it }
+            for (a in listOf(pc, phone)) {
+                a.connect("@streamer")
+                a.monitorState.first { it.phase == Phase.CONNECTED }
+            }
+            pc.peers.peers.first { list -> list.any { it.health?.beat?.chat == ChatState.SHOWN.name } }
+            val f = SimFactory(5, 7_000_000_000_000_000_005L)
+            val plain = f.chat(f.users[187], "hello 🎮")
+            desktop.inject(listOf(plain, f.chat(f.users[187], "hello 🎮"), f.chat(f.users[2], "!show"),
+                f.gift(f.users[23], SimFactory.ROSE, 1, false, 901), f.gift(f.users[23], SimFactory.ROSE, 3, true, 901)))
+            val view = phone.chat.first { v -> v?.lines?.any { it.gift?.count == 3L } == true }!!
+            assertEquals(listOf("hello 🎮", "hello 🎮", ""), view.lines.map { it.text })
+            mobile.inject(listOf(plain))
+            val room = phone.monitorState.value.roomId!!
+            while (phone.production.store.comments(room, 10).size < 2) delay(100)
+            assertEquals(listOf("hello 🎮", "hello 🎮"), phone.production.store.comments(room, 10).map { it.text })
+            assertEquals(3, phone.chat.value!!.lines.size)
+            assertNull(phone.comments.card.value)
+            phone.peers.stop()
+            pc.peers.peers.first { peers -> peers.none { it.online } }
+            desktop.inject(listOf(f.chat(f.users[80], "during gap"), f.gift(f.users[23], SimFactory.ROSE, 4, true, 902)))
+            while (pc.production.store.comments(room, 10).none { it.text == "during gap" }) delay(100)
+            phone.peers.start() // App restarted. Use the stored pairing, without a new invitation.
+            val caughtUp = phone.chat.first { v -> v?.lines?.any { it.gift?.count == 4L } == true }!!
+            assertEquals(1, caughtUp.lines.count { it.text == "during gap" })
+            assertEquals(4, caughtUp.lines.size)
+            assertEquals(1, caughtUp.lines.count { it.gift?.count == 3L })
+        } finally { s.cancel() }
+    } }
+
     @Test fun `the switch on the computer puts comments on the phone, and the computer sees what became of it`() = runBlocking<Unit> { withTimeout(40_000) {
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
             val lp = SimConnector(0.0, seed = 5); val pp = FakePlatform(live = lp, deviceName = "Redmi"); val phone = AppCore(pp, s).also { it.start() }; val pc = AppCore(FakePlatform(live = SimConnector(0.0, seed = 5), name = "windows", isHost = true, deviceName = "MY-PC"), s).also { it.start() }

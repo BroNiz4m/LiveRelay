@@ -1,6 +1,7 @@
 package app.liverelay.core.team
 
 import app.liverelay.core.alerts.LikeGoal
+import app.liverelay.core.alerts.Announcement
 import app.liverelay.core.model.LiveJson
 import app.liverelay.core.players.PlayerState
 import app.liverelay.core.players.Vip
@@ -41,6 +42,12 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private val _vips = MutableStateFlow<List<Vip>>(emptyList()); private val _guests = MutableStateFlow<List<Guest>>(emptyList()); private val _came = MutableStateFlow<Map<String, Came>>(emptyMap())
     private val _revision = MutableStateFlow(0L); private val _chat = MutableStateFlow(false)
     /** Whether the comments stand on the streamer's screen. Both may switch it, and the later one counts. */
+    private val _announcement = MutableStateFlow(Announcement())
+    val announcement: StateFlow<Announcement> = _announcement
+    fun announce(value: Announcement) {
+        require(value.valid())
+        if (value != _announcement.value) change("$SWITCH:$NOTICE" to encode(Announcement.serializer(), value))
+    }
     val chat: StateFlow<Boolean> = _chat
     /** Newest first, with those that have run out. */
     val vips: StateFlow<List<Vip>> = _vips
@@ -74,6 +81,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         _guests.value = read(GUEST, Guest.serializer()).sortedWith(compareByDescending<Guest> { it.addedAt }.thenBy { it.handle })
         _came.value = all.values.filter { it.kind == CAME }.mapNotNull { r -> decode(Came.serializer(), r.body)?.let { r.id to it } }.toMap()
         _goals.value = all.values.filter { it.kind == GOAL }.mapNotNull { r -> decode(GoalRecord.serializer(), r.body)?.let { r.id to it } }.toMap()
+        _announcement.value = decode(Announcement.serializer(), all["$SWITCH:$NOTICE"]?.body)?.takeIf { it.valid() } ?: Announcement()
         _chat.value = decode(SwitchRecord.serializer(), all["$SWITCH:$CHAT"]?.body)?.on == true
         _revision.value++
     }
@@ -133,7 +141,11 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         save(changed)
         store.mergePlayers(good.filter { it.kind == PLAYER }.mapNotNull(::player), !locked)
     }
-    private fun readable(r: Shared) = when (r.kind) { VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); SWITCH -> r.id == CHAT && decode(SwitchRecord.serializer(), r.body) != null; else -> decode(Came.serializer(), r.body)?.at == r.stamp }
+    private fun readable(r: Shared) = when (r.kind) { VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); SWITCH -> when (r.id) {
+        NOTICE -> decode(Announcement.serializer(), r.body)?.valid() == true
+        CHAT -> decode(SwitchRecord.serializer(), r.body) != null
+        else -> false
+    }; else -> decode(Came.serializer(), r.body)?.at == r.stamp }
     private fun player(r: Shared): Player? { val s = decode(Seat.serializer(), r.body) ?: return null; val room = r.id.substringBefore(':')
         if (room.isEmpty() || !room.all(Char::isDigit) || s.game.isBlank() || s.game.length > 40 || s.state !in setOf(PlayerState.WAITING, PlayerState.DONE, PlayerState.REMOVED)) return null
         return Player(store.sessionId(room), s.game, s.name.take(80), s.server?.take(20), s.state, s.pos, s.by?.take(80), s.at, s.done, s.command, s.comment?.take(80), r.stamp) }
@@ -141,5 +153,5 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private fun tidy(): List<String> { val rows = all.values.filter { it.kind == VIP && it.body != null }.mapNotNull { r -> decode(Vip.serializer(), r.body)?.let { r to it } }.sortedWith(compareByDescending<Pair<Shared, Vip>> { it.first.stamp }.thenByDescending { it.first.id })
         val kept = ArrayList<Vip>(); return rows.mapNotNull { (r, v) -> if (kept.none { Vips.same(it, v) }) { kept += v; null } else r.key.also { all[it] = r.copy(stamp = r.stamp + 1, body = null) } } }
 
-    companion object { const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
+    companion object { const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; const val NOTICE = "announcement"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
 }

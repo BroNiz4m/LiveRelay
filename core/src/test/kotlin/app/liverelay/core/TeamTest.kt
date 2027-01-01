@@ -101,8 +101,14 @@ class TeamTest {
     }
     @Test fun `VIPs of version 1_9 are taken over once, and stay after a restart`() = runBlocking<Unit> {
         val file = Files.createTempDirectory("lr-team").toFile().resolve("a.db").path; var s = fileStore(file); s.putSetting("vip_players", """[{"name":"Mei","matches":2,"addedAt":0,"id":"b"},{"gameId":"#5","name":"Old","until":99,"addedAt":7}]""")
-        val b = TeamBook(s, io); assertEquals(listOf("Mei" to "b", "Old" to "g:5"), b.vips.value.map { it.name to it.id }); b.removeVip("b"); b.addGuest("dato.amir"); delay(400); s.close(); s = fileStore(file)
-        val again = TeamBook(s, io); assertEquals(listOf("Old"), again.vips.value.map { it.name }, "not taken over a second time"); assertEquals("dato.amir", again.guests.value.single().handle); assertNotNull(s.setting("vip_players")); s.close()
+        val b = TeamBook(s, io); assertEquals(listOf("Mei" to "b", "Old" to "g:5"), b.vips.value.map { it.name to it.id }); b.removeVip("b"); b.addGuest("dato.amir")
+        val note = Announcement("Next match 🎮", enabled = false, colour = 4, smoke = 50, upright = PopupPlace(.8f, .2f))
+        b.announce(note)
+        assertFailsWith<IllegalArgumentException> { b.announce(note.copy(text = "a".repeat(161))) }
+        assertFailsWith<IllegalArgumentException> { b.announce(note.copy(colour = 5)) }
+        assertFailsWith<IllegalArgumentException> { b.announce(note.copy(upright = PopupPlace(2f, -1f))) }
+        delay(400); s.close(); s = fileStore(file)
+        val again = TeamBook(s, io); assertEquals(note, again.announcement.value); assertEquals(listOf("Old"), again.vips.value.map { it.name }, "not taken over a second time"); assertEquals("dato.amir", again.guests.value.single().handle); assertNotNull(s.setting("vip_players")); s.close()
         val broken = memoryStore(); broken.putSetting("vip_players", "not json"); assertTrue(TeamBook(broken, io).vips.value.isEmpty()); assertEquals("not json", broken.setting("vip_players.unreadable"))
     }
 

@@ -1,6 +1,9 @@
 package app.liverelay.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -160,7 +163,87 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
         CommentsScreen(c, phone, true, Modifier.fillMaxWidth().graphicsLayer { alpha = if (h.enabled && s.alerts.popup.enabled) 1f else 0.55f }, if (host.popups.turns) null else { v -> app.saveChat { it.copy(upright = it.upright.copy(y = v)) } })
         if (h.enabled && s.alerts.popup.enabled) { Dial("Stays", "${h.seconds} s", h.seconds.toFloat(), 4f..20f, 15) { v -> set { it.copy(seconds = Math.round(v)) } }; Btn("Show an example", { app.previewComment() }, enabled = !testing, icon = Icons.PlayArrow) }
         Muted((if (phone) "On the paired computer there is a button for it too. " else "Click the place on the picture. ") + "!\u2060hide takes it away.") } }
-    Grid(listOf(chat, one), 350.dp) }
+    Grid(listOf(chat, one), 350.dp)
+    AnnouncementSettings()
+}
+
+private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D4FF), Color(0xFF88F3BF), Color(0xFFFFA7CF))
+
+@Composable fun AnnouncementBubble(value: Announcement, modifier: Modifier = Modifier) {
+    val scale = value.size.scale
+    Clearly(value.text, modifier.widthIn(max = 320.dp).padding(4.dp)
+        .clear(17.dp, value.smoke / 100f).gleam(17.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+        color = noticeColours[value.colour], style = MaterialTheme.typography.titleSmall.copy(
+            fontSize = (15 * scale).sp, lineHeight = (20 * scale).sp), lines = 12, align = TextAlign.Center)
+}
+
+@Composable private fun AnnouncementSettings() {
+    val app = LocalApp.current
+    val saved by app.announcement.collectAsState()
+    var draft by rememberSaveable(saved.text) { mutableStateOf(saved.text) }
+    var wide by rememberSaveable { mutableStateOf(false) }
+    val pending = saved.copy(text = draft.trim())
+    val edit: @Composable (Modifier) -> Unit = { m ->
+        Panel(m, gap = 12.dp) {
+            Option(Icons.Chat, Hue.GOLD, "Announcement on screen",
+                "Shared with the paired device. Stays on the phone during LIVE until hidden or cleared.", saved.enabled) {
+                app.announce(saved.copy(enabled = it))
+            }
+            Field(draft, { if (it.length <= Announcement.LIMIT) draft = it }, Modifier.fillMaxWidth(),
+                label = "Message · ${draft.length}/${Announcement.LIMIT}", hint = "Type an announcement", lines = 4, wrong = !pending.valid())
+            Row(horizontalArrangement = chips) {
+                Btn(if (saved.enabled) "Show" else "Save hidden", { app.announce(pending) },
+                    primary = true, enabled = pending.valid() && pending.text.isNotEmpty() && pending.text != saved.text)
+                Btn("Clear", { draft = ""; app.announce(saved.copy(text = "")) }, enabled = saved.text.isNotEmpty() || draft.isNotEmpty())
+            }
+            Size(saved.size) { app.announce(saved.copy(size = it)) }
+            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                noticeColours.forEachIndexed { i, color ->
+                    val label = listOf("White", "Gold", "Blue", "Mint", "Pink")[i]
+                    Box(Modifier.size(44.dp).selectable(saved.colour == i, role = Role.RadioButton) {
+                        app.announce(saved.copy(colour = i))
+                    }.semantics { contentDescription = label }.padding(3.dp)
+                        .border(if (saved.colour == i) 3.dp else 1.dp, if (saved.colour == i) C.link else Color.Gray, CircleShape)
+                        .padding(5.dp).background(color, CircleShape))
+                }
+            }
+            Dial("Glass shade", "${saved.smoke}%", saved.smoke.toFloat(), 0f..90f, 17) {
+                app.announce(saved.copy(smoke = Math.round(it)))
+            }
+        }
+    }
+    val place: @Composable (Modifier) -> Unit = { m ->
+        Panel(m, gap = 12.dp) {
+            Text("Preview and position", style = MaterialTheme.typography.titleSmall)
+            Box(Modifier.fillMaxWidth().background(Color(0xFF344458), RoundedCornerShape(18.dp)).padding(8.dp), Alignment.Center) {
+                AnnouncementBubble(pending.copy(text = pending.text.ifEmpty { "Your announcement" }))
+            }
+            Segments(wide, listOf(false to "Portrait", true to "Landscape")) { wide = it }
+            Muted("Tap or drag to move. Each orientation keeps its own position.")
+            var at by remember(wide) { mutableStateOf(saved.place(wide)) }
+            LaunchedEffect(saved.place(wide)) { at = saved.place(wide) }
+            fun put() = app.announce(app.announcement.value.moved(wide, at))
+            Box(Modifier.align(Alignment.CenterHorizontally).heightIn(max = 224.dp)
+                .aspectRatio(if (wide) 16f / 9 else 9f / 16).clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF344458)).padding(6.dp)
+                .pointerInput(wide) { detectTapGestures { p ->
+                    at = PopupPlace((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f)); put()
+                } }.pointerInput(wide) {
+                    detectDragGestures(onDragEnd = { put() }, onDragCancel = { at = app.announcement.value.place(wide) }) { ch, delta ->
+                        ch.consume()
+                        at = PopupPlace((at.x + delta.x / size.width).coerceIn(0f, 1f), (at.y + delta.y / size.height).coerceIn(0f, 1f))
+                    }
+                }) {
+                Box(Modifier.align(androidx.compose.ui.BiasAlignment(at.x * 2 - 1, at.y * 2 - 1))
+                    .size(58.dp, 20.dp).clear(10.dp, .55f), Alignment.Center) {
+                    Text("Aa", color = noticeColours[saved.colour], fontSize = 11.sp, lineHeight = 13.sp)
+                }
+            }
+            Btn("Reset position", { app.announce(saved.moved(wide, Announcement().place(wide))) })
+        }
+    }
+    Grid(listOf(edit, place), 350.dp)
+}
 @Composable private fun Option(icon: ImageVector, hue: Int, title: String, about: String, on: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { HueTile(icon, hue, 40); Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp)); Muted(about) }; Sw(on, change, enabled = enabled, about = title) }
 
 // -------------------------------------------------------------------- appearance and data

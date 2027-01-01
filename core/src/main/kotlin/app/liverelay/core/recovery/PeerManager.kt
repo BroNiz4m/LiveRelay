@@ -1,6 +1,9 @@
 package app.liverelay.core.recovery
 
 import app.liverelay.core.diag.Diagnostics
+import app.liverelay.core.model.CanonicalEvent
+import app.liverelay.core.model.EventType
+import app.liverelay.core.alerts.ScreenChat
 import app.liverelay.core.model.LiveJson
 import app.liverelay.core.model.Versions
 import app.liverelay.core.store.LiveStore
@@ -69,6 +72,7 @@ class PeerManager(
     private val joined: (Invite, String) -> Unit = { _, _ -> },
     /** How often to say that we are here while neither app records. The relay sleeps in between, which costs nothing. */
     private val idleBeatMs: Long = 60_000,
+    private val receiveFeed: ((String, List<CanonicalEvent>, Boolean) -> Unit)? = null,
 ) {
     private val engine = SyncEngine(store)
     private val _peers = MutableStateFlow<List<PeerStatus>>(emptyList())
@@ -83,6 +87,7 @@ class PeerManager(
     val port: Int? get() = server?.localPort
 
     private class Active(val session: PeerSession, val wake: Channel<Unit> = Channel(Channel.CONFLATED), val lock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) { @Volatile var hello: Hello? = null
+        val feed = Channel<Unit>(Channel.CONFLATED)
         val pulse = Channel<Unit>(Channel.CONFLATED); val tell = Channel<Unit>(Channel.CONFLATED)
         /** The newest version of each thing that the other app has, as far as we know. */
         val heard = ConcurrentHashMap<String, Long>(); @Volatile var heardLocked: Boolean? = null; @Volatile var seenAt = 0L }
@@ -107,7 +112,7 @@ class PeerManager(
     private fun update(id: String, f: (PeerStatus) -> PeerStatus) = _peers.update { l -> l.map { if (it.peerId == id) f(it) else it } }
 
     /** Wakes the sync loop, for example right after monitoring reconnected. */
-    fun nudge() = live.values.forEach { it.wake.trySend(Unit) }
+    fun nudge() = live.values.forEach { it.wake.trySend(Unit); it.feed.trySend(Unit) }
     /** Something on the lists that are kept together has changed. */
     fun tell() = live.values.forEach { it.tell.trySend(Unit) }
 
@@ -353,11 +358,24 @@ class PeerManager(
                 "HELLO" -> { m.hello?.let { peerHello.complete(it) }; Msg("HELLO", hello = hello()) }
                 "BEAT" -> { m.beat?.let { b -> val old = _peers.value.find { it.peerId == id }?.health?.beat; update(id) { it.copy(health = PeerHealth(b, clock())) }
                     // Both begin to report often as soon as one of them records, and fetch from each other what the other has.
+                    if (old == null || old.chat != b.chat || old.roomId != b.roomId || old.phase != b.phase) live[id]?.feed?.trySend(Unit)
                     if (old == null || old.recording != b.recording || old.roomId != b.roomId) live[id]?.let { it.wake.trySend(Unit); if (old != null) it.pulse.trySend(Unit) } }; null }
                 "LEASE" -> { val b = beat(); Msg("LEASE", lease = m.lease?.let { leases.answer(it, if (b.connected && !b.updating) b.roomId else null) }) }
                 else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
                     val from = _peers.value.find { it.peerId == id }?.name ?: "a paired app"
                     when (m.t) { "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
+                        "FEED" -> {
+                            val room = m.room ?: return@PeerSession null
+                            if (!host && live[id]?.hello?.overlay == true && currentRoom() == room && m.events != null && m.events.size <= 200) {
+                                val items = m.events.mapNotNull { wire ->
+                                    if (wire.body.length > 16_384) null else runCatching {
+                                        LiveJson.decodeFromString(CanonicalEvent.serializer(), wire.body)
+                                    }.getOrNull()
+                                }
+                                receiveFeed?.invoke(room, items, m.mode == "recent")
+                            }
+                            null
+                        }
                         "GUEST" -> { showGuest(from, m.guest ?: throw PeerError("NO_NAME")); Msg("GUEST") }
                         "TEAM" -> { val x = m.team ?: throw PeerError("NO_RECORDS"); val t = team ?: throw PeerError("UNSUPPORTED"); taken(id, from, x, t); Msg("TEAM", team = TeamMsg(locked = t.locked())) }
                         "SOCIABUZZ" -> { takeSociabuzz(from, m.sociabuzz ?: throw PeerError("NO_SETUP")); Msg("SOCIABUZZ") }; else -> engine.answer(m) } }
@@ -376,7 +394,7 @@ class PeerManager(
             store.update { it.setPeerName(h.name.take(60), id) }; if (store.setting(DEVICE + id) != h.deviceId) store.putSetting(DEVICE + id, h.deviceId)
             // The secret from the pairing works, so the phone has it and the invitation has done its work.
             if (open?.pairId == id) cancelInvite()
-            update(id) { it.copy(online = true, name = h.name.take(60), transport = session.transport, hello = h, problem = null, health = null, team = team != null && h.team >= 1, told = false) }
+            update(id) { it.copy(online = true, name = h.name.take(60), transport = session.transport, hello = h, problem = null, team = team != null && h.team >= 1, told = false) }
             diag.info("recovery", "Connected to ${h.name} ${h.appVersion} over ${session.transport}")
             fun recording() = beat().recording || _peers.value.find { it.peerId == id }?.health?.beat?.recording == true
             // On the same network a silent connection counts as lost after 30 seconds, and a beat costs nothing there.
@@ -387,7 +405,13 @@ class PeerManager(
                 if (h.lives >= 1 && (older || !recording())) { runCatching { past(id, active) }.onSuccess { older = false }.onFailure { e -> if (e is CancellationException) throw e; diag.info("recovery", "Older LIVEs: ${e.message}") } }
                 withTimeoutOrNull(if (recording()) syncMs else Long.MAX_VALUE) { active.wake.receive() } } }
             val lists = launch { if (team != null && h.team >= 1) keepTold(id, active, team) }
-            run.join(); beats.cancel(); syncs.cancel(); lists.cancel()
+            val feed = launch {
+                if (host && h.overlay) {
+                    active.feed.trySend(Unit)
+                    shareFeed(id, active)
+                }
+            }
+            run.join(); feed.cancel(); beats.cancel(); syncs.cancel(); lists.cancel()
         } finally {
             session.close()
             if (live.remove(id, active)) update(id) { it.copy(online = false, transport = null, health = null, syncing = false, team = false, told = false) }
@@ -395,10 +419,61 @@ class PeerManager(
         }
     }
 
+    // No command execution, media playback or notification delivery on this channel.
+    private val buffer = ArrayDeque<CanonicalEvent>()
+    fun forward(e: CanonicalEvent) {
+        if (!host || (e.type != EventType.CHAT && e.type != EventType.GIFT)) return
+        if (e.type == EventType.CHAT && !ScreenChat.eligible(e)) return
+        synchronized(buffer) {
+            if (buffer.lastOrNull()?.roomId != e.roomId) buffer.clear()
+            buffer.addLast(e)
+            if (buffer.size > 200) buffer.removeFirst()
+        }
+        live.values.forEach { it.feed.trySend(Unit) }
+    }
+
+    private suspend fun shareFeed(id: String, a: Active) {
+        var room: String? = null
+        var cursor: String? = null
+        while (true) {
+            a.feed.receive()
+            delay(100)
+            val remote = _peers.value.firstOrNull { it.peerId == id }?.health?.beat
+            val here = currentRoom()
+            if (here == null || remote?.roomId != here || !remote.recording ||
+                remote.chat !in listOf(ChatState.SHOWN.name, ChatState.FOLDED.name)) {
+                room = null
+                continue
+            }
+            val events = synchronized(buffer) { buffer.filter { it.roomId == here } }
+            val index = events.indexOfLast { it.key == cursor }
+            val recent = room != here || (cursor != null && index < 0)
+            val outgoing = if (recent) {
+                val history = try {
+                    store.comments(here, 200).asReversed().filter(ScreenChat::eligible)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    diag.warn("recovery", "Recent comments unavailable: ${e.javaClass.simpleName}")
+                    emptyList()
+                }
+                (history + events).distinctBy { it.key }.sortedBy { it.serverTime }.takeLast(200)
+            } else events.drop(index + 1)
+            val entries = outgoing.mapNotNull { e ->
+                LiveJson.encodeToString(CanonicalEvent.serializer(), e).takeIf { it.length <= 16_384 }?.let { Wire(0, it) }
+            }
+            if (entries.isNotEmpty() && currentRoom() == here) {
+                a.session.send(Msg("FEED", room = here, mode = if (recent) "recent" else "live", events = entries))
+            }
+            room = here
+            cursor = events.lastOrNull()?.key
+        }
+    }
+
     /** Tells the other app everything it has not heard yet, now and after every change. Whatever it does not confirm is told again. */
     private suspend fun keepTold(id: String, a: Active, t: TeamSide) {
         while (true) {
-            val locked = t.locked(); val new = t.records().filter { a.heard[it.key] != it.stamp }
+            val locked = t.locked(); val new = t.records().filter { a.heard[it.key] != it.stamp &&
+                (a.hello?.overlay == true || it.key != "SWITCH:announcement") }
             if (new.isNotEmpty() || a.heardLocked != locked) try {
                 update(id) { it.copy(told = false) }
                 for (part in new.chunked(200).ifEmpty { listOf(emptyList()) }) { val r = a.session.request(Msg("TEAM", team = TeamMsg(part, locked)), 20_000); part.forEach { a.heard[it.key] = it.stamp }; a.heardLocked = locked; r.team?.let { closed(id, a, it.locked) } }
@@ -469,7 +544,7 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1)
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null)
 
     companion object {
         const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SEEN_MS = 300_000L; private const val SHORT: Byte = 2
