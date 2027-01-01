@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong
     val team: Int = 0,
     /** 1: exchanges older LIVEs, and who was seen in them (version 1.11 and later). */
     val lives: Int = 0,
-    /** Real-time comment feed and announcement support, 1.20+. */ val overlay: Boolean = false,
+    /** Real-time comment feed and announcement support, 1.20+. */ val overlay: Boolean = false, val remote: Boolean = false, val hasScreen: Boolean = false,
 )
 @Serializable data class Beat(
     val phase: String, val roomId: String? = null, val connected: Boolean = false, val lastServerTime: Long? = null,
@@ -26,6 +26,8 @@ import java.util.concurrent.atomic.AtomicLong
     /** Where the comments for the streamer's screen are: one of [ChatState]. Only a phone says it, since version 1.17. */
     val chat: String? = null,
     val layout: app.liverelay.core.alerts.OverlayLayout? = null,
+    val screens: List<ScreenRoute> = emptyList(), val overlayIssue: String? = null,
+    val lastComment: String? = null,
 ) {
     /** A LIVE is being recorded, or was until a moment ago. */
     val recording get() = phase in setOf("CONNECTING", "CONNECTED", "RECONNECTING")
@@ -56,7 +58,7 @@ enum class ChatState { SHOWN, FOLDED, WAITING, OFF, FORBIDDEN }
     val t: String, val id: Long = 0, val re: Long = 0, val hello: Hello? = null, val beat: Beat? = null, val room: String? = null, val mode: String? = null,
     val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
     val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null, val team: app.liverelay.core.team.TeamMsg? = null, val guest: GuestAsk? = null,
-    val layoutEdit: app.liverelay.core.alerts.OverlayEdit? = null,
+    val layoutEdit: app.liverelay.core.alerts.OverlayEdit? = null, val control: Control? = null,
     val lives: List<Past>? = null, val seen: List<SeenRow>? = null,
 )
 

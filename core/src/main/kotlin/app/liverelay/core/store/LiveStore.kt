@@ -409,8 +409,6 @@ class LiveStore(
 
     // ---------------------------------------------------------------- players
 
-    /** TikTok usernames that may use the commands without being a moderator. */
-    var helpers: () -> Collection<String> = { emptyList() }
     private val _playersRevision = MutableStateFlow(0L)
     /** Increases when a player list may have changed; much rarer than [revision]. */
     val playersRevision: StateFlow<Long> = _playersRevision
@@ -420,10 +418,10 @@ class LiveStore(
 
     fun forgetIgnored(userId: String) = _ignoredCommands.update { l -> l.filter { it.user.id != userId } }
 
-    /** Moderators by TikTok's own mark, the LIVE's own account, and [helpers]. Never by a display name, which anyone can choose. */
+    /** Moderators by TikTok's own mark, the LIVE's own account, exclusively. Never by a display name, which anyone can choose. */
     private fun mayCommand(u: EventUser, s: Session): Boolean {
         val handle = u.handle?.lowercase()
-        return u.moderator || u.id == s.streamer_user_id || handle != null && (handle == s.streamer_handle.lowercase() || handle in helpers())
+        return u.moderator || u.id == s.streamer_user_id || handle != null && handle == s.streamer_handle.lowercase()
     }
 
     /** [again]: an old comment read once more, which must not bring back old complaints. */
@@ -456,8 +454,8 @@ class LiveStore(
     @Volatile var serverOffset: () -> Long = { 0 }
     private fun serverNow() = clock() + serverOffset()
 
-    /** Written by a moderator, or by somebody the streamer lets act as one. The streamer's own comments do not count. */
-    fun byModerator(e: CanonicalEvent) = e.user?.let { it.moderator || it.handle?.lowercase() in helpers() } == true
+    /** Written by a TikTok moderator. The streamer's own comments do not count. */
+    fun byModerator(e: CanonicalEvent) = e.user?.let { it.moderator } == true
     /** May the writer of this comment use the commands? */
     fun mayCommand(e: CanonicalEvent): Boolean = lock.withLock { q.sessionById(sessionId(e.roomId)).executeAsOneOrNull() }?.let { s -> e.user?.let { mayCommand(it, s) } } == true
     /** What people wrote in this LIVE until [until], newest first. Read in parts, so that new comments never wait for a long look back. */
@@ -511,7 +509,6 @@ class LiveStore(
     fun lastWaiting(): List<Player> = sessions().firstOrNull()?.takeIf { clock() - lastSeen(it) < 24 * HOUR }?.let { s -> players(s.id).filter { it.state == PlayerState.WAITING } }.orEmpty()
     fun bringPlayers(sessionId: String): Int = addPlayers(sessionId, earlierWaiting(sessionId).map { PlayerCommand.Add(it.name, it.game_id, it.server) })
 
-    /** After a helper was allowed: what they had written before counts too. Comments already obeyed change nothing. */
     fun replayCommands(sessionId: String) {
         write {
             val s = q.sessionById(sessionId).executeAsOneOrNull() ?: return@write

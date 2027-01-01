@@ -24,7 +24,7 @@ class AppCoreTest {
         val box = FakeSociabuzz(); override val donations: app.liverelay.core.donations.DonationSource get() = box
         override val relay: RelayDialer? = null; override val updateUrl = ""; override val updateKey = ""
         override val connector = { _: () -> String? -> live }
-        override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, "dev", version).also { open += it }
+        override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, deviceName, version).also { open += it }
         override fun asset(m: Manifest) = m.android; var packed: Map<AlertKind, ByteArray> = emptyMap(); override fun starterSounds() = packed; @Volatile var slow = 20L; val stopped = java.util.concurrent.atomic.AtomicInteger(); val streamed = CopyOnWriteArrayList<String>(); override suspend fun play(job: SoundJob) { played += job; try { delay(slow) } catch (e: CancellationException) { stopped.incrementAndGet(); throw e } }; override suspend fun stream(url: String, volume: Int) { streamed += url; delay(slow) }; override var showsVideo = false; val installs = CopyOnWriteArrayList<String>(); val announced = CopyOnWriteArrayList<String>(); @Volatile var announces = false
         override fun announceUpdate(m: Manifest) = announces.also { if (it) announced += m.version }; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }
     }
@@ -105,7 +105,7 @@ class AppCoreTest {
         assertEquals("Akim" to "is next", shown { true }.news); assertEquals(listOf("737373737"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id })
         a.inject { listOf(chat(users[7], "!main Raj 939393939")) }; assertEquals("Raj" to "is number 2", shown { it.now.size == 2 }.news); a.popups.first { queue(it) == null }; assertEquals(listOf("Akim", "Raj"), ask().now.map { it.name })
         a.setPlayer("737373737", app.liverelay.core.players.PlayerState.DONE); assertEquals("Raj" to "is next", shown { it.now.size == 1 }.news); a.setPlayer("939393939", app.liverelay.core.players.PlayerState.DONE); a.popups.first { queue(it) == null }; a.players.first { it.done.size == 2 && it.waiting.isEmpty() }
-        assertTrue(a.allowHelper("@Sim_User_1")); assertEquals(listOf("111111111"), a.players.first { it.waiting.isNotEmpty() }.waiting.map { it.game_id }); assertFalse(a.allowHelper("not a name")); a.addPlayers(app.liverelay.core.players.PlayerCommands.read("Mei 515151515")); a.players.first { it.waiting.size == 2 }
+        a.addPlayers(app.liverelay.core.players.PlayerCommands.read("Mei 515151515")); a.players.first { it.waiting.size == 1 }
         a.switchMode(Mode.PRODUCTION); assertNull(a.players.first { it.sessionId == null }.sessionId); assertEquals(0, a.production.store.sessions().size); assertTrue(p.played.isEmpty())
         a.saveAlerts { it.copy(player = AlertRule(enabled = false)) }; a.previewAlert(AlertKind.PLAYER); assertEquals(AlertKind.PLAYER, a.popups.first { l -> l.any { it.kind == AlertKind.PLAYER && !it.simulated } }.first { !it.simulated }.kind)
         a.popupsInTheWay.value = true; assertTrue(a.popups.first { it.isEmpty() }.isEmpty()); a.popupsInTheWay.value = false; a.popups.first { it.isNotEmpty() }
@@ -247,8 +247,7 @@ class AppCoreTest {
         live.make { listOf(chat(users[7], "jom semua"), chat(users[30], "hai mod"), chat(users[7], "!main Akim 737373737"), chat(users[7], "!hide"), chat(users[7], "", stickers = listOf(1, 2)), chat(users[31], "", stickers = listOf(3))) }
         fun said(l: List<app.liverelay.core.store.LiveStore.Activity>) = l.map { it.event.text ?: it.event.stickers!!.joinToString { s -> s.id.takeLast(1) } }
         assertEquals(listOf("1, 2", "jom semua"), said(a.moderators.first { it.size == 2 })); assertEquals("https://p16-webcast.tiktokcdn.com/sticker-1.webp", a.moderators.value[0].event.stickers!![0].url)
-        // Somebody the streamer lets act as a moderator counts too, also for what was written before; another LIVE has its own.
-        val name = SimFactory(1).users[30].handle; assertTrue(a.allowHelper(name)); assertEquals(listOf("1, 2", "hai mod", "jom semua"), said(a.moderators.first { it.size == 3 })); live.make { listOf(chat(users[7], "lagi satu")) }; assertEquals("lagi satu", a.moderators.first { it.size == 4 }[0].event.text)
+        live.make { listOf(chat(users[7], "lagi satu")) }; assertEquals("lagi satu", a.moderators.first { it.size == 3 }[0].event.text)
         val old = a.production.store.openSession("7400000000000000009", "earlier"); a.viewing.value = old; assertTrue(a.moderators.first { it.isEmpty() }.isEmpty())
     }
     @Test fun `a comment made of stickers can be highlighted, and a button replaces what is shown at once`() = app { a, _ ->

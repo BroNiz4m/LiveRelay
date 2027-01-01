@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.liverelay.core.alerts.*
 import app.liverelay.core.players.Waiting
+import app.liverelay.core.recovery.Control
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -77,11 +78,9 @@ internal fun OverlayLayout.conflicts(): List<String> {
 
 @Composable fun OverlayControls() {
     val app = LocalApp.current
-    val peers by app.peers.peers.collectAsState()
-    val phones = peers.filter { it.online && it.team && it.health?.beat?.layout != null }
-    var selected by remember { mutableStateOf<String?>(null) }
-    val phone = phones.find { it.peerId == selected } ?: phones.firstOrNull()
-    val local = !app.platform.isHost
+    val target by app.screen.collectAsState()
+    val phone = app.peers.screens.collectAsState().value.firstOrNull { it.target.id == target?.id }
+    val local by app.isStreaming.collectAsState()
     val scope = rememberCoroutineScope()
     val layout = if (local) {
         app.phoneSize.collectAsState().value
@@ -93,21 +92,18 @@ internal fun OverlayLayout.conflicts(): List<String> {
         app.chatOn.collectAsState().value
         app.production.monitor.state.collectAsState().value
         app.phoneLayout()
-    } else phone?.health?.beat?.layout
+    } else phone?.layout
     Panel(Modifier.fillMaxWidth(), gap = 12.dp) {
         Text(if (local) "Overlay layout" else "Remote overlay preview", style = MaterialTheme.typography.titleMedium)
         if (layout == null || layout.width !in 100..10000 || layout.height !in 100..10000 ||
             !layout.layers.keys.containsAll(Layer.entries)) {
-            Muted(if (local) "Waiting for screen dimensions." else "Connect a phone running LiveRelay 1.22.0 or later to manage its overlays here.")
+            Muted(if (local) "Waiting for screen dimensions." else "Check the streaming phone in Pairing. Both devices need LiveRelay 1.23 or later.")
             return@Panel
         }
-        if (!local && phones.size > 1) phones.forEach { p ->
-            Btn(p.name, { selected = p.peerId }, primary = phone == p)
-        }
-        key(phone?.peerId) {
+        key(phone?.target?.id) {
             var error by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
-            Muted((if (local) "This phone" else phone!!.name) + " · ${layout.width} × ${layout.height} dp · " + if (layout.wide) "Landscape" else "Portrait")
+            Muted((if (local) "This phone" else phone!!.target.name) + " · ${layout.width} × ${layout.height} dp · " + if (layout.wide) "Landscape" else "Portrait")
             if (!layout.permitted) Muted("Allow LiveRelay to display over other apps on the phone.")
             OverlayEditor(layout, busy) { edit ->
                 if (!busy) {
@@ -115,7 +111,7 @@ internal fun OverlayLayout.conflicts(): List<String> {
                     scope.launch {
                         try {
                             error = if (local) runCatching { app.editOverlay(edit) }.isFailure
-                                else !app.peers.adjustOverlay(phone!!.peerId, edit)
+                                else runCatching { app.remote(Control(phone!!.target.id, "layout", edit = edit)) }.isFailure
                         } finally { busy = false }
                     }
                 }

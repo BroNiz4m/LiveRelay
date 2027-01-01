@@ -75,6 +75,12 @@ class Monitor(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     /** The device has a network again: do not sit out the rest of the waiting time. Never shortens a wait that a server asked for. */
     fun networkBack() { wake.trySend(Unit) }
+    @Volatile private var connection: Job? = null
+    fun reconnect() {
+        check(state.value.recording) { "No active monitor" }
+        connection?.cancel()
+        networkBack()
+    }
 
     /** Continues after a restart, crash or update if monitoring was running before. */
     fun resumeIfWanted(waitForLive: Boolean = false, restoring: (List<String>) -> Unit = {}): Boolean {
@@ -220,8 +226,10 @@ class Monitor(
         }
         val alive = launch { while (true) { delay(config.aliveMs); span?.let { store.touchSpan(it, serverNow); store.timeoutStreaks(sessionId, serverNow) } } }
         var reason = "DISCONNECT"
+        connection = reader
         try { reader.join() } catch (e: CancellationException) { reason = stopReason; throw e } finally {
             withContext(NonCancellable) {
+                if (connection === reader) connection = null
                 reader.cancelAndJoin(); alive.cancel(); queue.close(); writer.join()
                 span?.let { store.closeSpan(it, serverNow, if (ended == ControlAction.ENDED) "ENDED" else if (ended == ControlAction.SUSPENDED) "SUSPENDED" else reason) }
                 _state.update { it.copy(connectedSince = null) }

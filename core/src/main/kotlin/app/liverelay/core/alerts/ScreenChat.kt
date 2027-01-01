@@ -18,7 +18,11 @@ data class ChatConfig(val upright: PopupPlace = PopupPlace(0.02f, 0.6f), val sid
 data class ChatLine(val id: String, val name: String, val avatar: String?, val text: String, val stickers: List<String> = emptyList(), val moderator: Boolean = false,
     val userId: String = "", val handle: String? = null, val badges: Badges = Badges(),
     val vip: Boolean = false, val special: Boolean = false,
-    val at: Long = 0, val gift: ChatGift? = null, val repetitions: Int = 1) {
+    val at: Long = 0, val gift: ChatGift? = null, val repetitions: Int = 1, val expires: Long = Long.MAX_VALUE) {
+    fun durationMs(): Long {
+        val words = text.split(Regex("\\s+")).count { word -> word.any { it.isLetterOrDigit() } }
+        return when { words <= 3 -> 5000L; words <= 8 -> 7000L; words <= 15 -> 10000L; else -> 12000L }
+    }
     val roles get() = buildList {
         if (special) add(ChatRole.GUEST)
         if (badges.superFan) add(ChatRole.SUPER)
@@ -58,11 +62,11 @@ internal fun visibleName(name: String?): String? = name?.trim()?.takeIf { n ->
 data class ChatGift(val key: String, val name: String, val image: String?, val count: Long, val repeat: Int, val ended: Boolean)
 
 /** What is on the screen. [folded]: only the bar, which says how many comments are [fresh] since then. */
-data class ChatView(val lines: List<ChatLine> = emptyList(), val folded: Boolean = false, val fresh: Int = 0, val likes: Long? = null, val viewers: Long? = null)
+data class ChatView(val lines: List<ChatLine> = emptyList(), val folded: Boolean = false, val fresh: Int = 0, val likes: Long? = null, val viewers: Long? = null, val count: Int = 0)
 
 /**
  * The newest comments of a LIVE, for the streamer who sees a game instead of TikTok. A new one comes in at the bottom and
- * the topmost goes; nothing fades by itself. It listens also while it is not shown, so that it is never empty at first.
+ * the UI expires its two compact rows independently from the anti-spam buffer. It listens also while it is not shown, so that it is never empty at first.
  */
 class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
     private val _view = MutableStateFlow(ChatView()); val view: StateFlow<ChatView> = _view
@@ -77,6 +81,7 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
     private var commands = 0
     private var invalid = 0
     private var displayed = 0
+    @Synchronized fun received(id: String) = id in seen
     @Synchronized fun rendered(ids: List<String>) {
         for (id in ids) if (id in seen && painted.add(id)) displayed++
         while (painted.size > 512) painted.remove(painted.first())
@@ -115,7 +120,7 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
                 if (!restart) {
                     val next = prior.copy(count = maxOf(prior.count, g.count), repeat = maxOf(prior.repeat, g.repeat),
                         ended = prior.ended || g.ended, image = prior.image ?: g.image)
-                    return v.copy(lines = v.lines.toMutableList().apply { set(idx, old.copy(gift = next)) })
+                    return v.copy(lines = v.lines.toMutableList().apply { set(idx, old.copy(gift = next, expires = if (fresh) clock() + item.durationMs() else old.expires)) })
                 }
             }
         }
@@ -131,9 +136,10 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
                 })
             }
         }
-        val entries = v.lines + item
+        val start = if (fresh) clock() else minOf(clock(), item.at)
+        val entries = v.lines + item.copy(expires = start + item.durationMs())
         val lines = (if (fresh) entries else entries.sortedBy { it.at }).fairSlots()
-        return v.copy(lines = lines, fresh = if (v.folded && fresh && item in lines) v.fresh + 1 else v.fresh)
+        return v.copy(lines = lines, count = v.count + 1, fresh = if (v.folded && fresh && lines.any { it.id == item.id }) v.fresh + 1 else v.fresh)
     }
 
     /** What was said before this app was there, oldest first. Counts as nothing new. */

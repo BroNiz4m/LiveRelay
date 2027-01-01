@@ -63,15 +63,14 @@ class PlayersTest {
         // What is copied is read back as exactly this player.
         for (n in listOf("Akim (VIP)", "a,b;c", "!main !buang x", "12345678 Ali", "[TG] Mei", "")) { val c = of("737373737", n)!!; val back = PlayerCommands.parse(c.command).single() as PlayerCommand.Add; assertEquals("737373737", back.gameId, c.command); assertEquals(c.name, back.name, c.command) }
     }
-    @Test fun `only moderators, the owner and allowed helpers are obeyed`() {
-        val s = memoryStore(); val id = s.open(); var allowed = emptyList<String>(); s.helpers = { allowed }
+    @Test fun `only moderators, the owner alone are obeyed`() {
+        val s = memoryStore(); val id = s.open()
         s.say(id, viewer, "!main Viewer 111111111"); s.say(id, viewer.copy(nickname = "MODERATOR"), "!main Fake 222222222"); s.say(id, viewer.copy(handle = viewer.handle, nickname = "streamer"), "!main Fake 333333333"); assertEquals(emptyList(), s.players(id))
         assertEquals(IgnoredCommand.Why.NOT_ALLOWED, s.ignoredCommands.value.single().why)
         s.say(id, mod, "!main Akim 737373737"); s.say(id, owner, "!main Siti 848484848"); s.say(id, SimUser(5, "Streamer", "x"), "!main Raj 939393939"); s.say(id, viewer, "!buang 737373737")
         assertEquals(listOf("Akim" to "737373737", "Siti" to "848484848", "Raj" to "939393939"), s.waiting(id)); assertEquals(mod.nickname, s.players(id).first().added_by)
-        // Allowed later: what this person wrote before counts, everything else stays as it is.
-        s.say(id, mod, "!buang 939393939"); s.setPlayer(id, "848484848", PlayerState.DONE); allowed = listOf(viewer.handle); s.replayCommands(id)
-        assertEquals(listOf("111111111", "222222222", "333333333"), s.waiting(id).map { it.second }, "and the later !buang of the same person counts as well"); assertEquals(listOf("848484848"), s.players(id).filter { it.state == PlayerState.DONE }.map { it.game_id }); assertTrue(s.ignoredCommands.value.isEmpty())
+        s.say(id, mod, "!buang 939393939"); s.setPlayer(id, "848484848", PlayerState.DONE); s.replayCommands(id)
+        assertEquals(listOf("737373737"), s.waiting(id).map { it.second }, "replay must still reject viewer commands")
         val before = s.players(id); s.replayCommands(id); assertEquals(before, s.players(id))
     }
     @Test fun `the same ID is one row, keeps its place and can play again`() {

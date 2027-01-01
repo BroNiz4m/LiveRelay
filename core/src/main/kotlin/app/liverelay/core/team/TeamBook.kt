@@ -43,6 +43,12 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private val _vips = MutableStateFlow<List<Vip>>(emptyList()); private val _guests = MutableStateFlow<List<Guest>>(emptyList()); private val _came = MutableStateFlow<Map<String, Came>>(emptyMap())
     private val _revision = MutableStateFlow(0L); private val _chat = MutableStateFlow(false)
     /** Whether the comments stand on the streamer's screen. Both may switch it, and the later one counts. */
+    private val _screen = MutableStateFlow<ScreenTarget?>(null)
+    val screen: StateFlow<ScreenTarget?> = _screen
+    fun select(value: ScreenTarget, automatic: Boolean = false) {
+        require(value.valid())
+        change("$SWITCH:screen" to encode(ScreenTarget.serializer(), value), at = if (automatic) 1 else 0)
+    }
     private val _announcement = MutableStateFlow(Announcement())
     val announcement: StateFlow<Announcement> = _announcement
     fun announce(value: Announcement) {
@@ -85,13 +91,14 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         _came.value = all.values.filter { it.kind == CAME }.mapNotNull { r -> decode(Came.serializer(), r.body)?.let { r.id to it } }.toMap()
         _goals.value = all.values.filter { it.kind == GOAL }.mapNotNull { r -> decode(GoalRecord.serializer(), r.body)?.let { r.id to it } }.toMap()
         _announcement.value = decode(Announcement.serializer(), all["$SWITCH:$NOTICE"]?.body)?.takeIf { it.valid() } ?: Announcement()
+        _screen.value = decode(ScreenTarget.serializer(), all["$SWITCH:screen"]?.body)?.takeIf { it.valid() }
         _chat.value = decode(SwitchRecord.serializer(), all["$SWITCH:$CHAT"]?.body)?.on == true
         _revision.value++
     }
 
     /** In memory at once, in the database a moment later. Whichever write comes last stores the newest state. */
     private fun change(vararg to: Pair<String, String?>, at: Long = 0) { synchronized(this) {
-        for ((key, body) in to) { val old = all[key]; if (old?.body == body) continue; val now = if (at > 0) at else store.clock(); all[key] = Shared(key.substringBefore(':'), key.substringAfter(':'), maxOf(now, (old?.stamp ?: 0) + 1), body) }; publish() }
+        for ((key, body) in to) { val old = all[key]; if (old?.body == body && !(key == "$SWITCH:screen" && old?.stamp == 1L && at == 0L)) continue; val now = if (at > 0) at else store.clock(); all[key] = Shared(key.substringBefore(':'), key.substringAfter(':'), maxOf(now, (old?.stamp ?: 0) + 1), body) }; publish() }
         save(to.map { it.first }) }
     private val writing = Any()
     private fun save(keys: Collection<String>) { if (keys.isEmpty()) return; scope.launch(Dispatchers.IO) { synchronized(writing) { val rows = synchronized(this@TeamBook) { keys.mapNotNull { all[it] } }; store.update { q -> rows.forEach { q.putShared(it.kind, it.id, it.body, it.stamp) } } } } }
@@ -145,6 +152,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         store.mergePlayers(good.filter { it.kind == PLAYER }.mapNotNull(::player), !locked)
     }
     private fun readable(r: Shared) = when (r.kind) { VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); SWITCH -> when (r.id) {
+        "screen" -> decode(ScreenTarget.serializer(), r.body)?.valid() == true
         NOTICE -> decode(Announcement.serializer(), r.body)?.valid() == true
         CHAT -> decode(SwitchRecord.serializer(), r.body) != null
         else -> false
@@ -157,4 +165,9 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         val kept = ArrayList<Vip>(); return rows.mapNotNull { (r, v) -> if (kept.none { Vips.same(it, v) }) { kept += v; null } else r.key.also { all[it] = r.copy(stamp = r.stamp + 1, body = null) } } }
 
     companion object { const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; const val NOTICE = "announcement"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
+}
+
+@kotlinx.serialization.Serializable
+data class ScreenTarget(val id: String, val name: String) {
+    fun valid() = id.length in 1..100 && name.length in 1..60
 }

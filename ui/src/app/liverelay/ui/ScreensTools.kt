@@ -102,6 +102,7 @@ private val chips = Arrangement.spacedBy(8.dp)
     if (!host.isPhone && one != null) Top { Lamp(if (one.online) C.good else C.offText, 9); Text(if (one.online) "Connected" else "Not connected", Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) }
     Page {
         Together(one, settings.relayUrl.isNotBlank() || host.isPhone)
+        StreamingDevice()
         Two({ Panel(gap = 8.dp) { Head(if (host.isPhone) "Your moderator" else "Pair a phone", Icons.Link, Hue.BLUE); if (host.isPhone) Waiting { pairing = true } else Inviting { pairing = true } }
         Column { if (peers.isNotEmpty()) Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { HueTile(if (host.isPhone) Icons.Computer else Icons.Phone, if (p.online) Hue.GREEN else Hue.BLUE, 40); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall); Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }

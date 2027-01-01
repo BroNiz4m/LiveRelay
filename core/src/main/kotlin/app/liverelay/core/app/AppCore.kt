@@ -78,7 +78,6 @@ data class AppSettings(
     /** Somebody has opened a card, or does not want to be told that it can be opened. */
     val cardHintOff: Boolean = false,
     /** TikTok usernames that may use the player commands without being a moderator. */
-    val playerHelpers: List<String> = emptyList(),
     val look: Look = Look.LIGHT,
     /** On the streamer's phone: the paired computer may only look at Players, VIPs and special guests. */
     val listsLocked: Boolean = false,
@@ -126,7 +125,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     private val bg = CoroutineScope(scope.coroutineContext + Dispatchers.Default + guard)
 
     inner class Lane(val mode: Mode, val connector: LiveConnector, val store: LiveStore, val diag: Diagnostics) {
-        init { store.helpers = { settings.value.playerHelpers }; store.serverOffset = { monitor.state.value.serverOffset } }
+        init { store.serverOffset = { monitor.state.value.serverOffset } }
         val monitor: Monitor = Monitor(store, connector, bg, diag)
         internal val watch = if (mode != Mode.PRODUCTION) GuestWatch() else GuestWatch(store.setting(GUESTS_TOLD)?.let { runCatching { LiveJson.decodeFromString(TOLD_AT, it) }.getOrNull() }.orEmpty()) { store.putSetting(GUESTS_TOLD, LiveJson.encodeToString(TOLD_AT, it)) }
         val alerts = AlertEngine(AlertConfig(), slots = ::places, followedBefore = store::followedBefore, quiet = { _donation.value == null }) { kind, key, outcome, detail -> log(key, kind, outcome, detail) }
@@ -199,7 +198,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     @Volatile private var updating = false
 
     val peers: PeerManager = PeerManager(production.store, platform.isHost, platform.deviceName, platform.name, diag, bg, ::beat, { production.monitor.state.value.roomId }, platform.relay, showComment = ::commentFrom, showDonation = ::donationFrom, takeSociabuzz = ::sociabuzzFrom,
-        team = TeamSide(team::records, { !platform.isHost && settings.value.listsLocked }, { _, records -> team.take(records, !platform.isHost && settings.value.listsLocked) }), adjust = ::editOverlay, showGuest = ::guestFrom, receiveFeed = ::receiveFeed, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
+        team = TeamSide(team::records, { isScreen() && settings.value.listsLocked }, { _, records -> team.take(records, isScreen() && settings.value.listsLocked) }), adjust = ::editOverlay, showGuest = ::guestFrom, receiveFeed = ::receiveFeed, recovered = ::recovered, joined = { i, _ -> if (settings.value.relayUrl.isBlank()) saveSettings { it.copy(relayUrl = i.relay) }; notice.value = Notice("The two devices are paired") })
 
     // ------------------------------------------------------------------ while this app was away
 
@@ -240,19 +239,81 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     // ------------------------------------------------------------------ comments on the screen
 
     /** The switch that both apps share: comments above the game on the streamer's phone. */
+    val screen = team.screen
+    val self = ScreenTarget(production.store.deviceId, platform.deviceName.take(60).ifBlank { "Phone" })
+    fun isScreen() = !platform.isHost && (screen.value?.id ?: self.id) == self.id
+    val isStreaming = screen.map { isScreen() }.stateIn(bg, SharingStarted.Eagerly, isScreen())
+    fun selectScreen(phone: ScreenTarget) {
+        if ((!platform.isHost && phone == self) || peers.screens.value.any { it.target == phone }) team.select(phone)
+    }
+    val overlayIssue = MutableStateFlow<String?>(null)
+    val refreshOverlay = MutableStateFlow(0)
+    val muted = MutableStateFlow(false)
+    private val remoteSounds = RemoteSounds(platform, library, ::saveAlerts, { settings.value.alerts }, muted, speaker) {
+        sounds.value = library.list()
+    }
+
+    suspend fun remote(c: Control): Control {
+        if (c.target != screen.value?.id) throw PeerError("Streaming device changed")
+        return if (isScreen()) handleRemote(c) else peers.control(c)
+    }
+    suspend fun sendSound(id: String, k: AlertKind, name: String, file: File) =
+        remoteSounds.send(id, k, name, file, ::remote)
+
+    private suspend fun handleRemote(c: Control): Control {
+        if (!isScreen() || c.target != self.id) throw PeerError("Streaming device changed")
+        val monitor = production.monitor
+        when (c.action) {
+            "highlight" -> commentFrom("Moderator", c.comment ?: throw PeerError("Missing comment"))
+            "layout" -> editOverlay(c.edit ?: throw PeerError("Missing edit"))
+            "refresh", "sync" -> {
+                val room = monitor.state.value.roomId ?: throw PeerError("No LIVE")
+                if (c.action == "sync") {
+                    peers.syncNow(room)
+                    try { peers.requestFeed(room) } catch (_: PeerError) { /* log can outlive the live feed */ }
+                } else peers.requestFeed(room)
+            }
+            "restart" -> {
+                if (!platform.popupsSeen) throw PeerError("Allow overlays on the phone")
+                refreshOverlay.update { it + 1 }
+            }
+            "reset" -> {
+                val wide = phoneLayout()?.wide ?: throw PeerError("Screen unavailable")
+                editOverlay(OverlayEdit(Layer.CHAT, wide, position = ChatConfig().place(wide)))
+            }
+            "reconnect" -> monitor.reconnect()
+            else -> return remoteSounds.apply(c, ::isScreen)
+        }
+        peers.beatNow()
+        return Control(self.id, "ok")
+    }
+
     val announcement = team.announcement
     fun announce(value: Announcement) = team.announce(value)
     fun moveAnnouncement(drag: AnnouncementDrag) = team.moveAnnouncement(drag)
     // The queue uses the recording session, never the past session open on the dashboard.
     val queuePlayers = MutableStateFlow<List<Waiting>>(emptyList())
     private val queueRoom = MutableStateFlow<String?>(null)
-    val queueVisible = queueRoom.map { it != null }.stateIn(bg, SharingStarted.Eagerly, false)
+    val queueVisible = combine(queueRoom, isStreaming) { room, active -> room != null && active }.stateIn(bg, SharingStarted.Eagerly, false)
     private var queueTimer: Job? = null
+
+    private var answeredRoom: String? = null
+    private var answeredAt = 0L
+    @Synchronized private fun answerQuestion(room: String, now: Long) {
+        if (!isScreen() || queueRoom.value != null || production.monitor.state.value.roomId != room ||
+            (answeredRoom == room && now - answeredAt < 60_000)) return
+        answeredRoom = room
+        answeredAt = now
+        displayQueue(QueueRequest.TIMED)
+    }
 
     @Synchronized fun displayQueue(request: QueueRequest) {
         val m = production.monitor.state.value
-        if (request != QueueRequest.HIDE && (!m.recording || m.roomId == null)) return
+        if (request != QueueRequest.HIDE && (!isScreen() || !m.recording || m.roomId == null)) return
+        if (request == QueueRequest.TIMED && queueRoom.value != null && queueTimer == null) return
+        if (request != QueueRequest.HIDE) production.alerts.queue(PlayerQueue(emptyList()), m.roomId!!)
         queueTimer?.cancel()
+        queueTimer = null
         queueRoom.value = m.roomId.takeUnless { request == QueueRequest.HIDE }
         if (request == QueueRequest.TIMED) queueTimer = bg.launch {
             delay(10_000)
@@ -284,6 +345,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
 
     @Synchronized fun editOverlay(e: OverlayEdit) {
+        if (!isScreen()) throw PeerError("Wrong phone")
         val layout = phoneLayout() ?: throw PeerError("OFF")
         if (!e.valid() || e.position != null && e.wide != layout.wide) throw PeerError("STALE")
         val original = layout.layers.getValue(e.layer)
@@ -340,19 +402,18 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
                 var seq = 0L
                 val lines = ArrayList<ChatLine>()
                 val gifts = HashMap<String, Int>()
+                var previousRoles: Triple<*, *, *>? = null
                 emit(emptyList<ChatLine>())
-                l.store.revision.collect {
-                    var changed = false
+                combine(l.store.revision, activeChatVips, guests, came) { _, vip, g, seen -> Triple(vip, g, seen) }.collect { roles ->
+                    val (active, currentGuests, currentCame) = roles
+                    var changed = roles != previousRoles
+                    previousRoles = roles
                     do {
                         val page = l.store.fullChatAfter(id, seq)
                         seq = page.lastOrNull()?.first ?: seq
                         val events = page.mapNotNull { (_, e) -> ScreenChat.historyLine(e)?.let { e to it } }
-                        val raw = events.map { it.second }
-                        val batch = if (l === production) badges.apply(raw, vips.value.filter { it.active(System.currentTimeMillis()) }) else raw
-                        val known = came.value
-                        val special = guests.value
-                        for ((i, row) in batch.withIndex()) {
-                            val r = row.copy(special = special.any { g -> g.handle.equals(row.handle, true) || known[g.handle]?.userId == row.userId })
+                        for ((i, pair) in events.withIndex()) {
+                            val r = pair.second
                             val key = r.gift?.key
                             val index = key?.let { gifts[it] }
                             val prior = index?.let { lines[it].gift }
@@ -369,7 +430,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
                         }
                         currentCoroutineContext().ensureActive()
                     } while (page.size == 256)
-                    if (changed) emit(lines.toList())
+                    if (changed && lines.isNotEmpty()) {
+                        val mapped = if (l === production) badges.apply(lines, active) else lines
+                        val handles = currentGuests.mapTo(hashSetOf()) { it.handle.lowercase() }
+                        val ids = currentGuests.mapNotNullTo(hashSetOf()) { currentCame[it.handle]?.userId }
+                        emit(mapped.map { row -> row.copy(special = row.handle?.lowercase() in handles || row.userId in ids) })
+                    }
                     delay(300)
                 }
             }
@@ -383,7 +449,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     private fun receiveFeed(room: String, events: List<CanonicalEvent>, history: Boolean) {
         val m = production.monitor.state.value
         val id = m.sessionId ?: return
-        if (platform.isHost || !chatOn.value || !m.recording || room != m.roomId) return
+        if (!isScreen() || !chatOn.value || !m.recording || room != m.roomId) return
         val now = production.monitor.serverNow
         val items = events.filter { e ->
             e.roomId == room && e.serverTime in (now - 600_000)..(now + 30_000) &&
@@ -438,7 +504,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             }
         }.onFailure { diag.warn("alerts", "Restore comments: ${it.javaClass.simpleName}") }
     }
-    private val chatFrom: StateFlow<ScreenChat?> = combine(chatTrial, team.chat, chatLive, simState.flatMapLatest { l -> l?.monitor?.state?.map { if (it.recording) l else null } ?: flowOf(null) }.distinctUntilChanged()) { test, on, live, sim ->
+    private val chatFrom: StateFlow<ScreenChat?> = combine(chatTrial, team.chat.combine(isStreaming) { on, active -> on && active }, chatLive, simState.flatMapLatest { l -> l?.monitor?.state?.map { if (it.recording) l else null } ?: flowOf(null) }.distinctUntilChanged()) { test, on, live, sim ->
         test ?: if (platform.isHost || !on) null else sim?.chat ?: production.chat.takeIf { live } }.stateIn(bg, SharingStarted.Eagerly, null)
     /** What stands on this screen. Null: nothing, because it is switched off, no LIVE is recorded, or this is not the streamer's phone. */
     private val activeChatVips = vips.flatMapLatest { list ->
@@ -468,7 +534,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val next = f(it.chat)
         it.copy(chat = if (it.overlays.chatLocked) next.copy(upright = it.chat.upright, sideways = it.chat.sideways) else next)
     }
-    private fun chatState() = if (platform.isHost) null else (if (!chatOn.value) ChatState.OFF else if (!platform.popupsSeen) ChatState.FORBIDDEN else if (!production.monitor.state.value.recording) ChatState.WAITING else if (production.chat.view.value.folded) ChatState.FOLDED else ChatState.SHOWN).name
+    fun chatState() = if (!isScreen()) null else (if (!chatOn.value) ChatState.OFF else if (!platform.popupsSeen) ChatState.FORBIDDEN else if (!production.monitor.state.value.recording) ChatState.WAITING else if (production.chat.view.value.folded) ChatState.FOLDED else ChatState.SHOWN).name
     /** Switched on again, or a new LIVE: they come out in full, and with what was said a moment ago. */
     private suspend fun followChat() = coroutineScope {
         launch { chatOn.collect { on -> if (on) { production.chat.fold(false); simLane?.chat?.fold(false) }; peers.beatNow() } }
@@ -504,7 +570,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         if (found == null) return
         val on = showsComments(l.mode)
         l.store.update { it.insertDelivery(l.monitor.state.value.sessionId, e.key, "COMMENT", (if (on) AlertOutcome.SHOWN else AlertOutcome.SUPPRESSED_DISABLED).name, l.store.clock(), null) }
-        if (on) showComment(found, l.mode == Mode.SIMULATION)
+        if (on && (l !== production || isScreen())) showComment(found, l.mode == Mode.SIMULATION)
     }
     private fun showsComments(m: Mode): Boolean { val s = settings.value; return s.alerts.comment.enabled && s.alerts.popup.enabled && if (m == Mode.SIMULATION) s.simulationAlerts else s.alertsOnThisDevice && s.alerts.enabled }
     /**
@@ -514,8 +580,16 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     fun highlight(e: CanonicalEvent) = bg.launch {
         val l = lane.value
         // The streamer's own phone: what is pressed here belongs on this screen.
-        if (!platform.isHost && platform.popupsSeen && showsComments(l.mode)) { _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis()); showComment(e, l.mode == Mode.SIMULATION, true); notice.value = Notice("Shown on this phone"); return@launch }
-        val asked = if (l.mode == Mode.PRODUCTION) peers.show(CommentAsk(e.roomId, e.key, e.user?.nickname ?: e.user?.handle, e.user?.avatar, e.text.orEmpty(), e.stickers.orEmpty().mapNotNull { it.url })) else emptyList(); val there = asked.filter { it.second == null }.map { it.first }
+        if (isScreen() && platform.popupsSeen && showsComments(l.mode)) { _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis()); showComment(e, l.mode == Mode.SIMULATION, true); notice.value = Notice("Shown on this phone"); return@launch }
+        val target = screen.value
+        val ask = CommentAsk(e.roomId, e.key, e.user?.nickname ?: e.user?.handle, e.user?.avatar, e.text.orEmpty(), e.stickers.orEmpty().mapNotNull { it.url })
+        val asked = when {
+            l.mode != Mode.PRODUCTION -> emptyList()
+            target == null -> if (peers.peers.value.count { it.online } == 1) peers.show(ask) else emptyList()
+            isScreen() || peers.peers.value.none { it.online } -> emptyList()
+            else -> listOf(target.name to runCatching { remote(Control(target.id, "highlight", comment = ask)) }.exceptionOrNull()?.message)
+        }
+        val there = asked.filter { it.second == null }.map { it.first }
         if (there.isEmpty()) { val away = peers.peers.value.firstOrNull { !it.online }?.name.takeIf { l.mode == Mode.PRODUCTION && asked.isEmpty() }
             highlighting.value = ByCode(e, if (showsComments(l.mode)) null else asked.firstOrNull()?.let { (name, why) -> explainComment(name, why!!) } ?: away?.let { "$it is not connected, so the comment has to go through the chat." }); return@launch }
         highlighting.value = null; _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis())
@@ -525,6 +599,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         "UNSUPPORTED" -> "$name needs the newest LiveRelay before a comment can go there directly."; else -> "$name did not answer, so the comment has to go through the chat." }
     /** A paired app wants a comment on this screen. Being paired is the permission; the switch for highlighted comments turns this off too. */
     private fun commentFrom(name: String, c: CommentAsk) {
+        if (!isScreen()) throw PeerError("OFF")
         if (production.monitor.state.value.roomId != c.roomId) throw PeerError("OTHER_LIVE")
         if (!showsComments(Mode.PRODUCTION)) throw PeerError("OFF"); if (!platform.popupsSeen) throw PeerError("NO_PERMISSION")
         // Our own copy when there is one. This connection may have missed the comment, so the other app sends it along.
@@ -581,8 +656,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             val stay = launch { delay(look.seconds.coerceIn(3, 30).let { if (inLine.get() >= 3) minOf(it, 5) else it } * 1000L) }
             if (video != null) { val over = CompletableDeferred<Unit>(); videoOver = over; withTimeoutOrNull(LONGEST_VIDEO) { over.await() }; stay.cancel() }
             else {
-                if (r.sound.isNotEmpty() || r.vibrate) play(30_000) { if (r.sound.isNotEmpty() && !library.exists(r.sound)) error("the sound file is missing"); platform.play(SoundJob(AlertKind.DONATION, r.sound, r.volume, r.vibrate, d.key)) }
-                if (look.voice) media.firstOrNull { it.kind == DonationMedia.VOICE }?.let { play(LONGEST_VOICE) { platform.stream(it.url, r.volume) } }
+                if (!muted.value && (r.sound.isNotEmpty() || r.vibrate)) play(30_000) { if (r.sound.isNotEmpty() && !library.exists(r.sound)) error("the sound file is missing"); platform.play(SoundJob(AlertKind.DONATION, r.sound, r.volume, r.vibrate, d.key)) }
+                if (look.voice && !muted.value) media.firstOrNull { it.kind == DonationMedia.VOICE }?.let { play(LONGEST_VOICE) { platform.stream(it.url, r.volume) } }
             }
             stay.join()
         } finally { _donation.value = null; announcing.value = null; videoOver = null; peers.beatNow()
@@ -716,7 +791,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
     private fun PlayerList.queue() = waiting.map { Waiting(it.game_id, it.displayName, it.game_id in vips) }
     /** What moderators wrote in the LIVE on screen, newest first, without commands. Followed only while somebody looks. */
-    val moderators: StateFlow<List<LiveStore.Activity>> = combine(laneFlow, viewing, settings.map { it.playerHelpers }.distinctUntilChanged()) { l, v, _ -> l to v }.flatMapLatest { (l, v) -> flow {
+    val moderators: StateFlow<List<LiveStore.Activity>> = combine(laneFlow, viewing) { l, v -> l to v }.flatMapLatest { (l, v) -> flow {
         var id: String? = null; var seq = 0L; val found = ArrayDeque<LiveStore.Activity>(); emit(emptyList())
         combine(l.store.revision, l.current()) { _, _ -> }.conflate().collect {
             val now = shown(l, v); var new = now != id; if (new) { id = now; seq = 0; found.clear() }
@@ -731,12 +806,6 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     fun setPlayer(gameId: String, state: String) = changePlayers { s, id -> s.setPlayer(id, gameId, state) }
     fun addPlayers(new: List<PlayerCommand.Add>) = changePlayers { s, id -> s.addPlayers(id, new) }
     fun bringPlayers() = changePlayers { s, id -> s.bringPlayers(id) }
-    /** Lets somebody without TikTok's moderator mark use the commands, also for what they wrote earlier in this LIVE. */
-    fun allowHelper(username: String): Boolean {
-        val name = Monitor.cleanUsername(username) ?: return false
-        saveSettings { it.copy(playerHelpers = (it.playerHelpers + name).distinct()) }; onPlayers { s, id -> s.replayCommands(id) }; return true
-    }
-    fun removeHelper(username: String) = saveSettings { it.copy(playerHelpers = it.playerHelpers - username) }
 
     /** Keeps the clock and coverage moving while nothing happens. */
     private fun ticker() = flow { while (true) { emit(Unit); delay(1_000) } }
@@ -758,6 +827,38 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         diag.info("app", "LiveRelay ${platform.version} started on ${platform.name}")
         val update = Updater.afterRestart(production.store)
         update?.let { (p, ok) -> notice.value = if (ok) Notice("Updated to ${platform.version}") else Notice("The update to ${p.to} was not installed. Version ${platform.version} is still running.", true); diag.info("update", "Update ${p.from} -> ${p.to}: ${if (ok) "installed" else "not installed"}") }
+        peers.hasScreen = { screen.value != null }
+        peers.onControl = ::handleRemote
+        peers.trackScreens()
+        if (!platform.isHost) bg.launch {
+            // Compare actual comment IDs for this LIVE. Silence alone never means a fault.
+            while (isActive) {
+                delay(7000)
+                val m = production.monitor.state.value
+                val room = m.roomId ?: continue
+                if (!isScreen() || !chatOn.value || !m.recording) continue
+                val missing = peers.peers.value.mapNotNull { it.health?.beat?.takeIf { b -> b.roomId == room && b.recording }?.lastComment }
+                    .firstOrNull { !production.chat.received(it) } ?: continue
+                delay(2000)
+                if (production.monitor.state.value.roomId == room && !production.chat.received(missing)) {
+                    runCatching { peers.requestFeed(room) }
+                    delay(20000)
+                }
+            }
+        }
+        if (platform.isHost) bg.launch {
+            peers.peers.collect { list ->
+                if (screen.value == null) {
+                    val phone = list.firstOrNull { it.online && it.hello?.platform == "android" && it.hello?.remote == true }
+                    if (phone != null && phone.hello?.hasScreen == false) team.select(ScreenTarget(phone.hello!!.deviceId, phone.name), automatic = true)
+                }
+            }
+        }
+        bg.launch { screen.collect {
+            if (!isScreen()) { displayQueue(QueueRequest.HIDE); comments.close(); muted.value = false }
+            peers.beatNow()
+        } }
+        bg.launch { overlayIssue.collect { peers.beatNow() } }
         watchLayout()
         attachAlerts(production); bg.launch { perform(trial, null) }; bg.launch { takeTurns() }
         bg.launch { settings.collect { s -> production.alerts.configure(s.alerts.copy(enabled = s.alerts.enabled && s.alertsOnThisDevice)); simLane?.alerts?.configure(s.alerts.copy(enabled = s.simulationAlerts)) } }
@@ -789,9 +890,10 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         diag.info("update", "Told the backup app that monitoring is back")
     }
 
+    @Volatile private var lastComment: Pair<String, String>? = null
     internal fun beat(): Beat {
         val s = production.monitor.state.value
-        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value, chatState(), if (platform.isHost) null else phoneLayout())
+        return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value, chatState(), if (platform.isHost) null else phoneLayout(), overlayIssue = overlayIssue.value, lastComment = lastComment?.takeIf { it.first == s.roomId }?.second)
     }
     @Volatile private var previousExit: String? = null
     @Volatile private var lastArrival: String? = null
@@ -856,14 +958,21 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         launch(Dispatchers.IO) { val watch = QueueWatch(); combine(l.store.playersRevision, l.current(), team.vips) { _, now, vips -> now to vips }.conflate().collect { (now, vips) -> val (id, recording) = now; runCatching {
             val p = if (id != null && recording) roster(l, id, vips) else null; val m = l.monitor.state.value
             if (l === production && !platform.isHost) queuePlayers.value = p?.queue().orEmpty()
-            watch.look(id.takeIf { p != null }, p?.let { it.waiting + it.done }.orEmpty(), p?.queue().orEmpty(), System.currentTimeMillis() + m.serverOffset)?.let { (q, tell) -> m.roomId?.let { l.alerts.queue(q, it, tell = tell) } } }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } } }
+            watch.look(id.takeIf { p != null }, p?.let { it.waiting + it.done }.orEmpty(), p?.queue().orEmpty(), System.currentTimeMillis() + m.serverOffset)?.let { (q, tell) -> m.roomId?.let { if (l !== production || queueRoom.value == null && isScreen()) l.alerts.queue(q, it, tell = tell) } } }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } } }
         val questions = kotlinx.coroutines.channels.Channel<CanonicalEvent>(kotlinx.coroutines.channels.Channel.CONFLATED)
-        launch(Dispatchers.IO) { for (e in questions) runCatching { l.alerts.queueAsked(PlayerQueue(roster(l, l.store.sessionId(e.roomId), team.vips.value).queue()), e.roomId, e.key) }.onFailure { diag.warn("alerts", "Player queue: ${it.javaClass.simpleName} ${it.message}") } }
+        launch(Dispatchers.IO) {
+            for (e in questions) runCatching {
+                val waiting = roster(l, l.store.sessionId(e.roomId), team.vips.value).queue()
+                if (l !== production) l.alerts.queueAsked(PlayerQueue(waiting), e.roomId, e.key)
+                else if (waiting.isNotEmpty()) answerQuestion(e.roomId, System.currentTimeMillis())
+            }.onFailure { diag.warn("alerts", "Player queue: ${it.message}") }
+        }
         l.monitor.live.collect { e -> guest(l, e); l.alerts.offer(e); if (l.firsts.see(e)) soon.trySend(Unit); l.chat.offer(e); if (l === production && platform.isHost) peers.forward(e); e.likeTotal?.let { l.alerts.likes(it, e.roomId) }; if (e.type == EventType.CHAT) {
+            if (l === production && ScreenChat.eligible(e)) lastComment = e.roomId to e.key
             val request = QueueRequest.parse(e.text)
             if (request == null) {
                 if (QueueQuestions.asks(e.text)) questions.trySend(e)
-            } else if (l === production && !platform.isHost && e.roomId == l.monitor.state.value.roomId && l.store.mayCommand(e)) {
+            } else if (l === production && isScreen() && e.roomId == l.monitor.state.value.roomId && l.store.mayCommand(e)) {
                 displayQueue(request)
             }
         }
@@ -906,7 +1015,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
                 val job = e.nextSound(); if (job == null) { delay(50); continue }
                 // In a job of its own, so that a test can be ended without ending everything after it.
                 var r = Result.success(Unit)
-                val p = this@perform.launch { try { speaker.withLock { withTimeout(30_000) { if (job.sound.isNotEmpty() && !library.exists(job.sound)) error("the sound file is missing"); platform.play(job) } } } catch (e: Exception) { if (e is CancellationException && e !is TimeoutCancellationException) throw e; r = Result.failure(e) } }
+                val p = this@perform.launch { try { speaker.withLock { withTimeout(30_000) { if (muted.value && l === production) return@withTimeout
+                    if (job.sound.isNotEmpty() && !library.exists(job.sound)) error("the sound file is missing"); platform.play(job) } } } catch (e: Exception) { if (e is CancellationException && e !is TimeoutCancellationException) throw e; r = Result.failure(e) } }
                 if (l == null) trialSound = p; p.join(); currentCoroutineContext().ensureActive()
                 r.exceptionOrNull()?.let { diag.warn("alerts", "Could not play ${job.kind}: ${it.message}"); if (l == null) notice.value = Notice("This sound could not be played: ${it.message}", true) }
                 l?.log(job.eventKey, job.kind, if (r.isSuccess) AlertOutcome.PLAYED else AlertOutcome.FAILED, r.exceptionOrNull()?.message)

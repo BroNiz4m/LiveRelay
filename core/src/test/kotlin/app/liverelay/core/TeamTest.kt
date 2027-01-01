@@ -235,6 +235,77 @@ class TeamTest {
 
     // ------------------------------------------------------------------ two whole apps
 
+    @Test fun multiDeviceControlAndSound() = runBlocking<Unit> {
+        withTimeout(50_000) {
+            val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val relay = MemoryRelay()
+                fun device(os: String, name: String) = AppCore(Fake(os, name, relay), s).apply {
+                    phoneSize.value = 740 to 360
+                    start()
+                }
+                val pc = device("windows", "PC")
+                val stream = device("android", "Alpha")
+                val mod = device("android", "Beta")
+                val other = device("windows", "PC2")
+                suspend fun pair(host: AppCore, phone: AppCore) {
+                    phone.peers.accept(host.peers.createInvite("https://relay.example.dev"))
+                    host.peers.screens.first { list -> list.any { it.target == phone.self } }
+                }
+                pair(pc, stream)
+                stream.screen.first { it == stream.self }
+                pc.selectScreen(stream.self)
+                pair(pc, mod)
+                mod.screen.first { it == stream.self }
+                mod.peers.screens.first { it.any { r -> r.target == stream.self } }
+                pair(other, mod)
+                other.screen.first { it == stream.self }
+                other.peers.screens.first { it.any { r -> r.target == stream.self } }
+                assertFalse(mod.isScreen())
+                mod.setChat(true)
+                stream.chatOn.first { it }
+                val id = stream.self.id
+                val k = AlertKind.GUEST
+                other.remote(Control(id, "layout", edit = OverlayEdit(Layer.CHAT, true, opacity = 49)))
+                assertEquals(49, stream.settings.value.overlays.chatOpacity)
+                assertEquals(80, mod.settings.value.overlays.chatOpacity)
+                mod.remote(Control(id, "restart"))
+                assertEquals(1, stream.refreshOverlay.value)
+                val audio = File(mod.platform.dataDir, "test.wav")
+                audio.writeBytes(Pcm(ShortArray(130000) { if (it % 2 == 1) 1200 else -1200 }, 22050, 1).wav())
+                val reply = mod.sendSound(id, k, audio.name, audio)
+                assertEquals("test", reply.sounds[k]?.name)
+                assertEquals("", mod.settings.value.alerts.guest.sound)
+                val sound = Control(id, "volume", kind = k, value = 31)
+                pc.remote(sound)
+                assertEquals(31, stream.settings.value.alerts.guest.volume)
+                mod.remote(sound.copy(action = "test"))
+                mod.remote(sound.copy(action = "mute", value = 1))
+                assertTrue(stream.muted.value)
+                assertFalse(mod.muted.value)
+                assertFails { pc.remote(sound.copy(action = "test")) }
+                pc.remote(sound.copy(action = "mute", value = 0))
+                assertEquals(31, stream.settings.value.alerts.guest.volume)
+                val broken = sound.copy(action = "begin", upload = java.util.UUID.randomUUID().toString(), value = 100)
+                pc.remote(broken)
+                assertFails { pc.remote(broken.copy(action = "install")) }
+                assertEquals("test", SoundLibrary.name(stream.settings.value.alerts.guest.sound))
+                other.selectScreen(mod.self)
+                stream.screen.first { it == mod.self }
+                pc.screen.first { it == mod.self }
+                assertFalse(stream.isScreen())
+                assertFails { pc.remote(sound) }
+                mod.peers.stop()
+                pc.peers.screens.first { it.none { r -> r.target == mod.self } }
+                assertFails { pc.remote(sound.copy(target = mod.self.id)) }
+                assertFalse(stream.isScreen())
+                mod.peers.start()
+                pc.peers.screens.first { it.any { r -> r.target == mod.self } }
+                assertTrue(mod.isScreen())
+            } finally { s.cancel() }
+        }
+    }
+
     private class Fake(override val name: String, override val deviceName: String, override val relay: RelayDialer?, val live: LiveConnector = SimConnector(0.0, seed = 5), val seed: Boolean = false) : Platform {
         override val isHost = name == "windows"; override val version = "1.10.0"; override val dataDir: File = Files.createTempDirectory("lr-two").toFile(); override val updateUrl = ""; override val updateKey = ""; override val connector = { _: () -> String? -> live }; override var popupsSeen = true
         override fun openStore(mode: Mode, fileName: String) = JdbcStores.open(File(dataDir, fileName), mode, deviceName, version); override fun asset(m: Manifest) = m.android; override suspend fun play(job: SoundJob) = delay(10); override suspend fun install(file: File, m: Manifest): String? = null
@@ -283,10 +354,19 @@ class TeamTest {
                 phone.addPlayers(PlayerCommands.read("Akim 123456789"))
                 assertEquals("Akim", phone.queuePlayers.first { it.isNotEmpty() }.first().name)
                 phone.queueVisible.first { !it }
+                source.inject(listOf(f.chat(fan, "bang saya bila nak main")))
+                phone.queueVisible.first { it }
                 source.inject(listOf(f.chat(mod, "!showqueue")))
                 phone.queueVisible.first { it }
+                source.inject(listOf(f.chat(fan, "siapa next")))
+                delay(500)
+                assertTrue(phone.queueVisible.value)
+                assertTrue(phone.popups.value.none { it.queue != null })
                 source.inject(listOf(f.chat(mod, "!hidequeue")))
                 phone.queueVisible.first { !it }
+                source.inject(listOf(f.chat(fan, "giliran saya bila")))
+                delay(500)
+                assertFalse(phone.queueVisible.value)
             } finally { s.cancel() }
         }
     }

@@ -82,6 +82,13 @@ class ScreenChatTest {
     private fun say(n: Int, text: String, room: String = "7", stickers: List<Int> = emptyList()) { now += 1_000; chat.offer(ev(f.chat(f.users[n], text, stickers = stickers), room)) }
     private val texts get() = chat.view.value.lines.map { it.text }
 
+    @Test fun adaptiveChatTimes() {
+        for ((count, seconds) in listOf(0 to 5, 3 to 5, 4 to 7, 8 to 7, 9 to 10, 15 to 10, 16 to 12)) {
+            say(count + 1, if (count == 0) "🤣 🎉 🤣 🎉" else "word ".repeat(count))
+            assertEquals(now + seconds * 1000L, chat.view.value.lines.last().expires)
+        }
+    }
+
     @Test fun `emoji and emote events use message identity and invisible names fall back to handle`() {
         val raw = f.chat(f.users[2], "😂👍🏽❤️‍🔥")
         val first = ev(raw)

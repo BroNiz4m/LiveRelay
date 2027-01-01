@@ -98,6 +98,42 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     fun start(scope: CoroutineScope) {
         app.getSystemService(DisplayManager::class.java).registerDisplayListener(object : DisplayManager.DisplayListener { override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}; override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) turned.value++ } }, Handler(Looper.getMainLooper()))
         scope.launch(Dispatchers.Main) {
+            core.refreshOverlay.drop(1).collect {
+                removeChat()
+                showBanner(false)
+                drawQueue(false, core.settings.value.overlays.queue)
+                turned.value++
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            while (isActive) {
+                delay(3500)
+                val live = core.production.monitor.state.value.recording && core.isScreen() && !core.inFront.value
+                val needsChat = live && core.chatOn.value && core.chat.value != null
+                val needsNotice = live && core.announcement.value.visible
+                val needsQueue = live && core.queueVisible.value
+                val allowed = Settings.canDrawOverlays(app)
+                val lostChat = needsChat && (chatBar?.view?.isAttachedToWindow != true || chatLines?.view?.isAttachedToWindow != true)
+                val lostBanner = needsNotice && banner?.view?.isAttachedToWindow != true
+                val lostQueue = needsQueue && queuePane?.view?.isAttachedToWindow != true
+                if (allowed && (lostChat || lostBanner || lostQueue)) {
+                    if (lostChat) removeChat()
+                    if (lostBanner) showBanner(false)
+                    if (lostQueue) drawQueue(false, core.settings.value.overlays.queue)
+                    turned.value++
+                    delay(900)
+                }
+                core.overlayIssue.value = when {
+                    !live -> null
+                    (needsChat || needsNotice || needsQueue) && !allowed -> "Allow LiveRelay to display over other apps on the phone."
+                    lostChat && core.chatOn.value && chatBar?.view?.isAttachedToWindow != true -> "Comments could not be restored."
+                    lostBanner && core.announcement.value.visible && banner?.view?.isAttachedToWindow != true -> "Announcement unavailable."
+                    lostQueue && core.queueVisible.value && queuePane?.view?.isAttachedToWindow != true -> "Queue unavailable."
+                    else -> null
+                }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
             turned.collect { val a = area(); core.phoneSize.value = (a.w / density).toInt() to (a.h / density).toInt() }
         }
         scope.launch(Dispatchers.Main) {
@@ -111,7 +147,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
             }
         }
         scope.launch(Dispatchers.Main) {
-            combine(core.announcement.combine(core.settings.map { it.overlays.noticeOpacity }.distinctUntilChanged()) { a, _ -> a }, core.production.monitor.state.map { it.recording }.distinctUntilChanged(), turned, core.inFront) {
+            combine(core.announcement.combine(core.settings.map { it.overlays.noticeOpacity }.distinctUntilChanged()) { a, _ -> a }, core.production.monitor.state.combine(core.isStreaming) { state, target -> state.recording && target }.distinctUntilChanged(), turned, core.inFront) {
                 notice, live, _, own -> live && !own && notice.visible
             }.collect { on ->
                 try { showBanner(on) } catch (e: Exception) {
@@ -126,7 +162,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
             }
         }
         scope.launch(Dispatchers.Main) {
-            combine(core.chat.map { it != null }.distinctUntilChanged(), core.comments.card.map { it != null }.distinctUntilChanged(), core.settings.map { it.chat to it.overlays.chatOpacity }.distinctUntilChanged().map { it.first }, turned, core.inFront) { any, one, c, _, own -> Triple(any && !own, one && !own, c) }.collectLatest { (any, one, c) ->
+            combine(core.chat.map { it != null }.distinctUntilChanged(), core.comments.card.combine(core.isStreaming) { card, active -> card != null && (active || card.simulated) }.distinctUntilChanged(), core.settings.map { it.chat to it.overlays.chatOpacity }.distinctUntilChanged().map { it.first }, turned, core.inFront) { any, one, c, _, own -> Triple(any && !own, one && !own, c) }.collectLatest { (any, one, c) ->
                 // The highlighted comment goes softly, and until then its window has to stay.
                 if (!any && !one && chatBar == null && chatLines != null) delay(260)
                 try { chat(any, one, c) } catch (e: Exception) { core.diag.warn("popup", "Comments cannot be shown: ${e.javaClass.simpleName} ${e.message}"); removeChat() }
@@ -314,6 +350,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         if (p.view.isAttachedToWindow) runCatching { windows.updateViewLayout(p.view, p.params) }
     }
 
+    private var interactive = false
     private var full by mutableStateOf(false)
     private var depth by mutableFloatStateOf(0f)
     private var chatScale by mutableFloatStateOf(1f)
@@ -337,7 +374,14 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         if (chatLines == null) chatLines = pane("LiveRelay comments", false, FrameLayout(context)) {
             // Keep the lines measured while hidden so Android cannot retain an old surface at zero size.
             ChatLines(core.chat.collectAsState().value, chatLook.value.first, chatLook.value.second,
-                card = core.comments.card.collectAsState().value, scale = chatScale)
+                card = core.comments.card.collectAsState().value, scale = chatScale,
+                onOpen = { if (!full && chatBar != null) switchPanel() },
+                onInteractive = { enabled ->
+                    if (interactive != enabled) {
+                        interactive = enabled
+                        chatLines?.view?.post { putChat(anchorX, anchorY, chatScale * density) }
+                    }
+                })
         }.also { new += it }
         if (on && chatBar == null) chatBar = pane("LiveRelay LIVE bar", true, Grip()) {
             core.chat.collectAsState().value?.let { v ->
@@ -362,6 +406,9 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
             alpha = .94f * opacity / 80f
         }
         // The bar and cards are separate WindowManager surfaces. Hide the entire old surface while reading.
+        val mask = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        lines.params.flags = if (full || !interactive || chatBar == null) lines.params.flags or mask
+            else lines.params.flags and mask.inv()
         lines.params.alpha = if (full) 0f else minOf(opacity, PhonePopups.maxOpacity(app)) / 100f
         lines.params.x = x
         lines.params.y = y + ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * unit).toInt()
@@ -370,6 +417,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
 
     private fun drop(p: Pane) { runCatching { windows.removeViewImmediate(p.view) }; p.owner.stop() }
     private fun removeChat() {
+        interactive = false
         full = false
         depth = 0f
         chatBar?.let(::drop); chatBar = null

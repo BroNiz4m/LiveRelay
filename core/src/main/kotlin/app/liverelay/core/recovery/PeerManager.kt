@@ -75,6 +75,24 @@ class PeerManager(
     private val adjust: ((app.liverelay.core.alerts.OverlayEdit) -> Unit)? = null,
     private val receiveFeed: ((String, List<CanonicalEvent>, Boolean) -> Unit)? = null,
 ) {
+    var hasScreen: () -> Boolean = { false }
+    var onControl: (suspend (Control) -> Control)? = null
+    private val _screens = MutableStateFlow<List<ScreenRoute>>(emptyList())
+    val screens: StateFlow<List<ScreenRoute>> = _screens
+
+    suspend fun control(request: Control): Control {
+        if (live.values.any { it.hello?.deviceId == request.target && it.hello?.remote == true })
+            return relayControl(request.copy(path = listOf(request.target)))
+        val route = screens.value.firstOrNull { it.target.id == request.target } ?: throw PeerError("Phone offline")
+        return relayControl(request.copy(path = route.path))
+    }
+
+    private suspend fun relayControl(c: Control): Control {
+        if (c.path.size !in 1..5 || c.path.last() != c.target || store.deviceId in c.path) throw PeerError("Invalid route")
+        val next = live.values.firstOrNull { it.hello?.deviceId == c.path.first() && it.hello?.remote == true }
+            ?: throw PeerError("Phone offline")
+        return next.session.request(Msg("CONTROL", control = c), 12_000).control ?: throw PeerError("No acknowledgement")
+    }
     private val engine = SyncEngine(store)
     private val _peers = MutableStateFlow<List<PeerStatus>>(emptyList())
     val peers: StateFlow<List<PeerStatus>> = _peers
@@ -88,6 +106,7 @@ class PeerManager(
     val port: Int? get() = server?.localPort
 
     private class Active(val session: PeerSession, val wake: Channel<Unit> = Channel(Channel.CONFLATED), val lock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) { @Volatile var hello: Hello? = null
+        @Volatile var resend = false
         val feed = Channel<Unit>(Channel.CONFLATED)
         val pulse = Channel<Unit>(Channel.CONFLATED); val tell = Channel<Unit>(Channel.CONFLATED)
         /** The newest version of each thing that the other app has, as far as we know. */
@@ -365,6 +384,21 @@ class PeerManager(
                 else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
                     val from = _peers.value.find { it.peerId == id }?.name ?: "a paired app"
                     when (m.t) { "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
+                        "CONTROL" -> {
+                            val c = m.control ?: throw PeerError("Missing control")
+                            if (live[id]?.hello?.remote != true || c.path.firstOrNull() != store.deviceId || c.target != c.path.last() ||
+                                c.path.distinct().size != c.path.size || c.path.size > 5 || c.text.length > 360000) throw PeerError("Invalid control")
+                            val result = if (c.path.size == 1) onControl?.invoke(c) ?: throw PeerError("Unsupported")
+                                else relayControl(c.copy(path = c.path.drop(1)))
+                            Msg("CONTROL", control = result)
+                        }
+                        "REFRESH" -> {
+                            if (!host || currentRoom() != m.room) throw PeerError("Different LIVE")
+                            val a = live[id] ?: throw PeerError("Offline")
+                            a.resend = true
+                            a.feed.trySend(Unit)
+                            Msg("REFRESH")
+                        }
                         "FEED" -> {
                             val room = m.room ?: return@PeerSession null
                             if (!host && live[id]?.hello?.overlay == true && currentRoom() == room && m.events != null && m.events.size <= 200) {
@@ -406,7 +440,7 @@ class PeerManager(
             diag.info("recovery", "Connected to ${h.name} ${h.appVersion} over ${session.transport}")
             fun recording() = beat().recording || _peers.value.find { it.peerId == id }?.health?.beat?.recording == true
             // On the same network a silent connection counts as lost after 30 seconds, and a beat costs nothing there.
-            val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat())); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
+            val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat().copy(screens = screens.value.filterNot { h.deviceId in it.path }))); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
             // A LIVE that is over is fetched once; after that nothing new comes.
             val syncs = launch { var older = true; while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }
                 // Older LIVEs once in every connection, and again when a LIVE has ended.
@@ -455,7 +489,8 @@ class PeerManager(
             }
             val events = synchronized(buffer) { buffer.filter { it.roomId == here } }
             val index = events.indexOfLast { it.key == cursor }
-            val recent = room != here || (cursor != null && index < 0)
+            val recent = a.resend || room != here || (cursor != null && index < 0)
+            a.resend = false
             val outgoing = if (recent) {
                 val history = try {
                     store.comments(here, 200).asReversed().filter(ScreenChat::eligible)
@@ -499,6 +534,12 @@ class PeerManager(
         store.putSetting(LOCKED + id, if (locked) "1" else null); update(id) { it.copy(locked = locked) }; if (!locked) { a.heard.clear(); a.tell.trySend(Unit) } }
 
     /** Pulls [room] from one peer (or every connected one) now and reports what happened. */
+    suspend fun requestFeed(room: String) {
+        val candidates = peers.value.filter { it.online && it.hello?.remote == true && it.health?.beat?.roomId == room }
+        if (candidates.none { p -> runCatching { live[p.peerId]?.session?.request(Msg("REFRESH", room = room), 4000) }.getOrNull() != null })
+            throw PeerError("No paired computer monitoring this LIVE")
+    }
+
     suspend fun syncNow(room: String, peerId: String? = null): SyncReport {
         val targets = live.filter { (peerId == null || it.key == peerId) && it.value.hello != null }
         if (targets.isEmpty()) throw PeerError("No paired app is connected")
@@ -535,6 +576,10 @@ class PeerManager(
     }
 
     /** Something in our state that the other app shows has just changed; the next beat would come too late. */
+    fun trackScreens() = scope.launch {
+        peers.map { routes(store.deviceId, it) }.distinctUntilChanged().collect { _screens.value = it; beatNow() }
+    }
+
     fun beatNow() = live.values.forEach { it.pulse.trySend(Unit) }
 
     // ------------------------------------------------------------------ update lease
@@ -555,7 +600,7 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null)
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen())
 
     companion object {
         const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SEEN_MS = 300_000L; private const val SHORT: Byte = 2

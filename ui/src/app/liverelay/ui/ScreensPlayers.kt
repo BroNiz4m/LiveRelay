@@ -53,7 +53,7 @@ import kotlinx.coroutines.delay
     val app = LocalApp.current; val list by app.players.collectAsState(); val lane by app.lane.collectAsState(); val ignored by lane.store.ignoredCommands.collectAsState(); val side = edge
     var adding by remember { mutableStateOf(false) }; var setup by remember { mutableStateOf(false) }; var open by remember { mutableStateOf<Player?>(null) }; var part by rememberSaveable { mutableIntStateOf(0) }; var newVip by remember { mutableStateOf(false) }; val vips by app.vips.collectAsState()
     val here = ignored.filter { it.sessionId == list.sessionId }; val refused = here.filter { it.why == IgnoredCommand.Why.NOT_ALLOWED }; val problem = here.firstOrNull { it.why != IgnoredCommand.Why.NOT_ALLOWED }
-    if (adding) AddPlayers(list) { adding = false }; if (setup) PlayerSetup(refused) { setup = false }
+    if (adding) AddPlayers(list) { adding = false }; if (setup) PlayerSetup { setup = false }
     open?.let { p -> PlayerDetails(p, list.vip(p), { open = null }) { app.setPlayer(p.game_id, PlayerState.REMOVED); open = null } }
     val active = vips.count { it.active(list.since ?: System.currentTimeMillis()) }; val phone = LocalHead.current == null; val tabs = listOf(0 to if (list.waiting.isEmpty()) "Players" else "Players · ${Fmt.n(list.waiting.size)}", 1 to if (active == 0) "VIP" else "VIP · ${Fmt.n(active)}")
     val tools: @Composable RowScope.() -> Unit = { if (part == 0) { Btn("Add", { adding = true }, primary = true, enabled = list.sessionId != null, icon = Icons.Add); IconBtn(Icons.Settings, "Commands and who can use them") { setup = true } } else { val closed by app.listsClosed.collectAsState(); if (!closed) Btn("Add a VIP", { newVip = true }, primary = true, icon = Icons.Add) } }
@@ -66,7 +66,7 @@ import kotlinx.coroutines.delay
             Column(Modifier.padding(horizontal = side)) { val gap = Modifier.padding(bottom = 10.dp); ListsClosed(gap)
                 if (problem != null) Banner(problem(problem), Tone.WARN, gap, Icons.Warning, "Close", true, { lane.store.forgetIgnored(problem.user.id) })
                 if (list.earlier.isNotEmpty()) Banner(if (list.earlier.size == 1) "${list.earlier[0].displayName} was still waiting when the last LIVE stopped." else "${list.earlier.size} players were still waiting when the last LIVE stopped.", Tone.INFO, gap, Icons.History, "Bring here", true, { app.bringPlayers() })
-                if (refused.isNotEmpty() && list.waiting.isEmpty() && list.done.isEmpty()) Banner((if (refused.size == 1) "${who(refused[0].user)} wrote a command, but has no moderator mark." else "${refused.size} people without a moderator mark wrote a command."), Tone.INFO, gap, Icons.Info, "Choose", true, { setup = true }) }
+                if (refused.isNotEmpty() && list.waiting.isEmpty() && list.done.isEmpty()) Banner((if (refused.size == 1) "${who(refused[0].user)} wrote a command, but has no moderator mark." else "${refused.size} people without a moderator mark wrote a command."), Tone.INFO, gap, Icons.Info, "Details", true, { setup = true }) }
             val nobody: @Composable (Modifier) -> Unit = { m -> Column(m, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) { Empty(if (list.sessionId == null) "No LIVE right now" else "Nobody is waiting", "When a moderator or the owner of the LIVE writes this in the chat, the player appears here:", icon = Icons.SportsEsports)
                 Text("${PlayerCommands.ADD} Akim 737373737", Modifier.background(C.tonal, MaterialTheme.shapes.small).padding(horizontal = 16.dp, vertical = 11.dp), color = C.link, style = MaterialTheme.typography.titleSmall); Spacer(Modifier.height(24.dp)) } }
             // The others: two beside each other where there is room.
@@ -131,17 +131,13 @@ private fun problem(c: IgnoredCommand) = "“${c.text.trim().take(60)}” from $
 }
 
 /** The commands, and who may use them besides those TikTok itself marks. */
-@Composable private fun PlayerSetup(refused: List<IgnoredCommand>, close: () -> Unit) { val app = LocalApp.current; val s by app.settings.collectAsState(); var name by remember { mutableStateOf("") }; var wrong by remember { mutableStateOf(false) }; val host = LocalHost.current
-    fun allow(n: String): Boolean = app.allowHelper(n).also { wrong = !it }
+@Composable private fun PlayerSetup(close: () -> Unit) { val app = LocalApp.current; val s by app.settings.collectAsState(); val host = LocalHost.current
     Sheet("Player list", close, { Btn("Close", close) }, null) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Section("Written in the LIVE chat") { Panel(padding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) { Command("${PlayerCommands.ADD} Akim 737373737", "Puts Akim on the list"); Line(); Command("${PlayerCommands.ADD} Akim 737373737 (1234)", "The same, with a server number"); Line(); Command("${PlayerCommands.REMOVE} 737373737", "Takes this player off the list") }; Muted("Several players in one comment: put a comma between them. !mod works like ${PlayerCommands.ADD}.", Modifier.padding(top = 8.dp)) }
         Section("Who can use them") {
             Badge(Icons.CheckCircle, "Moderators, by TikTok's own mark", C.link, Modifier.padding(vertical = 5.dp)); Badge(Icons.CheckCircle, "The owner of the LIVE", C.link, Modifier.padding(vertical = 5.dp))
-            s.playerHelpers.forEach { h -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Badge(Icons.CheckCircle, "@$h", C.link, Modifier.weight(1f)); IconButton({ app.removeHelper(h) }) { Icon(Icons.Close, "Remove @$h", Modifier.size(18.dp), tint = C.muted) } } }
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field(name, { name = it.take(100); wrong = false }, Modifier.weight(1f), hint = "TikTok username", wrong = wrong); Btn("Allow", { if (allow(name)) name = "" }, enabled = name.isNotBlank()) }
-            Text(if (wrong) "This is not a TikTok username." else "Only needed for someone who is not a moderator. Use the @username, not the display name.", Modifier.padding(top = 6.dp), color = if (wrong) C.error else C.muted, style = MaterialTheme.typography.bodySmall) }
-        refused.mapNotNull { it.user.handle?.let { h -> it.user to h } }.take(5).let { l -> if (l.isNotEmpty()) Section("Wrote a command without a moderator mark") { l.forEach { (u, h) -> Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(who(u), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); Muted("@$h") }; Btn("Allow", { allow(h) }) } } } }
-        Toggle("Show the queue as a pop-up", if (s.alertsOnThisDevice && s.alerts.enabled) "Without a sound" else "Alerts are switched off on this ${if (host.isPhone) "phone" else "computer"}", s.alerts.player.enabled) { v -> app.saveAlerts { it.copy(player = it.player.copy(enabled = v)) } }
+            Muted("Anyone can ask whose turn it is. Only the owner and TikTok moderators can use commands.") }
+        Toggle("Show roster changes as a pop-up", if (s.alertsOnThisDevice && s.alerts.enabled) "Without a sound" else "Alerts are switched off on this ${if (host.isPhone) "phone" else "computer"}", s.alerts.player.enabled) { v -> app.saveAlerts { it.copy(player = it.player.copy(enabled = v)) } }
     } }
 }
 @Composable private fun Command(text: String, about: String) = Column(Modifier.padding(vertical = 8.dp)) { Text(text, color = C.link, style = MaterialTheme.typography.titleSmall); Muted(about) }

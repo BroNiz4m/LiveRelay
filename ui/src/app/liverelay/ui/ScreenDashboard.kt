@@ -98,10 +98,15 @@ import kotlinx.coroutines.*
 
 /** What the switch for comments does at this moment, in words. On the PC the phone says how it is there. */
 @Composable internal fun chatNote(): String { val app = LocalApp.current; val on by app.chatOn.collectAsState(); val peers by app.peers.peers.collectAsState(); val phone = LocalHost.current.isPhone; val view by app.chat.collectAsState()
-    if (phone) return if (!on) "The newest four, above your game" else if (view == null) "They come by themselves when the LIVE is recorded" else if (view?.folded == true) "Folded. Tap the LIVE bar to see them" else "On your screen. Tap the LIVE bar to fold them"
-    val there = peers.firstOrNull { it.online } ?: return if (peers.isEmpty()) "Pair the streamer's phone first" else if (on) "On, as soon as the phone is connected" else "The newest four, above the streamer's game"
-    val state = there.health?.beat?.chat ?: return if (there.hello?.let { Updater.compare(it.appVersion, "1.17.0") < 0 } == true) "The phone needs LiveRelay 1.17" else "The newest four, above the streamer's game"
-    return when (state) { ChatState.SHOWN.name -> "On the streamer's screen now"; ChatState.FOLDED.name -> "Folded by the streamer"; ChatState.FORBIDDEN.name -> "The phone does not allow pop-ups yet"; ChatState.WAITING.name -> if (on) "They come when the phone records the LIVE" else "The newest four, above the streamer's game"; else -> if (on) "Switching on…" else "The newest four, above the streamer's game" } }
+    val target = app.screen.collectAsState().value
+    if (target != null && !app.isScreen()) {
+        val route = app.peers.screens.collectAsState().value.firstOrNull { it.target.id == target.id }
+        return "${target.name} · " + (if (!on) "Off" else route?.chat?.lowercase() ?: "Waiting for phone")
+    }
+    if (phone) return if (!on) "The newest two, above your game" else if (view == null) "They come by themselves when the LIVE is recorded" else if (view?.folded == true) "Folded. Tap the LIVE bar to see them" else "On your screen. Tap the LIVE bar to fold them"
+    val there = peers.firstOrNull { it.online } ?: return if (peers.isEmpty()) "Pair the streamer's phone first" else if (on) "On, as soon as the phone is connected" else "The newest two, above the streamer's game"
+    val state = there.health?.beat?.chat ?: return if (there.hello?.let { Updater.compare(it.appVersion, "1.17.0") < 0 } == true) "The phone needs LiveRelay 1.17" else "The newest two, above the streamer's game"
+    return when (state) { ChatState.SHOWN.name -> "On the streamer's screen now"; ChatState.FOLDED.name -> "Folded by the streamer"; ChatState.FORBIDDEN.name -> "The phone does not allow pop-ups yet"; ChatState.WAITING.name -> if (on) "They come when the phone records the LIVE" else "The newest two, above the streamer's game"; else -> if (on) "Switching on…" else "The newest two, above the streamer's game" } }
 /** One switch for both apps: comments above the game on the streamer's phone. The last press counts, wherever it was. [bare]: it stands on another card, with little room. */
 @Composable internal fun ChatSwitch(modifier: Modifier = Modifier, bare: Boolean = false) { val app = LocalApp.current; val on by app.chatOn.collectAsState(); val note = chatNote()
     if (bare) return Row(modifier.clip(MaterialTheme.shapes.medium).toggleable(on, role = Role.Switch) { app.setChat(it) }.semantics { stateDescription = note }.padding(6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { HueTile(Icons.Chat, Hue.SKY, 34); Text("Comments\non screen", style = MaterialTheme.typography.labelLarge.copy(lineHeight = 17.sp)); Sw(on, null) }
@@ -148,11 +153,11 @@ private const val NO_MODS = "What moderators write appears here."
         val list = remember(snap.activity) { snap.activity.filter { it.event.type != EventType.CHAT }.withoutStreakSteps() }
         val quiet: @Composable () -> Unit = { if (snap.loaded) Empty("Nothing has happened yet", "Gifts, follows and shares appear here as they happen.") }
         val top = snap.gifters.take(10); val most = top.maxOfOrNull { it.total_coins }?.coerceAtLeast(1) ?: 1
-        if (session == null) return@BoxWithConstraints Scrolling(gap = 14.dp) { if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); now(Modifier); if (snap.loaded) LastLive(openSessions, width) }
+        if (session == null) return@BoxWithConstraints Scrolling(gap = 14.dp) { if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); if (viewing == null) RecoveryWarning(); now(Modifier); if (snap.loaded) LastLive(openSessions, width) }
         if (wide) { val s = rememberScrollState()
             // On a low screen the page scrolls, so that the lists keep a useful height.
             Column((if (short) Modifier.verticalScroll(s) else Modifier.fillMaxHeight()).fillMaxWidth().padding(start = side, end = side, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                if (viewing == null) UpdateCard(true); AwayCard(open = openGifters); now(Modifier); Numbers(snap, 1)
+                if (viewing == null) UpdateCard(true); AwayCard(open = openGifters); if (viewing == null) RecoveryWarning(); now(Modifier); Numbers(snap, 1)
                 Row(if (short) Modifier.height(340.dp) else Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                     var said by rememberSaveable { mutableStateOf(false) }; val frame: @Composable RowScope.(Float, @Composable ColumnScope.() -> Unit) -> Unit = { w, c -> Column(Modifier.weight(w).fillMaxHeight().glass(cardRadius), content = c) }; val inside = Modifier.padding(start = 13.dp, end = 5.dp, top = 8.dp, bottom = 3.dp)
                     val moderators: @Composable ColumnScope.() -> Unit = { if (mods.isEmpty()) Muted(NO_MODS, Modifier.padding(16.dp)) else Listing(Modifier.fillMaxSize(), feedState(mods.firstOrNull()?.seq), PaddingValues(bottom = 8.dp)) { items(mods.take(100), key = { it.seq }) { SayRow(it, 14.dp, it.event.key == marked, false, highlight) } } }
@@ -163,7 +168,7 @@ private const val NO_MODS = "What moderators write appears here."
                 } }
         } else Listing(Modifier.fillMaxSize(), padding = PaddingValues(bottom = 20.dp)) {
             item { Column(Modifier.padding(start = side, end = side, top = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); now(Modifier); if (viewing == null && state.phase.active) ChatSwitch(Modifier.fillMaxWidth()); Numbers(snap, if (width >= 560.dp && font < 1.5f) 2 else 3) } }
+                if (viewing == null) UpdateCard(width >= 560.dp && font < 1.3f); AwayCard(open = openGifters); if (viewing == null) RecoveryWarning(); now(Modifier); if (viewing == null && state.phase.active) ChatSwitch(Modifier.fillMaxWidth()); Numbers(snap, if (width >= 560.dp && font < 1.5f) 2 else 3) } }
             val title = Modifier.padding(start = side, end = side - 10.dp, top = 20.dp, bottom = 6.dp)
             if (top.isNotEmpty()) item { Head("Top gifters", Icons.Leaderboard, Hue.GOLD, title) { TextBtn("See Top 10", openTop, more = true) }; Podium(top.take(3).map { Winner(it.user_id, it.displayName, it.avatar_url, it.total_coins, "coins") }, 124.dp, Modifier.padding(horizontal = side).widthIn(max = 520.dp), true) }
             item("moderator-panel") {
