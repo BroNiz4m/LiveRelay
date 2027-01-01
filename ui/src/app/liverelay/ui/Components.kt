@@ -289,7 +289,7 @@ private object Pictures {
 }
 /** What TikTok's badges say about a person. */
 @OptIn(ExperimentalLayoutApi::class) @Composable fun PersonTags(b: Badges, modifier: Modifier = Modifier) { if (b != Badges()) FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    if (b.superFan) Tag("Super Fan", C.warn, C.warnBg, Icons.StarFull); if (b.moderator) Tag("Mod", C.info, C.surface2); if (b.subscriber) Tag("Subscriber", C.link, C.tonal); b.fanLevel?.let { Tag("Fan $it", C.muted, C.off) } } }
+    if (b.superFan) Tag("Super Fan", C.warn, C.warnBg, Icons.StarFull); if (b.moderator) Tag("Mod", C.info, C.surface2); if (b.subscriber) Tag("Subscriber", C.link, C.tonal); b.fanLevel?.let { Tag("KAI $it", C.muted, C.off) } } }
 
 /** Somebody without a picture has colours of their own, the same on every page. Yellow and green are darker, so that the letter can be read. */
 private fun face(name: String): Brush { val h = (name.hashCode() and 0x7FFFFFFF) % 360; val l = if (h in 35..195) 0.42f else 0.58f; return Brush.linearGradient(listOf(Color.hsl(h.toFloat(), 0.66f, l), Color.hsl((h + 28) % 360f, 0.6f, l - 0.16f))) }

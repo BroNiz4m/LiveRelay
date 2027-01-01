@@ -94,19 +94,24 @@ private val chips = Arrangement.spacedBy(8.dp)
     val sessions by produceState(emptyList<app.liverelay.db.Session>(), rev / 200, st.phase) { value = withContext(Dispatchers.IO) { app.production.store.sessions().take(30) } }
     fun say(r: Result<SyncReport>) { app.notice.value = r.fold({ Notice(if (it.merged == 0) "Nothing was missing" + (if (it.gapsLeft > 0) ". ${it.gapsLeft} gap${if (it.gapsLeft == 1) "" else "s"} remain that neither app recorded." else "") else "Recovered ${Fmt.n(it.merged)} events. ${if (it.gapsLeft > 0) "${it.gapsLeft} gap${if (it.gapsLeft == 1) "" else "s"} remain." else "No gaps remain."}") }, { Notice(it.message ?: "Recovery failed", true) }) }
     fun import(file: ByteArray, password: String?) { scope.launch { busy = true; val r = withContext(Dispatchers.IO) { runCatching { app.importBundle(file, password).second } }; busy = false; say(r) } }
-    unpair?.let { p -> Ask("Remove ${p.name}?", "The two apps stop exchanging events. Pair them again to reconnect.", "Remove", true, { unpair = null }) { app.peers.unpair(p.peerId) } }
+    unpair?.let { p -> Ask("Remove ${p.name}?", if (p.online && p.hello?.supportsUnpair == true) "Remove this link from both devices. Other pairings stay connected." else "Remove this link here. If the other device still lists it, remove it there too.", "Remove", true, { unpair = null }) { app.peers.removePairing(p.peerId) } }
     if (pairing) PairDialog { pairing = false }
     if (export) ExportDialog(sessions, peers) { export = false }
     locked?.let { f -> var pw by remember { mutableStateOf("") }; Sheet("Password of this file", { locked = null }, { Btn("Import", { locked = null; import(f, pw) }, primary = true, enabled = pw.isNotEmpty()) }) { Field(pw, { pw = it }, Modifier.fillMaxWidth(), label = "Password", secret = true) } }
+    val selected by app.screen.collectAsState()
     val one = peers.firstOrNull { it.online } ?: peers.firstOrNull()
     if (!host.isPhone && one != null) Top { Lamp(if (one.online) C.good else C.offText, 9); Text(if (one.online) "Connected" else "Not connected", Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) }
     Page {
-        Together(one, settings.relayUrl.isNotBlank() || host.isPhone)
+        Together(one, settings.relayUrl.isNotBlank() || host.isPhone, selected?.id, app.self.id)
         StreamingDevice()
         Two({ Panel(gap = 8.dp) { Head(if (host.isPhone) "Your moderator" else "Pair a phone", Icons.Link, Hue.BLUE); if (host.isPhone) Waiting { pairing = true } else Inviting { pairing = true } }
         Column { if (peers.isNotEmpty()) Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { HueTile(if (host.isPhone) Icons.Computer else Icons.Phone, if (p.online) Hue.GREEN else Hue.BLUE, 40); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall); Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { HueTile(if (host.isPhone) Icons.Computer else Icons.Phone, if (p.online) Hue.GREEN else Hue.BLUE, 40); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall)
+                    if (!host.isPhone && selected != null && p.deviceId != null)
+                        Muted(if (p.deviceId == selected?.id) "Streaming Device" else "Moderator")
+                    Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }
                     if (p.syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); IconButton({ unpair = p }) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(20.dp), tint = C.muted) } }
+                if (!p.online && host.isPhone) Muted("If the computer removed this pairing, use the bin here to remove the saved link.")
                 p.health?.beat?.let { b -> Muted("Reported by ${p.name}: ${runCatching { Phase.valueOf(b.phase).label }.getOrDefault(b.phase)}" + if (b.roomId != null && st.roomId != null && b.connected) (if (b.roomId == st.roomId) ", same LIVE" else ", a different LIVE") else "") }
                 p.lastReport?.let { r -> Muted("Last exchange ${Fmt.ago(p.lastSyncAt!!)}: ${Fmt.n(r.merged)} recovered, ${Fmt.n(r.insideOverlap)} of them missed while connected" + if (r.divergentMinutes > 0) ". ${r.divergentMinutes} minutes may differ." else "") }
                 val room = st.roomId ?: p.health?.beat?.roomId ?: sessions.firstOrNull()?.room_id
@@ -132,9 +137,15 @@ private val chips = Arrangement.spacedBy(8.dp)
 }
 
 /** The two devices and what is between them. It can be seen whether they have found each other. */
-@Composable private fun Together(p: PeerStatus?, relay: Boolean) { val host = LocalHost.current; val on = p?.online == true; val line = if (on) C.good else C.offText; val lan = p?.transport == "LAN"
+@Composable private fun Together(p: PeerStatus?, relay: Boolean, target: String?, self: String) { val host = LocalHost.current; val on = p?.online == true; val line = if (on) C.good else C.offText; val lan = p?.transport == "LAN"
     val computer: @Composable (Modifier) -> Unit = { m -> val mine = !host.isPhone; Device(m, Icons.Computer, Hue.BLUE, if (mine) "This computer" else if (p != null) p.name else "Computer", if (mine) "Moderator" else if (on) "Connected" else p?.problem ?: "Not connected", mine || on) }
-    val phone: @Composable (Modifier) -> Unit = { m -> val mine = host.isPhone; Device(m, Icons.Phone, Hue.PINK, if (mine) "This phone" else if (p != null) p.name else "Phone", if (mine) "Streamer" else if (on) "Connected" else p?.problem ?: "Not connected", mine || on) }
+    val phoneRole = when {
+        p == null -> "Standalone"
+        target == null -> "Pending"
+        target == self -> "Streaming Device"
+        else -> "Moderator"
+    }
+    val phone: @Composable (Modifier) -> Unit = { m -> val mine = host.isPhone; Device(m, Icons.Phone, Hue.PINK, if (mine) "This phone" else if (p != null) p.name else "Phone", if (mine) phoneRole else if (on) "Connected" else p?.problem ?: "Not connected", mine || on) }
     Row(Modifier.fillMaxWidth().glass(cardRadius).padding(horizontal = if (host.isPhone) 8.dp else 28.dp, vertical = 18.dp).semantics(true) {}, verticalAlignment = Alignment.Top) { (if (host.isPhone) phone else computer)(Modifier.weight(1.3f)); Wire(line, on, Modifier.weight(0.55f))
         Device(Modifier.weight(1f), if (lan) Icons.Wifi else Icons.Cloud, Hue.SKY, if (lan) "Same Wi-Fi" else "Relay", if (lan) "Directly" else if (relay) "On any network" else "Not set up yet", on, 0.72f); Wire(line, on, Modifier.weight(0.55f)); (if (host.isPhone) computer else phone)(Modifier.weight(1.3f)) } }
 @Composable private fun Device(m: Modifier, icon: ImageVector, hue: Int, name: String, about: String, on: Boolean, size: Float = 1f) { val s = (if (LocalHost.current.isPhone) 62 else 84)

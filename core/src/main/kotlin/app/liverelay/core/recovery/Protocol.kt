@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
     /** 1: exchanges older LIVEs, and who was seen in them (version 1.11 and later). */
     val lives: Int = 0,
     /** Real-time comment feed and announcement support, 1.20+. */ val overlay: Boolean = false, val remote: Boolean = false, val hasScreen: Boolean = false,
+    val supportsUnpair: Boolean = false,
 )
 @Serializable data class Beat(
     val phase: String, val roomId: String? = null, val connected: Boolean = false, val lastServerTime: Long? = null,

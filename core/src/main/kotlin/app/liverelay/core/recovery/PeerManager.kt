@@ -27,6 +27,7 @@ data class PeerStatus(
     val told: Boolean = false,
     /** The streamer lets nobody else change the lists. Remembered while the phone is away. */
     val locked: Boolean = false,
+    val deviceId: String? = null,
 )
 
 /** What a connection needs to know about the lists that paired apps keep together. */
@@ -128,7 +129,17 @@ class PeerManager(
         live.values.forEach { it.session.close() }
     }
 
-    private fun reload() { val old = _peers.value.associateBy { it.peerId }; _peers.value = store.read { it.activePeers().executeAsList() }.map { (old[it.peer_id] ?: PeerStatus(it.peer_id, it.name, locked = store.setting(LOCKED + it.peer_id) != null)).copy(name = it.name, relayUrl = it.relay_url) } }
+    // Load saved identities before the first connection, even if the streaming phone is offline.
+    var onRemoved: (String?, Boolean) -> Unit = { _, _ -> }
+    init { reload() }
+
+    @Synchronized private fun reload() {
+        val old = _peers.value.associateBy { it.peerId }
+        _peers.value = store.read { it.activePeers().executeAsList() }.map { p ->
+            (old[p.peer_id] ?: PeerStatus(p.peer_id, p.name, locked = store.setting(LOCKED + p.peer_id) != null))
+                .copy(name = p.name, relayUrl = p.relay_url, deviceId = store.setting(DEVICE + p.peer_id))
+        }
+    }
     private fun update(id: String, f: (PeerStatus) -> PeerStatus) = _peers.update { l -> l.map { if (it.peerId == id) f(it) else it } }
 
     /** Wakes the sync loop, for example right after monitoring reconnected. */
@@ -204,14 +215,32 @@ class PeerManager(
             else -> "No computer with this code was found. Keep the code open on the computer and try again, or ask for an invite link." })
     }
 
-    fun unpair(peerId: String) {
+    // Only an authenticated, explicit removal ends the relationship. A timeout cannot do that.
+    fun removePairing(peerId: String) {
+        val active = live[peerId]
+        if (active?.hello?.supportsUnpair != true) return unpair(peerId)
+        scope.launch(Dispatchers.IO) {
+            try { runCatching { active.session.request(Msg("UNPAIR"), 2000) } }
+            finally { unpair(peerId) }
+        }
+    }
+
+    @Synchronized fun unpair(peerId: String) {
+        val device = store.setting(DEVICE + peerId)
         store.update { it.revokePeer(clock(), peerId) }
         dialers.remove(peerId)?.cancel(); live.remove(peerId)?.session?.close(); reload(); if (open?.pairId == peerId) cancelInvite()
         store.putSetting(LOCKED + peerId, null); store.putSetting(DEVICE + peerId, null)
+        if (peers.value.none { device != null && it.deviceId == device }) onRemoved(device, peers.value.isEmpty())
         diag.info("recovery", "Pairing removed")
     }
     /** Paired once more with a device we know: the old pairing would only be a second entry for the same device. */
-    private fun replaces(peerId: String, h: Hello?) { val device = h?.deviceId ?: return; store.read { it.activePeers().executeAsList() }.filter { it.peer_id != peerId && store.setting(DEVICE + it.peer_id) == device }.forEach { unpair(it.peer_id) }; store.putSetting(DEVICE + peerId, device) }
+    private fun replaces(peerId: String, h: Hello?) {
+        val device = h?.deviceId ?: return
+        store.putSetting(DEVICE + peerId, device)
+        store.read { it.activePeers().executeAsList() }.filter {
+            it.peer_id != peerId && store.setting(DEVICE + it.peer_id) == device
+        }.forEach { unpair(it.peer_id) }
+    }
     fun setRelay(peerId: String, url: String?) { store.update { it.setPeerRelay(url?.takeIf { u -> u.isNotBlank() }, peerId) }; reload(); if (job != null) dial(peerId) }
 
     // ------------------------------------------------------------------ invitations
@@ -383,7 +412,12 @@ class PeerManager(
                 "LEASE" -> { val b = beat(); Msg("LEASE", lease = m.lease?.let { leases.answer(it, if (b.connected && !b.updating) b.roomId else null) }) }
                 else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
                     val from = _peers.value.find { it.peerId == id }?.name ?: "a paired app"
-                    when (m.t) { "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
+                    when (m.t) {
+                        "UNPAIR" -> {
+                            unpair(id)
+                            null
+                        }
+                        "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
                         "CONTROL" -> {
                             val c = m.control ?: throw PeerError("Missing control")
                             if (live[id]?.hello?.remote != true || c.path.firstOrNull() != store.deviceId || c.target != c.path.last() ||
@@ -436,7 +470,7 @@ class PeerManager(
             store.update { it.setPeerName(h.name.take(60), id) }; if (store.setting(DEVICE + id) != h.deviceId) store.putSetting(DEVICE + id, h.deviceId)
             // The secret from the pairing works, so the phone has it and the invitation has done its work.
             if (open?.pairId == id) cancelInvite()
-            update(id) { it.copy(online = true, name = h.name.take(60), transport = session.transport, hello = h, problem = null, team = team != null && h.team >= 1, told = false) }
+            update(id) { it.copy(online = true, deviceId = h.deviceId, name = h.name.take(60), transport = session.transport, hello = h, problem = null, team = team != null && h.team >= 1, told = false) }
             diag.info("recovery", "Connected to ${h.name} ${h.appVersion} over ${session.transport}")
             fun recording() = beat().recording || _peers.value.find { it.peerId == id }?.health?.beat?.recording == true
             // On the same network a silent connection counts as lost after 30 seconds, and a beat costs nothing there.
@@ -527,7 +561,7 @@ class PeerManager(
             a.tell.receive(); delay(150)   // several changes in a row are told together
         }
     }
-    private fun taken(id: String, from: String, m: TeamMsg, t: TeamSide) { val a = live[id] ?: return
+    @Synchronized private fun taken(id: String, from: String, m: TeamMsg, t: TeamSide) { val a = live[id] ?: return
         m.records.take(1_000).forEach { a.heard[it.key] = it.stamp }; closed(id, a, m.locked); t.take(from, m.records.take(1_000)); a.tell.trySend(Unit) }
     /** The streamer closed or opened the lists. What was refused while they were closed is offered once more. */
     private fun closed(id: String, a: Active, locked: Boolean) { val was = _peers.value.find { it.peerId == id }?.locked ?: return; if (was == locked) return
@@ -600,7 +634,7 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen())
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen(), supportsUnpair = true)
 
     companion object {
         const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SEEN_MS = 300_000L; private const val SHORT: Byte = 2

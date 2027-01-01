@@ -23,7 +23,7 @@ data class PersonCard(val person: Person, val gifts: List<GiftLine>, val visits:
 enum class PersonSort(val label: String) { LIVES("Most LIVEs"), COINS("Most coins"), GIFTS("Most gifts"), TAPS("Most taps"), LATEST("Last seen"), NAME("Name") }
 enum class PeopleFilter(val label: String, val test: (Person) -> Boolean) {
     ALL("Everyone", { true }), GIFTER("Gifters", { it.gifts > 0 }), SUPER_FAN("Super Fans", { it.badges.superFan }), SUBSCRIBER("Subscribers", { it.badges.subscriber }),
-    FAN("Fan club", { it.badges.fanLevel != null || it.badges.superFan }), MODERATOR("Moderators", { it.badges.moderator })
+    FAN("KAI", { it.badges.fanLevel != null || it.badges.superFan }), MODERATOR("Moderators", { it.badges.moderator })
 }
 data class PersonFilter(val query: String = "", val sort: PersonSort = PersonSort.LIVES, val who: PeopleFilter = PeopleFilter.ALL)
 

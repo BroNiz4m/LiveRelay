@@ -235,6 +235,108 @@ class TeamTest {
 
     // ------------------------------------------------------------------ two whole apps
 
+    @Test fun legacyPairingKeepsOfflinePhoneAndRequiresChoiceIfAmbiguous() = runBlocking<Unit> {
+        withTimeout(40_000) {
+            val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val relay = MemoryRelay()
+                val host = Fake("windows", "Original", relay)
+                val db = host.openStore(Mode.PRODUCTION)
+                fun saved(id: String) {
+                    db.update { it.putPeer(id, PeerManager.HOST, id, "unused", null, null, null, db.clock()) }
+                    db.putSetting("device_of:$id", id)
+                }
+                saved("Alpha")
+                val pc = AppCore(host, s)
+                val original = ScreenTarget("Alpha", "Alpha")
+                assertEquals(original, pc.screen.value)
+                pc.start()
+                val phone = AppCore(Fake("android", "Beta", relay), s).also { it.start() }
+                phone.peers.accept(pc.peers.createInvite("https://relay.example.dev"))
+                phone.screen.first { it == original }
+                assertFalse(phone.isScreen())
+                pc.peers.peers.first { it.any { p -> p.online } }
+                val link = phone.peers.peers.first { it.any { p -> p.online } }.single()
+                phone.peers.stop()
+                pc.peers.peers.first { it.none { p -> p.online } }
+                assertEquals(original, phone.screen.value)
+                pc.peers.removePairing(link.peerId)
+                assertEquals(original, pc.screen.value)
+                // An offline client cannot infer revocation from silence. Remove its saved link locally.
+                phone.peers.removePairing(link.peerId)
+                phone.peers.peers.first { it.isEmpty() }
+                assertNull(phone.screen.value)
+                assertTrue(phone.isScreen())
+                assertNull(AppCore(phone.platform, s).screen.value)
+                pc.peers.stop()
+                assertEquals(original, AppCore(host, s).screen.value)
+
+                val ambiguous = Fake("windows", "Old", relay)
+                val old = ambiguous.openStore(Mode.PRODUCTION)
+                for (name in listOf("A", "B")) {
+                    old.update { it.putPeer(name, PeerManager.HOST, name, "unused", null, null, null, old.clock()) }
+                    old.putSetting("device_of:$name", name)
+                }
+                val upgraded = AppCore(ambiguous, s)
+                assertNull(upgraded.screen.value)
+                upgraded.selectScreen(ScreenTarget("A", "A"))
+                assertEquals("A", upgraded.screen.value?.id)
+            } finally { s.cancel() }
+        }
+    }
+
+    @Test fun removalIsScopedToOneLinkAndDoesNotCarryTheOldRole() = runBlocking<Unit> {
+        withTimeout(50_000) {
+            val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val relay = MemoryRelay()
+                fun device(name: String, os: String = "android") =
+                    AppCore(Fake(os, name, relay), s).also { it.start() }
+                suspend fun pair(host: AppCore, phone: AppCore): String {
+                    phone.peers.accept(host.peers.createInvite("https://relay.example.dev"))
+                    val p = host.peers.peers.first { it.any { p -> p.online && p.deviceId == phone.self.id } }
+                        .first { it.deviceId == phone.self.id }
+                    phone.peers.peers.first { it.any { r -> r.online && r.peerId == p.peerId } }
+                    return p.peerId
+                }
+                val host = device("Laptop", "windows")
+                val pc = device("Other", "windows")
+                val a = device("Alpha")
+                val b = device("Beta")
+                val alphaLink = pair(host, a)
+                a.screen.first { it == a.self }
+                host.selectScreen(a.self)
+                val betaLink = pair(host, b)
+                b.screen.first { it == a.self }
+                val more = pair(pc, b)
+                pc.screen.first { it == a.self }
+                b.peers.removePairing(more)
+                pc.peers.peers.first { it.isEmpty() }
+                b.peers.peers.first { it.size == 1 }
+                assertEquals(a.self, b.screen.value)
+                host.peers.removePairing(betaLink)
+                b.peers.peers.first { it.isEmpty() }
+                b.screen.first { it == null }
+                host.peers.peers.first { it.size == 1 }
+                assertTrue(b.isScreen())
+                assertEquals(a.self, host.screen.value)
+                assertEquals(alphaLink, host.peers.peers.value.single().peerId)
+                pair(pc, b)
+                b.screen.first { it == b.self }
+                assertEquals(b.self, pc.screen.value)
+                assertEquals(a.self, host.screen.value)
+                val c = device("Gamma")
+                pair(host, c)
+                c.screen.first { it == a.self }
+                host.peers.removePairing(alphaLink)
+                c.screen.first { it == null }
+                assertFalse(c.isScreen())
+                host.selectScreen(c.self)
+                c.screen.first { it == c.self }
+            } finally { s.cancel() }
+        }
+    }
+
     @Test fun multiDeviceControlAndSound() = runBlocking<Unit> {
         withTimeout(50_000) {
             val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)

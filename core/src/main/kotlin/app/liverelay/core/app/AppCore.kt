@@ -241,10 +241,30 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** The switch that both apps share: comments above the game on the streamer's phone. */
     val screen = team.screen
     val self = ScreenTarget(production.store.deviceId, platform.deviceName.take(60).ifBlank { "Phone" })
-    fun isScreen() = !platform.isHost && (screen.value?.id ?: self.id) == self.id
-    val isStreaming = screen.map { isScreen() }.stateIn(bg, SharingStarted.Eagerly, isScreen())
+    init {
+        peers.onRemoved = { device, last ->
+            if (last) team.leaveTeam() else if (platform.isHost) team.releaseTarget(device)
+        }
+        val paired = peers.peers.value
+        if (paired.isEmpty()) team.leaveTeam()
+        else if (platform.isHost && screen.value == null) {
+            // Upgrade a single legacy phone using its saved device ID, never the first to reconnect.
+            val p = paired.singleOrNull()
+            p?.deviceId?.let { ScreenTarget(it, p.name) }?.takeIf { it.valid() }?.let {
+                team.select(it, automatic = true)
+            }
+        }
+    }
+
+    fun isScreen() = !platform.isHost && (screen.value?.id?.let { it == self.id } ?: peers.peers.value.isEmpty())
+    val isStreaming = combine(screen, peers.peers) { _, _ -> isScreen() }
+        .stateIn(bg, SharingStarted.Eagerly, isScreen())
     fun selectScreen(phone: ScreenTarget) {
-        if ((!platform.isHost && phone == self) || peers.screens.value.any { it.target == phone }) team.select(phone)
+        val paired = peers.peers.value
+        if (paired.isEmpty()) return
+        val known = platform.isHost && paired.any { it.deviceId == phone.id && it.name == phone.name }
+        if (known || (!platform.isHost && phone == self) || peers.screens.value.any { it.target == phone })
+            team.select(phone)
     }
     val overlayIssue = MutableStateFlow<String?>(null)
     val refreshOverlay = MutableStateFlow(0)
@@ -261,7 +281,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         remoteSounds.send(id, k, name, file, ::remote)
 
     private suspend fun handleRemote(c: Control): Control {
-        if (!isScreen() || c.target != self.id) throw PeerError("Streaming device changed")
+        // The first control can beat the initial team snapshot on a fresh connection.
+        // Wait for our assignment, never display on an unassigned phone.
+        if (!platform.isHost && c.target == self.id && screen.value == null)
+            withTimeoutOrNull(2500) { screen.first { it != null } }
+        if (screen.value?.id != self.id || !isScreen() || c.target != self.id) throw PeerError("Streaming device changed")
         val monitor = production.monitor
         when (c.action) {
             "highlight" -> commentFrom("Moderator", c.comment ?: throw PeerError("Missing comment"))
@@ -581,11 +605,12 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val l = lane.value
         // The streamer's own phone: what is pressed here belongs on this screen.
         if (isScreen() && platform.popupsSeen && showsComments(l.mode)) { _highlighted.value = Highlighted(e.roomId, EventUser("", nickname = platform.deviceName), "", e, System.currentTimeMillis()); showComment(e, l.mode == Mode.SIMULATION, true); notice.value = Notice("Shown on this phone"); return@launch }
-        val target = screen.value
+        val target = screen.value ?: if (peers.peers.value.any { it.online && it.hello?.remote == true })
+            withTimeoutOrNull(2500) { screen.first { it != null } } else null
         val ask = CommentAsk(e.roomId, e.key, e.user?.nickname ?: e.user?.handle, e.user?.avatar, e.text.orEmpty(), e.stickers.orEmpty().mapNotNull { it.url })
         val asked = when {
             l.mode != Mode.PRODUCTION -> emptyList()
-            target == null -> if (peers.peers.value.count { it.online } == 1) peers.show(ask) else emptyList()
+            target == null -> if (peers.peers.value.filter { it.online }.singleOrNull()?.hello?.remote == false) peers.show(ask) else emptyList()
             isScreen() || peers.peers.value.none { it.online } -> emptyList()
             else -> listOf(target.name to runCatching { remote(Control(target.id, "highlight", comment = ask)) }.exceptionOrNull()?.message)
         }
@@ -671,7 +696,9 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         else if (d.currency == Donations.RM && d.cents < s.alerts.donations.minCents && d.test == 0L) production.log(d.key, AlertKind.DONATION, AlertOutcome.SUPPRESSED_DISABLED, "below the smallest amount")
         else announce(ask(d), false) }
     /** "Show again" and "Play video": on the paired app when it is connected, because that is the screen of the LIVE. [open]: a video that can only be played by its own page. */
-    fun showDonation(d: Donation, video: Boolean = false, open: (String) -> Unit = {}) = bg.launch { if (donationBusy.value != null) return@launch
+    fun showDonation(d: Donation, video: Boolean = false, open: (String) -> Unit = {}) = bg.launch {
+        // The combined peer status can lag a newly visible local card by one dispatch.
+        if (announcing.value != null || donationBusy.value != null) return@launch
         val a = ask(d, video); val clip = d.sent.firstOrNull { it.isVideo }
         val asked = if (!platform.isHost || video && clip?.embeds != true) emptyList() else peers.show(a); val there = asked.filter { it.second == null }.map { it.first }
         if (there.isNotEmpty()) { notice.value = Notice("On the screen of ${there.joinToString(" and ")}: ${d.name}, ${Donations.money(d.cents, d.currency)}"); return@launch }
@@ -849,7 +876,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         if (platform.isHost) bg.launch {
             peers.peers.collect { list ->
                 if (screen.value == null) {
-                    val phone = list.firstOrNull { it.online && it.hello?.platform == "android" && it.hello?.remote == true }
+                    val phone = list.singleOrNull()?.takeIf { it.online && it.hello?.platform == "android" && it.hello?.remote == true }
                     if (phone != null && phone.hello?.hasScreen == false) team.select(ScreenTarget(phone.hello!!.deviceId, phone.name), automatic = true)
                 }
             }

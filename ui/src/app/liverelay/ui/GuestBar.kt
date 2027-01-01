@@ -38,7 +38,7 @@ private val GOLD = Color(0xFFF3C46F); private val NAVY = Color(0xFF0B1B45); priv
 private fun paint(k: AlertKind) = when (k) {
     AlertKind.SUPER_HERE -> Paint(Color(0xFFA84300), Color(0xFFFFBF83), Color(0xFFFFBF83), Color(0xFF5A2300), Color(0xFFFFE3CB), "Super Fan", Icons.SuperHeart)
     AlertKind.MOD_HERE -> Paint(Color(0xFF3F3F3F), Color(0xFFD9D9D9), Color(0xFFD9D9D9), Color(0xFF2C2C2C), Color(0xFFE6E6E6), "Moderator", Icons.Guard)
-    AlertKind.FAN_HERE -> Paint(Color(0xFF2B1410), Color(0xFFFF5E3A), Color(0xFFFFB5A3), Color(0xFF5A1608), Color(0xFFFFB5A3), "Fan", Icons.FanHeart)
+    AlertKind.FAN_HERE -> Paint(Color(0xFF2B1410), Color(0xFFFF5E3A), Color(0xFFFFB5A3), Color(0xFF5A1608), Color(0xFFFFB5A3), "KAI", Icons.FanHeart)
     else -> Paint(NAVY, Color(0xFFE3A92B), Color(0xFFF4D58A), Color(0xFF412402), GOLD, "Special guest", Icons.Popper)
 }
 /** What the kinds are called and how they are marked, for the pages that switch them. */

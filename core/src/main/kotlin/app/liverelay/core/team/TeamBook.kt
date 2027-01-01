@@ -45,10 +45,28 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     /** Whether the comments stand on the streamer's screen. Both may switch it, and the later one counts. */
     private val _screen = MutableStateFlow<ScreenTarget?>(null)
     val screen: StateFlow<ScreenTarget?> = _screen
-    fun select(value: ScreenTarget, automatic: Boolean = false) {
+    private val screenKey = "$SWITCH:screen"
+
+    // Only an explicit choice can replace a target or resolve a removed target.
+    @Synchronized fun select(value: ScreenTarget, automatic: Boolean = false) {
+        if (automatic && all.containsKey(screenKey)) return
         require(value.valid())
         change("$SWITCH:screen" to encode(ScreenTarget.serializer(), value), at = if (automatic) 1 else 0)
     }
+    @Synchronized fun releaseTarget(device: String?) {
+        if (device != null && screen.value?.id == device) change(screenKey to null)
+    }
+
+    // A device leaving its last link must not broadcast a deletion to its next team.
+    fun leaveTeam() = synchronized(writing) {
+        synchronized(this) {
+            if (all.remove(screenKey) != null) {
+                store.update { it.putShared(SWITCH, "screen", null, 0L) }
+                publish()
+            }
+        }
+    }
+
     private val _announcement = MutableStateFlow(Announcement())
     val announcement: StateFlow<Announcement> = _announcement
     fun announce(value: Announcement) {
@@ -71,7 +89,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     val revision: StateFlow<Long> = _revision
 
     init {
-        store.read { it.allShared().executeAsList() }.forEach { r -> Shared(r.kind, r.id, r.stamp, r.body).let { all[it.key] = it } }
+        store.read { it.allShared().executeAsList() }.forEach { r -> Shared(r.kind, r.id, r.stamp, r.body).let { if (it.stamp > 0) all[it.key] = it } }
         if (store.setting(BEGUN) == null) {
             // VIPs were kept in one setting until 1.9. It stays where it is.
             val old = store.setting(OLD_VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { store.putSetting("$OLD_VIPS.unreadable", raw); null } }?.let(Vips::numbered).orEmpty()

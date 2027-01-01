@@ -20,8 +20,12 @@ private fun String.statusLabel() = lowercase().replace('_', ' ').replaceFirstCha
     val selected by app.screen.collectAsState()
     val phones by app.peers.screens.collectAsState()
     val peers by app.peers.peers.collectAsState()
-    if (peers.isEmpty() && selected == null) return
-    val choices = (listOfNotNull(app.self.takeUnless { app.platform.isHost }) + phones.map { it.target }).distinctBy { it.id }
+    if (peers.isEmpty()) return
+    val saved = if (app.platform.isHost) peers.mapNotNull { peer ->
+        peer.deviceId?.let { ScreenTarget(it, peer.name) }?.takeIf { it.valid() }
+    } else emptyList()
+    val choices = (listOfNotNull(app.self.takeUnless { app.platform.isHost }) + phones.map { it.target } + saved)
+        .distinctBy { it.id }
     val target = selected
     var choose by remember { mutableStateOf<ScreenTarget?>(null) }
     choose?.let { next ->
@@ -30,7 +34,8 @@ private fun String.statusLabel() = lowercase().replace('_', ' ').replaceFirstCha
     }
     Panel(gap = 8.dp) {
         Head("Streaming device", Icons.Phone, Hue.BLUE)
-        if (target == null) Muted("Connect a phone running LiveRelay 1.23 or later.")
+        if (target == null) Muted(if (choices.isEmpty()) "Connect the streaming phone to choose it." else
+            "Choose the phone used for LIVE. Other phones act as moderators.")
         if (target != null) key(target.id) {
             val here = app.isScreen()
             val info = phones.find { it.target.id == target.id }
@@ -53,7 +58,9 @@ private fun String.statusLabel() = lowercase().replace('_', ' ').replaceFirstCha
             } else Muted("Check the connection or reopen LiveRelay on this phone. Overlays stay assigned to it.")
         }
         choices.filter { it.id != target?.id }.forEach { p ->
-            TextBtn("Use ${p.name} · ${if (p == app.self) "this phone" else p.id.takeLast(4)}", { choose = p })
+            val suffix = if (p == app.self) "this phone" else p.id.takeLast(4) +
+            if (phones.any { it.target.id == p.id }) "" else " · Offline"
+        TextBtn("Use ${p.name} · $suffix", { choose = p })
         }
     }
 }
@@ -83,7 +90,7 @@ private fun String.statusLabel() = lowercase().replace('_', ' ').replaceFirstCha
 @Composable internal fun RecoveryWarning() {
     val app = LocalApp.current
     val target = app.screen.collectAsState().value ?: return
-    if (app.isScreen()) return
+    if (app.isScreen() || app.peers.peers.collectAsState().value.isEmpty()) return
     val route = app.peers.screens.collectAsState().value.find { it.target.id == target.id }
     val failure = route?.problem ?: if (route == null && app.monitorState.collectAsState().value.recording)
         "Offline. Check the connection or reopen LiveRelay on the streaming phone." else return

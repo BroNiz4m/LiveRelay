@@ -15,7 +15,7 @@ enum class AlertKind(val label: String, val needsSound: Boolean = false, val sil
     /** Somebody from the list of special guests is here. */
     GUEST("Special guests", silent = true),
     /** The same for everybody whom TikTok marks with a badge. */
-    SUPER_HERE("Super Fans joining", silent = true), MOD_HERE("Moderators joining", silent = true), FAN_HERE("Fans joining", silent = true),
+    SUPER_HERE("Super Fans joining", silent = true), MOD_HERE("Moderators joining", silent = true), FAN_HERE("KAI joining", silent = true),
     /** Many gifts of one person in a row. */
     COMBO("Gift Combo", silent = true),
     /** Somebody has taken one of the first three places among the gifters. Somebody else has tapped the most. */

@@ -81,6 +81,7 @@ internal fun OverlayLayout.conflicts(): List<String> {
     val target by app.screen.collectAsState()
     val phone = app.peers.screens.collectAsState().value.firstOrNull { it.target.id == target?.id }
     val local by app.isStreaming.collectAsState()
+    if (!local && app.peers.peers.collectAsState().value.isEmpty()) return
     val scope = rememberCoroutineScope()
     val layout = if (local) {
         app.phoneSize.collectAsState().value
