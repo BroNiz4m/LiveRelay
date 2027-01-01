@@ -65,7 +65,8 @@ class GlassTest {
             val said = listOf("Akim" to "gg bang, mantap", "Farah ✨" to "lepas ni siapa main? aku nak join sekali boleh tak bang", "小雨" to "savage tadi lawa 🔥", "Mira" to "push tower dulu").mapIndexed { i, (a, b) -> ChatLine("$i", a, null, b, moderator = i == 3, special = i == 1 && dark, vip = i == 1 || i == 2, badges = Badges(subscriber = i == 3, superFan = i == 1 && !dark, fanLevel = if (i == 2) 12 else null)) }; val v = ChatView(said, likes = 7_914, viewers = 31)
             shot("giftchat-$n", if (wide) 780 else 390, if (wide) 360 else 700, 2f, 12, false) {
                 Game(dark) {
-                    val lines = said.take(3) + said.last().copy(text = "", gift = ChatGift("gift", "Rose", null, 12, 12, true))
+                    val lines = listOf(said.first().copy(text = "Bang ni ID saya 123456", repetitions = 4),
+                        said[1].copy(text = "GG", repetitions = 3), said[2]) + said.last().copy(text = "", gift = ChatGift("gift", "Rose", null, 12, 12, true))
                     val screen = v.copy(lines = lines)
                     AnnouncementBubble(Announcement("Next match · 9 PM", colour = 1), Modifier.padding(20.dp))
                     Box(Modifier.padding(start = 10.dp, top = 100.dp)) {

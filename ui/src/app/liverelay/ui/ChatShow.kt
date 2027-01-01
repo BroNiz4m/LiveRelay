@@ -193,6 +193,11 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
         Avatar(l.name, l.avatar, 19)
         Text(message, Modifier.weight(1f, false), color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
             inlineContent = inline, style = BOLD.copy(shadow = Shadow(Ink.edge, Offset(0f, 1f), 3f)))
+        if (l.repetitions > 1) {
+            Text("×" + Fmt.n(l.repetitions.toLong()), Modifier.background(Ink.edge.copy(alpha = .78f), CircleShape)
+                .padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White,
+                style = BOLD.copy(fontSize = 10.sp, lineHeight = 13.sp), maxLines = 1)
+        }
         l.stickers.forEach { u ->
             picture(u)?.let { Image(it, "Sticker", Modifier.size(19.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)), contentScale = ContentScale.Fit, filterQuality = FilterQuality.Medium) }
                 ?: Icon(Icons.HeartFull, "Sticker loading", Modifier.size(16.dp), tint = Ink.soft)

@@ -77,7 +77,7 @@ class HighlightTest {
 
 /** The newest comments above the game. */
 class ScreenChatTest {
-    private var now = 1_000_000L; private val f = SimFactory(5); private val reader = Normalizer("t"); private val chat = ScreenChat { now }
+    private var now = 1_800_000_000_000L; private val f = SimFactory(5, now = { now }); private val reader = Normalizer("t"); private val chat = ScreenChat { now }
     private fun ev(r: RawMessage, room: String = "7") = (reader.normalize(r, room) as Normalizer.Result.Event).event
     private fun say(n: Int, text: String, room: String = "7", stickers: List<Int> = emptyList()) { now += 1_000; chat.offer(ev(f.chat(f.users[n], text, stickers = stickers), room)) }
     private val texts get() = chat.view.value.lines.map { it.text }
@@ -88,7 +88,8 @@ class ScreenChatTest {
         chat.offer(first.copy(user = first.user!!.copy(nickname = "\uFFF4\u200B")))
         chat.offer(first)
         chat.offer(first.copy(key = "next"))
-        assertEquals(listOf("😂👍🏽❤️‍🔥", "😂👍🏽❤️‍🔥"), texts)
+        assertEquals(listOf("😂👍🏽❤️‍🔥"), texts)
+        assertEquals(2, chat.view.value.lines.single().repetitions)
         assertEquals(f.users[2].handle, chat.view.value.lines.first().name)
         val bytes = PbWriter().msg(1) { long(2, 909); long(3, 900000) }
             .msg(2) { long(1, 55); str(3, "sample") }
@@ -153,16 +154,106 @@ class ScreenChatTest {
         for (i in 1..4) say(i, "nombor $i"); assertEquals(listOf("nombor 1", "nombor 2", "nombor 3", "nombor 4"), texts); say(5, "  dua\n baris "); assertEquals(listOf("nombor 2", "nombor 3", "nombor 4", "dua baris"), texts); now += 3_600_000; assertEquals(4, texts.size, "nothing fades by itself")
         val l = chat.view.value.lines.last(); assertEquals(f.users[5].nickname, l.name); assertFalse(l.moderator); say(7, "aku mod"); assertTrue(chat.view.value.lines.last().moderator)
     }
-    @Test fun `only real commands and duplicate event IDs are left out`() {
-        say(1, "gg"); say(1, "GG"); say(2, "gg"); assertEquals(listOf("gg", "GG", "gg"), texts); for (c in listOf("!main Akim 737373737 (1234)", "!show 8078", "!hide", "! buang 737373737", "@Akim !main 737373737")) say(3, c); assertEquals(3, texts.size)
-        now += 61_000; say(1, "gg"); assertEquals(4, texts.size); say(4, "", stickers = listOf(1, 2)); assertEquals(2, chat.view.value.lines.last().stickers.size); say(4, "", stickers = listOf(1, 2)); assertEquals(4, texts.size); say(4, "", stickers = listOf(3)); assertEquals(1, chat.view.value.lines.last().stickers.size)
+    @Test fun `commands stay out and repeated messages share a slot only for the same viewer`() {
+        say(1, "gg"); say(1, "GG"); say(2, "gg")
+        assertEquals(listOf("gg", "gg"), texts)
+        assertEquals(listOf(2, 1), chat.view.value.lines.map { it.repetitions })
+        for (c in listOf("!main Akim 737373737 (1234)", "!show 8078", "!hide", "! buang 737373737", "@Akim !main 737373737")) say(3, c)
+        assertEquals(2, texts.size)
+        say(1, "gg"); assertEquals(3, texts.size)
+        say(4, "", stickers = listOf(1, 2)); say(4, "", stickers = listOf(1, 2))
+        assertEquals(2, chat.view.value.lines.last().repetitions)
+        assertEquals(2, chat.view.value.lines.last().stickers.size)
+        say(4, "", stickers = listOf(3))
+        assertEquals(1, chat.view.value.lines.last().stickers.size)
+        assertEquals(1, chat.view.value.lines.last().repetitions)
+    }
+
+    @Test fun `ID grouping keeps the first message, with a fixed 30 second deadline`() {
+        say(1, "Bang ni ID saya 123456")
+        say(1, "ni id 123456"); say(1, "123 456"); say(1, "Bang invite 123456")
+        assertEquals("Bang ni ID saya 123456", texts.single())
+        assertEquals(4, chat.view.value.lines.single().repetitions)
+        now += 25_000
+        say(1, "123456")
+        assertEquals(5, chat.view.value.lines.single().repetitions)
+        say(1, "123456")
+        assertEquals(listOf(5, 1), chat.view.value.lines.map { it.repetitions })
+    }
+
+    @Test fun `another person, a corrected ID, a server change and questions stay distinct`() {
+        say(1, "123456 (7890)"); say(1, "ID 123 456 server 7890"); say(1, "123456 7890")
+        say(1, "123456 (7891)")
+        assertEquals(listOf(3, 1), chat.view.value.lines.map { it.repetitions })
+        chat.clear()
+        say(1, "123456"); say(1, "123457"); say(1, "123456 dah invite ke?"); say(1, "salah id 123456")
+        assertEquals(4, texts.size)
+        chat.clear()
+        say(1, "123456"); say(2, "id 123456")
+        assertEquals(2, texts.size)
+        for (text in listOf("RM10", "500 likes", "20k", "RM123456", "123456 likes", "123456?", "invite 123456 lepas ni")) {
+            chat.clear(); say(1, text); now += 7_000; say(1, text)
+            assertEquals(2, texts.size, text)
+        }
+    }
+
+    @Test fun `stretched shouts and repeated emoji group without extending the five second window`() {
+        say(1, "Banggg"); say(1, "Banggggg"); say(1, "BAN GGG")
+        assertEquals(3, chat.view.value.lines.single().repetitions)
+        now += 2_000; say(1, "bang")
+        assertEquals(2, texts.size)
+        say(1, "🔥"); say(1, "🔥🔥🔥"); say(1, "😂")
+        assertEquals(listOf(3, 1, 2, 1), chat.view.value.lines.map { it.repetitions })
+    }
+
+    @Test fun `different messages share space, independent of badges and gifts`() {
+        for (author in listOf(7, 2, 1)) {
+            chat.clear()
+            repeat(4) { say(author, "text $it") }
+            assertEquals(4, texts.size)
+            say(8, "other")
+            repeat(6) { say(author, "next $it") }
+            assertEquals(listOf("other", "next 4", "next 5"), texts)
+            chat.offer(ev(f.gift(f.users[author], SimFactory.ROSE, 1, false, 901)))
+            say(author, "next 6")
+            chat.offer(ev(f.gift(f.users[author], SimFactory.ROSE, 4, true, 901)))
+            assertEquals(listOf("other", "next 5", "", "next 6"), texts)
+            assertEquals(4, chat.view.value.lines[2].gift?.count)
+        }
+    }
+
+    @Test fun `an evicted ID cannot reappear until expiry, a new room is independent`() {
+        say(1, "123456")
+        repeat(4) { say(10 + it, "different") }
+        say(1, "bang invite 123456")
+        assertFalse(texts.contains("bang invite 123456"))
+        now += 30_000; say(1, "123456")
+        assertEquals("123456", texts.last())
+        say(1, "123456", room = "9")
+        assertEquals(1, chat.view.value.lines.single().repetitions)
+    }
+
+    @Test fun `recovered and local comments use one grouping rule and count each event once`() {
+        chat.fold(true)
+        val first = ev(f.chat(f.users[1], "123456"))
+        val next = ev(f.chat(f.users[1], "ID 123456", time = now + 4000))
+        chat.fill("7", listOf(first, next))
+        chat.fold(true)
+        chat.offer(first)
+        chat.supplement("7", listOf(next, first), true)
+        val third = ev(f.chat(f.users[1], "123 456", time = now + 8000))
+        chat.supplement("7", listOf(third), false)
+        chat.offer(third)
+        assertEquals(3, chat.view.value.lines.single().repetitions)
+        assertEquals(0, chat.view.value.fresh)
+        assertEquals(first.key, chat.view.value.lines.single().id)
     }
     @Test fun `folded it counts what is new, and unfolds with the next LIVE`() {
         say(1, "a"); chat.fold(true); say(2, "b"); say(3, "c"); chat.offer(ev(f.like(f.users[1], 5, 7_914))); chat.offer(ev(f.viewers(31))); chat.view.value.let { assertEquals(2, it.fresh); assertEquals(7_914L, it.likes); assertEquals(31L, it.viewers); assertTrue(it.folded); assertEquals(3, it.lines.size) }
         chat.fold(false); assertEquals(0, chat.view.value.fresh); chat.fold(true); say(4, "d", room = "8"); chat.view.value.let { assertFalse(it.folded); assertEquals(listOf("d"), it.lines.map { l -> l.text }); assertNull(it.likes) }
     }
     @Test fun `what was said a moment ago is there at once and counts as nothing new`() {
-        say(1, "baru"); chat.fold(true); val old = listOf("satu", "dua", "tiga", "empat").mapIndexed { i, t -> ev(f.chat(f.users[10 + i], t)) }; chat.fill("7", old, 500, 12); chat.view.value.let { assertEquals(listOf("dua", "tiga", "empat", "baru"), it.lines.map { l -> l.text }); assertEquals(0, it.fresh); assertTrue(it.folded); assertEquals(500L, it.likes) }
+        say(1, "baru"); chat.fold(true); val old = listOf("satu", "dua", "tiga", "empat").mapIndexed { i, t -> ev(f.chat(f.users[10 + i], t, time = now - 4000 + i)) }; chat.fill("7", old, 500, 12); chat.view.value.let { assertEquals(listOf("dua", "tiga", "empat", "baru"), it.lines.map { l -> l.text }); assertEquals(0, it.fresh); assertTrue(it.folded); assertEquals(500L, it.likes) }
         chat.fill("9", old.map { it.copy(roomId = "9") }); chat.view.value.let { assertFalse(it.folded); assertEquals(4, it.lines.size); assertNull(it.likes) }
     }
 }

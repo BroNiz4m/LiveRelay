@@ -18,7 +18,7 @@ data class ChatConfig(val upright: PopupPlace = PopupPlace(0.02f, 0.6f), val sid
 data class ChatLine(val id: String, val name: String, val avatar: String?, val text: String, val stickers: List<String> = emptyList(), val moderator: Boolean = false,
     val userId: String = "", val handle: String? = null, val badges: Badges = Badges(),
     val vip: Boolean = false, val special: Boolean = false,
-    val at: Long = 0, val gift: ChatGift? = null) {
+    val at: Long = 0, val gift: ChatGift? = null, val repetitions: Int = 1) {
     val roles get() = buildList {
         if (special) add(ChatRole.GUEST)
         if (badges.superFan) add(ChatRole.SUPER)
@@ -68,6 +68,8 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
     private val _view = MutableStateFlow(ChatView()); val view: StateFlow<ChatView> = _view
     private var room: String? = null
     private val seen = LinkedHashSet<String>()
+    private val repeats = ChatRepetitions()
+    private var groupedComments = 0
     private val painted = LinkedHashSet<String>()
     private var local = 0
     private var relayed = 0
@@ -80,7 +82,7 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
         while (painted.size > 512) painted.remove(painted.first())
     }
     @Synchronized fun summary() = "Local $local · peer $relayed · drawn $displayed"
-    @Synchronized fun skipped() = "Duplicate $duplicate · command $commands · invalid $invalid"
+    @Synchronized fun skipped() = "Duplicate $duplicate · grouped $groupedComments · command $commands · invalid $invalid"
 
     @Synchronized fun offer(e: CanonicalEvent) {
         if (e.roomId != room) { clear(); room = e.roomId }
@@ -117,18 +119,32 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
                 }
             }
         }
+        if (g == null) {
+            val original = repeats.original(e, item)
+            if (original != null) {
+                groupedComments++
+                val index = v.lines.indexOfFirst { it.id == original }
+                if (index < 0) return v
+                val row = v.lines[index]
+                return v.copy(lines = v.lines.toMutableList().apply {
+                    set(index, row.copy(repetitions = row.repetitions + 1))
+                })
+            }
+        }
         val entries = v.lines + item
-        val lines = (if (fresh) entries else entries.sortedBy { it.at }).takeLast(LINES)
+        val lines = (if (fresh) entries else entries.sortedBy { it.at }).fairSlots()
         return v.copy(lines = lines, fresh = if (v.folded && fresh && item in lines) v.fresh + 1 else v.fresh)
     }
 
     /** What was said before this app was there, oldest first. Counts as nothing new. */
     @Synchronized fun fill(roomId: String, before: List<CanonicalEvent>, likes: Long? = null, viewers: Long? = null) {
-        if (roomId != room) { clear(); room = roomId }; val v = _view.value
-        _view.value = v.copy(lines = (before.filter { it.roomId == roomId }.mapNotNull { line(it, false) } + v.lines).takeLast(LINES), likes = v.likes ?: likes, viewers = v.viewers ?: viewers)
+        if (roomId != room) { clear(); room = roomId }
+        var v = _view.value
+        for (event in before) if (event.roomId == roomId) v = append(v, event, false, false)
+        _view.value = v.copy(likes = v.likes ?: likes, viewers = v.viewers ?: viewers)
     }
     @Synchronized fun fold(on: Boolean) { _view.value = _view.value.copy(folded = on, fresh = 0) }
-    @Synchronized fun clear() { room = null; seen.clear(); painted.clear(); local = 0; relayed = 0; duplicate = 0; commands = 0; invalid = 0; displayed = 0; _view.value = ChatView() }
+    @Synchronized fun clear() { room = null; repeats.clear(); groupedComments = 0; seen.clear(); painted.clear(); local = 0; relayed = 0; duplicate = 0; commands = 0; invalid = 0; displayed = 0; _view.value = ChatView() }
 
     private fun line(e: CanonicalEvent, peer: Boolean): ChatLine? {
         val u = e.user
@@ -145,7 +161,7 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
         if (peer) relayed++ else local++
         return ChatLine(e.key, visibleName(u.nickname?.replace(SPACE, " ")) ?: visibleName(u.handle) ?: "Someone",
             u.avatar, text.take(200).dropLastWhile { it.isHighSurrogate() }, e.stickers.orEmpty().mapNotNull { it.url }.take(3),
-            u.moderator, u.id, u.handle, u.badges, at = e.serverTime, gift = gift)
+            u.moderator, u.id, u.handle, u.badges, at = e.serverTime.takeIf { it > 0 } ?: clock(), gift = gift)
     }
     companion object {
         const val LINES = 4

@@ -180,12 +180,14 @@ class AppCoreTest {
             desktop.inject(listOf(plain, f.chat(f.users[187], "hello 🎮"), f.chat(f.users[2], "!show"),
                 f.gift(f.users[23], SimFactory.ROSE, 1, false, 901), f.gift(f.users[23], SimFactory.ROSE, 3, true, 901)))
             val view = phone.chat.first { v -> v?.lines?.any { it.gift?.count == 3L } == true }!!
-            assertEquals(listOf("hello 🎮", "hello 🎮", ""), view.lines.map { it.text })
+            assertEquals(listOf("hello 🎮", ""), view.lines.map { it.text })
+            assertEquals(2, view.lines.first().repetitions)
             mobile.inject(listOf(plain))
             val room = phone.monitorState.value.roomId!!
             while (phone.production.store.comments(room, 10).size < 2) delay(100)
             assertEquals(listOf("hello 🎮", "hello 🎮"), phone.production.store.comments(room, 10).map { it.text })
-            assertEquals(3, phone.chat.value!!.lines.size)
+            assertEquals(2, phone.chat.value!!.lines.size)
+            assertEquals(2, phone.chat.value!!.lines.first().repetitions)
             assertNull(phone.comments.card.value)
             phone.peers.stop()
             pc.peers.peers.first { peers -> peers.none { it.online } }
