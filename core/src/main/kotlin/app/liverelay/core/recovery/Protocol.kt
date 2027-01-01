@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicLong
     val layout: app.liverelay.core.alerts.OverlayLayout? = null,
     val screens: List<ScreenRoute> = emptyList(), val overlayIssue: String? = null,
     val lastComment: String? = null,
+    val phones: List<app.liverelay.core.team.ScreenTarget> = emptyList(),
 ) {
     /** A LIVE is being recorded, or was until a moment ago. */
     val recording get() = phase in setOf("CONNECTING", "CONNECTED", "RECONNECTING")

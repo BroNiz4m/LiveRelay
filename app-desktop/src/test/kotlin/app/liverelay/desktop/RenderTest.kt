@@ -162,6 +162,20 @@ class RenderTest {
             try { var t = 0L; suspend fun run(n: Int) = repeat(n) { scene.render(t); t += 100_000_000; delay(40) }
                 run(6); taps.forEach { (x, y) -> val at = Offset(x * d, y * d); for (k in listOf(androidx.compose.ui.input.pointer.PointerEventType.Move, androidx.compose.ui.input.pointer.PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventType.Release)) scene.sendPointerEvent(k, at); run(7) }
                 base.glass(true); repeat(2) { scene.render(t); t += 16_000_000 }; val b = scene.render(t).encodeToData()!!.bytes; File(out, "$name.png").writeBytes(b); assertTrue(b.size > 3_000, "$name looks empty") } finally { scene.close() } }
+        val pickerPlatform = DesktopPlatform(Files.createTempDirectory("lr-picker").toFile()) {}
+        val saved = pickerPlatform.openStore(Mode.PRODUCTION)
+        for (name in listOf("Alpha", "Beta", "Gamma")) {
+            saved.update { it.putPeer(name, "HOST", name, "unused", null, null, null, saved.clock()) }
+            saved.putSetting("device_of:$name", name)
+        }
+        val picker = AppCore(pickerPlatform, scope)
+        check(picker.screen.value == null)
+        shot(picker, "choose-phone", 1280, 800, 1f) { DesktopUi(start = Tab.Recovery) }
+        shot(picker, "confirm-phone", 1280, 800, 1f, taps = listOf(316f to 367f)) { DesktopUi(start = Tab.Recovery) }
+        check(picker.screen.value == null)
+        picker.selectScreen(picker.streamingPhones().first())
+        check(picker.screen.value?.name == "Alpha")
+        shot(picker, "chosen-phone", 1280, 800, 1f) { DesktopUi(start = Tab.Recovery) }
         shot(phone, "guests-none-360", 360, 640, 1.5f) { GuestsScreen() }; shot(phone, "pair-none-360", 360, 760, 1.5f) { RecoveryScreen() }; shot(home, "pair-none-pc", 1280, 720, 1f) { DesktopUi(start = Tab.Recovery) }
         val now = System.currentTimeMillis(); for (a in listOf(home, phone)) { for (h in listOf("bos.agency", "a_very_long_username.24", "dato.amir")) { delay(3); assertTrue(a.addGuest(h)) }; a.production.store.putSetting("x", "y") }
         val book = AppCore::class.java.getDeclaredField("team").apply { isAccessible = true }; for (a in listOf(home, phone)) (book.get(a) as app.liverelay.core.team.TeamBook).run { came("dato.amir", app.liverelay.core.team.Came(now, "Dato Amir")); came("bos.agency", app.liverelay.core.team.Came(now - 30 * 3_600_000L, "Bos Agency 👑")) }

@@ -99,15 +99,17 @@ private val chips = Arrangement.spacedBy(8.dp)
     if (export) ExportDialog(sessions, peers) { export = false }
     locked?.let { f -> var pw by remember { mutableStateOf("") }; Sheet("Password of this file", { locked = null }, { Btn("Import", { locked = null; import(f, pw) }, primary = true, enabled = pw.isNotEmpty()) }) { Field(pw, { pw = it }, Modifier.fillMaxWidth(), label = "Password", secret = true) } }
     val selected by app.screen.collectAsState()
-    val one = peers.firstOrNull { it.online } ?: peers.firstOrNull()
-    if (!host.isPhone && one != null) Top { Lamp(if (one.online) C.good else C.offText, 9); Text(if (one.online) "Connected" else "Not connected", Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) }
+    val chosenPhone = selected?.takeUnless { host.isPhone }
+    val one = chosenPhone?.let { choice -> peers.firstOrNull { it.deviceId == choice.id } }
+        ?: peers.firstOrNull { it.online } ?: peers.firstOrNull()
+    if (!host.isPhone && one != null) Top { Lamp(if (one.online) C.good else C.offText, 9); Text(if (chosenPhone != null && one.deviceId == chosenPhone.id) { if (one.online) "Streaming phone online" else "Streaming phone offline" } else if (one.online) "Connected" else "Not connected", Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) }
     Page {
         Together(one, settings.relayUrl.isNotBlank() || host.isPhone, selected?.id, app.self.id)
         StreamingDevice()
         Two({ Panel(gap = 8.dp) { Head(if (host.isPhone) "Your moderator" else "Pair a phone", Icons.Link, Hue.BLUE); if (host.isPhone) Waiting { pairing = true } else Inviting { pairing = true } }
         Column { if (peers.isNotEmpty()) Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { HueTile(if (host.isPhone) Icons.Computer else Icons.Phone, if (p.online) Hue.GREEN else Hue.BLUE, 40); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall)
-                    if (!host.isPhone && selected != null && p.deviceId != null)
+                    if (!host.isPhone && p.deviceId != null)
                         Muted(if (p.deviceId == selected?.id) "Streaming Device" else "Moderator")
                     Text(if (p.online) "Connected over ${if (p.transport == "LAN") "the local network" else "the relay"} · version ${p.hello?.appVersion}" else p.problem ?: "Not connected", color = if (p.online) C.link else C.muted, style = MaterialTheme.typography.bodySmall) }
                     if (p.syncing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); IconButton({ unpair = p }) { Icon(Icons.Delete, "Remove ${p.name}", Modifier.size(20.dp), tint = C.muted) } }
@@ -141,11 +143,10 @@ private val chips = Arrangement.spacedBy(8.dp)
     val computer: @Composable (Modifier) -> Unit = { m -> val mine = !host.isPhone; Device(m, Icons.Computer, Hue.BLUE, if (mine) "This computer" else if (p != null) p.name else "Computer", if (mine) "Moderator" else if (on) "Connected" else p?.problem ?: "Not connected", mine || on) }
     val phoneRole = when {
         p == null -> "Standalone"
-        target == null -> "Pending"
         target == self -> "Streaming Device"
         else -> "Moderator"
     }
-    val phone: @Composable (Modifier) -> Unit = { m -> val mine = host.isPhone; Device(m, Icons.Phone, Hue.PINK, if (mine) "This phone" else if (p != null) p.name else "Phone", if (mine) phoneRole else if (on) "Connected" else p?.problem ?: "Not connected", mine || on) }
+    val phone: @Composable (Modifier) -> Unit = { m -> val mine = host.isPhone; Device(m, Icons.Phone, Hue.PINK, if (mine) "This phone" else if (p != null) p.name else "Phone", if (mine) phoneRole else if (target != null && p?.deviceId == target) { if (on) "Streaming Device · Online" else "Streaming Device · Offline" } else if (on) "Moderator · Online" else p?.problem ?: "Not connected", mine || on) }
     Row(Modifier.fillMaxWidth().glass(cardRadius).padding(horizontal = if (host.isPhone) 8.dp else 28.dp, vertical = 18.dp).semantics(true) {}, verticalAlignment = Alignment.Top) { (if (host.isPhone) phone else computer)(Modifier.weight(1.3f)); Wire(line, on, Modifier.weight(0.55f))
         Device(Modifier.weight(1f), if (lan) Icons.Wifi else Icons.Cloud, Hue.SKY, if (lan) "Same Wi-Fi" else "Relay", if (lan) "Directly" else if (relay) "On any network" else "Not set up yet", on, 0.72f); Wire(line, on, Modifier.weight(0.55f)); (if (host.isPhone) computer else phone)(Modifier.weight(1.3f)) } }
 @Composable private fun Device(m: Modifier, icon: ImageVector, hue: Int, name: String, about: String, on: Boolean, size: Float = 1f) { val s = (if (LocalHost.current.isPhone) 62 else 84)
@@ -157,8 +158,8 @@ private val chips = Arrangement.spacedBy(8.dp)
 @OptIn(ExperimentalLayoutApi::class) @Composable private fun Inviting(short: () -> Unit) { val app = LocalApp.current; val host = LocalHost.current; val s by app.settings.collectAsState(); val i by app.peers.invite.collectAsState(); var copied by remember(i?.pairId) { mutableStateOf(false) }; var ask by remember { mutableStateOf(false) }; val ready = Invite.usable(s.relayUrl.trim().trimEnd('/'))
     fun copy(x: Invite) { host.copy(x.link()); copied = true }
     if (ask) Ask("Cancel the invitation?", "The link that you sent stops working.", "Cancel invite", true, { ask = false }) { app.peers.cancelInvite() }
-    val open = i; if (open == null) { Btn("Share invite link", { copy(app.peers.createInvite(s.relayUrl)) }, primary = true, enabled = ready, icon = Icons.Link); Muted(if (ready) "Send it to the streamer. It works once, for 24 hours, also while this computer is off." else "Enter the address of your relay on this page first.", Modifier.padding(top = 7.dp)) }
-    else Panel(gap = 10.dp) { Text(if (copied) "The link is copied" else "An invite link is open", style = MaterialTheme.typography.titleSmall); Text("Paste it into a message to the streamer. Do not post it in a group: whoever opens it first is paired.", style = MaterialTheme.typography.bodyMedium)
+    val open = i; if (open == null) { Btn("Share invite link", { copy(app.peers.createInvite(s.relayUrl)) }, primary = true, enabled = ready, icon = Icons.Link); Muted(if (ready) "Send it to the phone you want to pair. It works once, for 24 hours, also while this computer is off." else "Enter the address of your relay on this page first.", Modifier.padding(top = 7.dp)) }
+    else Panel(gap = 10.dp) { Text(if (copied) "The link is copied" else "An invite link is open", style = MaterialTheme.typography.titleSmall); Text("Share it privately with the phone you want to pair. Whoever opens it first is paired.", style = MaterialTheme.typography.bodyMedium)
         Muted("Valid until ${Fmt.date(open.expiresAt)}, for one phone. You may close LiveRelay: pairing finishes when it is open again."); FlowRow(horizontalArrangement = chips, verticalArrangement = chips) { Btn("Copy the link", { copy(open) }, primary = true, icon = if (copied) Icons.Check else Icons.ContentCopy); Btn("Cancel invite", { ask = true }, danger = true) } }
     TextBtn("Pair with a short code instead", short) }
 

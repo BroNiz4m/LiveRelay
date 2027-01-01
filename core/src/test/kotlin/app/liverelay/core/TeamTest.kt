@@ -249,10 +249,18 @@ class TeamTest {
                 saved("Alpha")
                 val pc = AppCore(host, s)
                 val original = ScreenTarget("Alpha", "Alpha")
-                assertEquals(original, pc.screen.value)
+                assertNull(pc.screen.value)
+                assertEquals(listOf(original), pc.streamingPhones())
                 pc.start()
                 val phone = AppCore(Fake("android", "Beta", relay), s).also { it.start() }
                 phone.peers.accept(pc.peers.createInvite("https://relay.example.dev"))
+                phone.peers.peers.first { links -> links.any { original in it.health?.beat?.phones.orEmpty() } }
+                assertNull(pc.screen.value)
+                assertNull(phone.screen.value)
+                assertFalse(phone.isScreen())
+                assertTrue(original in phone.streamingPhones())
+                assertTrue(pc.self !in phone.streamingPhones())
+                pc.selectScreen(original)
                 phone.screen.first { it == original }
                 assertFalse(phone.isScreen())
                 pc.peers.peers.first { it.any { p -> p.online } }
@@ -304,8 +312,10 @@ class TeamTest {
                 val a = device("Alpha")
                 val b = device("Beta")
                 val alphaLink = pair(host, a)
-                a.screen.first { it == a.self }
+                assertNull(a.screen.value)
+                assertFalse(a.isScreen())
                 host.selectScreen(a.self)
+                a.screen.first { it == a.self }
                 val betaLink = pair(host, b)
                 b.screen.first { it == a.self }
                 val more = pair(pc, b)
@@ -322,6 +332,9 @@ class TeamTest {
                 assertEquals(a.self, host.screen.value)
                 assertEquals(alphaLink, host.peers.peers.value.single().peerId)
                 pair(pc, b)
+                assertNull(pc.screen.value)
+                assertNull(b.screen.value)
+                pc.selectScreen(b.self)
                 b.screen.first { it == b.self }
                 assertEquals(b.self, pc.screen.value)
                 assertEquals(a.self, host.screen.value)
@@ -333,6 +346,45 @@ class TeamTest {
                 assertFalse(c.isScreen())
                 host.selectScreen(c.self)
                 c.screen.first { it == c.self }
+            } finally { s.cancel() }
+        }
+    }
+
+    @Test fun manualChoiceSurvivesOfflineAndRejectsOldAutoAssignments() = runBlocking<Unit> {
+        withTimeout(40000) {
+            val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val relay = MemoryRelay()
+                val pc = AppCore(Fake("windows", "PC", relay), s).also { it.start() }
+                val a = AppCore(Fake("android", "A", relay), s).also { it.start() }
+                val b = AppCore(Fake("android", "B", relay), s).also { it.start() }
+                val auto = LiveJson.encodeToString(ScreenTarget.serializer(), b.self)
+                val book = TeamBook(pc.production.store, s)
+                book.take(listOf(Shared("SWITCH", "screen", 1, auto)), false)
+                assertNull(book.screen.value)
+                a.peers.accept(pc.peers.createInvite("https://relay.example.dev"))
+                pc.peers.screens.first { it.any { p -> p.target == a.self } }
+                assertNull(pc.screen.value)
+                pc.selectScreen(a.self)
+                a.screen.first { it == a.self }
+                a.peers.stop()
+                pc.peers.peers.first { it.none { p -> p.online } }
+                b.peers.accept(pc.peers.createInvite("https://relay.example.dev"))
+                b.screen.first { it == a.self }
+                assertFalse(b.isScreen())
+                assertEquals(a.self, pc.screen.value)
+                b.peers.peers.first { links -> links.any { a.self in it.health?.beat?.phones.orEmpty() } }
+                b.selectScreen(b.self)
+                pc.screen.first { it == b.self }
+                b.selectScreen(a.self)
+                pc.screen.first { it == a.self }
+                b.peers.removePairing(b.peers.peers.value.single().peerId)
+                pc.peers.peers.first { it.size == 1 }
+                assertEquals(a.self, pc.screen.value)
+                a.peers.start()
+                pc.peers.screens.first { it.any { p -> p.target == a.self } }
+                assertTrue(a.isScreen())
+                assertEquals(a.self, TeamBook(pc.production.store, s).screen.value)
             } finally { s.cancel() }
         }
     }
@@ -355,8 +407,8 @@ class TeamTest {
                     host.peers.screens.first { list -> list.any { it.target == phone.self } }
                 }
                 pair(pc, stream)
-                stream.screen.first { it == stream.self }
                 pc.selectScreen(stream.self)
+                stream.screen.first { it == stream.self }
                 pair(pc, mod)
                 mod.screen.first { it == stream.self }
                 mod.peers.screens.first { it.any { r -> r.target == stream.self } }
@@ -425,6 +477,9 @@ class TeamTest {
                 phone.announce(Announcement("W 1\nL 2", stay = true))
                 val invitation = pc.peers.createInvite("https://relay.example.dev")
                 phone.peers.accept(invitation)
+                pc.peers.peers.first { it.any { p -> p.online } }
+                pc.selectScreen(phone.self)
+                phone.screen.first { it == phone.self }
                 val peer = pc.peers.peers.first { p -> p.any { it.health?.beat?.layout != null } }.first()
                 val at = PopupPlace(.6f, .2f)
                 assertFalse(pc.peers.adjustOverlay(peer.peerId, OverlayEdit(Layer.NOTICE, position = at)))
@@ -477,6 +532,9 @@ class TeamTest {
         val relay = MemoryRelay(); val lp = SimConnector(0.0, seed = 5); val lc = SimConnector(0.0, seed = 5); val phone = AppCore(Fake("android", "Redmi", relay, lp), s).also { it.start() }; val pc = AppCore(Fake("windows", "PC", relay, lc), s).also { it.start() }
         pc.connectSociabuzz("https://relay.example.dev", "streamer"); pc.saveVip(Vip(name = "Akim", matches = 2)); assertTrue(pc.addGuest("https://www.tiktok.com/@Dato.Amir")); assertFalse(pc.addGuest("not a name"))
         val link = pc.peers.createInvite(pc.settings.value.relayUrl).link(); assertFalse(phone.openInvite("K7QM-4XRD")); assertTrue(phone.openInvite(link.dropLast(3))); assertTrue(phone.notice.value!!.error); assertNull(phone.invited.value); assertTrue(phone.openInvite("jom $link")); assertNotNull(phone.invited.value); phone.peers.accept(phone.invited.value!!)
+        pc.peers.peers.first { it.any { p -> p.online } }
+        pc.selectScreen(phone.self)
+        phone.screen.first { it == phone.self }
         // Everything comes along: the address of the relay, the lists and Sociabuzz.
         phone.sociabuzz.state.first { it.setup.ready }; assertEquals(pc.sociabuzz.state.value.setup, phone.sociabuzz.state.value.setup); assertEquals("https://relay.example.dev", phone.settings.value.relayUrl); assertEquals("Akim", phone.vips.first { it.isNotEmpty() }.single().name); assertEquals("dato.amir", phone.guests.first { it.isNotEmpty() }.single().handle)
         phone.connect("@streamer"); pc.connect("@streamer"); phone.monitorState.first { it.phase == Phase.CONNECTED }; pc.monitorState.first { it.phase == Phase.CONNECTED }; pc.players.first { it.sessionId != null }; phone.players.first { it.sessionId != null }

@@ -8,6 +8,7 @@ import app.liverelay.core.model.LiveJson
 import app.liverelay.core.model.Versions
 import app.liverelay.core.store.LiveStore
 import app.liverelay.core.team.Shared
+import app.liverelay.core.team.ScreenTarget
 import app.liverelay.core.team.TeamMsg
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -29,6 +30,9 @@ data class PeerStatus(
     val locked: Boolean = false,
     val deviceId: String? = null,
 )
+
+internal fun PeerStatus.savedPhone(): ScreenTarget? =
+    deviceId?.let { ScreenTarget(it, name) }?.takeIf { it.valid() }
 
 /** What a connection needs to know about the lists that paired apps keep together. */
 class TeamSide(val records: () -> List<Shared>, val locked: () -> Boolean, /** From the app with this name. */ val take: (String, List<Shared>) -> Unit)
@@ -474,7 +478,10 @@ class PeerManager(
             diag.info("recovery", "Connected to ${h.name} ${h.appVersion} over ${session.transport}")
             fun recording() = beat().recording || _peers.value.find { it.peerId == id }?.health?.beat?.recording == true
             // On the same network a silent connection counts as lost after 30 seconds, and a beat costs nothing there.
-            val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat().copy(screens = screens.value.filterNot { h.deviceId in it.path }))); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
+            val beats = launch { while (true) { session.send(Msg("BEAT", beat = beat().copy(
+                screens = screens.value.filterNot { h.deviceId in it.path },
+                phones = if (host) peers.value.mapNotNull { it.savedPhone() }.take(32) else emptyList()
+            ))); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
             // A LIVE that is over is fetched once; after that nothing new comes.
             val syncs = launch { var older = true; while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }
                 // Older LIVEs once in every connection, and again when a LIVE has ended.
@@ -611,6 +618,7 @@ class PeerManager(
 
     /** Something in our state that the other app shows has just changed; the next beat would come too late. */
     fun trackScreens() = scope.launch {
+        if (host) launch { peers.map { list -> list.mapNotNull { it.savedPhone() } }.distinctUntilChanged().collect { beatNow() } }
         peers.map { routes(store.deviceId, it) }.distinctUntilChanged().collect { _screens.value = it; beatNow() }
     }
 

@@ -1,6 +1,14 @@
 package app.liverelay.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -21,27 +29,50 @@ private fun String.statusLabel() = lowercase().replace('_', ' ').replaceFirstCha
     val phones by app.peers.screens.collectAsState()
     val peers by app.peers.peers.collectAsState()
     if (peers.isEmpty()) return
-    val saved = if (app.platform.isHost) peers.mapNotNull { peer ->
-        peer.deviceId?.let { ScreenTarget(it, peer.name) }?.takeIf { it.valid() }
-    } else emptyList()
-    val choices = (listOfNotNull(app.self.takeUnless { app.platform.isHost }) + phones.map { it.target } + saved)
-        .distinctBy { it.id }
     val target = selected
-    var choose by remember { mutableStateOf<ScreenTarget?>(null) }
-    choose?.let { next ->
-        Ask("Use ${next.name} for LIVE?", "Shared overlays and remote controls will move to this phone.", "Use phone",
+    val choices = (app.streamingPhones(peers, phones) + listOfNotNull(target)).distinctBy { it.id }
+    val onlineIds = phones.mapTo(mutableSetOf()) { it.target.id }
+    if (!app.platform.isHost) onlineIds.add(app.self.id)
+    fun label(phone: ScreenTarget): String = if (choices.count { it.name == phone.name } > 1)
+        "${phone.name} · ${phone.id.takeLast(4)}" else phone.name
+    var choose by remember(target?.id) { mutableStateOf<ScreenTarget?>(null) }
+    choose?.takeIf { next -> choices.any { it.id == next.id } }?.let { next ->
+        val from = target?.let { label(it) } ?: "None"
+        val message = if (next.id in onlineIds) "LIVE overlays and controls will move to this phone."
+            else "This phone is offline. Overlays will wait for it to reconnect."
+        Ask("Change streaming device?", "From  $from\nTo       ${label(next)}\n\n$message", "Confirm",
             onNo = { choose = null }, onYes = { app.selectScreen(next) })
     }
     Panel(gap = 8.dp) {
         Head("Streaming device", Icons.Phone, Hue.BLUE)
-        if (target == null) Muted(if (choices.isEmpty()) "Connect the streaming phone to choose it." else
-            "Choose the phone used for LIVE. Other phones act as moderators.")
+        if (choices.isEmpty()) Muted("Connect the streaming phone to choose it.")
+        else Muted(if (target == null) "Choose one phone for LIVE. All others stay moderators."
+            else "Your choice stays the same when a phone goes offline.")
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            choices.forEach { phone ->
+                val picked = phone.id == target?.id
+                val online = phone.id in onlineIds
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .then(if (picked) Modifier.background(C.selected.copy(alpha = .72f)) else Modifier)
+                    .selectable(picked, role = Role.RadioButton) { if (!picked) choose = phone }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RadioButton(picked, onClick = null,
+                        colors = RadioButtonDefaults.colors(selectedColor = C.accent, unselectedColor = C.muted))
+                    Column(Modifier.weight(1f)) {
+                        Text(label(phone), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        val role = if (picked) "Streaming Device" else "Moderator"
+                        Muted(if (app.self.id == phone.id) "$role · This phone" else role)
+                    }
+                    Text(if (online) "Online" else "Offline", color = if (online) C.good else C.muted,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
         if (target != null) key(target.id) {
             val here = app.isScreen()
             val info = phones.find { it.target.id == target.id }
             val online = here || info != null
-            val label = if (here) "This phone" else if (online) "Connected" else "Offline"
-            Text("${target.name} · $label", style = MaterialTheme.typography.titleMedium)
             if (online) {
                 val state by app.monitorState.collectAsState()
                 val issue by app.overlayIssue.collectAsState()
@@ -56,11 +87,6 @@ private fun String.statusLabel() = lowercase().replace('_', ' ').replaceFirstCha
                 Btn(if (manage) "Close controls" else "Manage", { manage = !manage })
                 if (manage) RecoveryActions(target)
             } else Muted("Check the connection or reopen LiveRelay on this phone. Overlays stay assigned to it.")
-        }
-        choices.filter { it.id != target?.id }.forEach { p ->
-            val suffix = if (p == app.self) "this phone" else p.id.takeLast(4) +
-            if (phones.any { it.target.id == p.id }) "" else " · Offline"
-        TextBtn("Use ${p.name} · $suffix", { choose = p })
         }
     }
 }

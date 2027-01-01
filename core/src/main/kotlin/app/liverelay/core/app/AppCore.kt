@@ -247,24 +247,26 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         }
         val paired = peers.peers.value
         if (paired.isEmpty()) team.leaveTeam()
-        else if (platform.isHost && screen.value == null) {
-            // Upgrade a single legacy phone using its saved device ID, never the first to reconnect.
-            val p = paired.singleOrNull()
-            p?.deviceId?.let { ScreenTarget(it, p.name) }?.takeIf { it.valid() }?.let {
-                team.select(it, automatic = true)
-            }
-        }
     }
 
     fun isScreen() = !platform.isHost && (screen.value?.id?.let { it == self.id } ?: peers.peers.value.isEmpty())
     val isStreaming = combine(screen, peers.peers) { _, _ -> isScreen() }
         .stateIn(bg, SharingStarted.Eagerly, isScreen())
+    /** The directory includes offline phones. It never grants an online route. */
+    fun streamingPhones(paired: List<PeerStatus> = peers.peers.value,
+                        routes: List<ScreenRoute> = peers.screens.value): List<ScreenTarget> {
+        if (paired.isEmpty()) return emptyList()
+        val known = if (platform.isHost) paired.mapNotNull { it.savedPhone() }
+        else listOf(self) + paired.filter { it.online }
+            .flatMap { it.health?.beat?.phones.orEmpty().take(32) }
+        val computers = if (platform.isHost) setOf(self.id) else paired.mapNotNull { it.deviceId }.toSet()
+        return (known + routes.map { it.target }).filter { it.valid() && it.id !in computers }
+            .distinctBy { it.id }.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+    }
+
     fun selectScreen(phone: ScreenTarget) {
-        val paired = peers.peers.value
-        if (paired.isEmpty()) return
-        val known = platform.isHost && paired.any { it.deviceId == phone.id && it.name == phone.name }
-        if (known || (!platform.isHost && phone == self) || peers.screens.value.any { it.target == phone })
-            team.select(phone)
+        val choice = streamingPhones().firstOrNull { it.id == phone.id } ?: return
+        if (screen.value?.id != choice.id) team.select(choice)
     }
     val overlayIssue = MutableStateFlow<String?>(null)
     val refreshOverlay = MutableStateFlow(0)
@@ -870,14 +872,6 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
                 if (production.monitor.state.value.roomId == room && !production.chat.received(missing)) {
                     runCatching { peers.requestFeed(room) }
                     delay(20000)
-                }
-            }
-        }
-        if (platform.isHost) bg.launch {
-            peers.peers.collect { list ->
-                if (screen.value == null) {
-                    val phone = list.singleOrNull()?.takeIf { it.online && it.hello?.platform == "android" && it.hello?.remote == true }
-                    if (phone != null && phone.hello?.hasScreen == false) team.select(ScreenTarget(phone.hello!!.deviceId, phone.name), automatic = true)
                 }
             }
         }

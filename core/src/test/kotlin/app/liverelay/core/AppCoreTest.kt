@@ -28,6 +28,11 @@ class AppCoreTest {
         override fun asset(m: Manifest) = m.android; var packed: Map<AlertKind, ByteArray> = emptyMap(); override fun starterSounds() = packed; @Volatile var slow = 20L; val stopped = java.util.concurrent.atomic.AtomicInteger(); val streamed = CopyOnWriteArrayList<String>(); override suspend fun play(job: SoundJob) { played += job; try { delay(slow) } catch (e: CancellationException) { stopped.incrementAndGet(); throw e } }; override suspend fun stream(url: String, volume: Int) { streamed += url; delay(slow) }; override var showsVideo = false; val installs = CopyOnWriteArrayList<String>(); val announced = CopyOnWriteArrayList<String>(); @Volatile var announces = false
         override fun announceUpdate(m: Manifest) = announces.also { if (it) announced += m.version }; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }
     }
+    private suspend fun selectPhone(pc: AppCore, phone: AppCore) {
+        pc.peers.peers.first { it.any { p -> p.online && p.deviceId == phone.self.id } }
+        pc.selectScreen(phone.self)
+        phone.screen.first { it == phone.self }
+    }
     private fun app(p: FakePlatform = FakePlatform(), block: suspend CoroutineScope.(AppCore, FakePlatform) -> Unit) = runBlocking<Unit> { withTimeout(40_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try { block(AppCore(p, s).also { it.start() }, p) } finally { s.cancel() } } }
 
     @Test fun `an interrupted phone restores recent chat while lookup is pending and clears on offline`() = runBlocking<Unit> {
@@ -140,6 +145,7 @@ class AppCoreTest {
             // Nobody is paired yet: the code for the chat.
             pc.highlight(e); val code = pc.highlighting.first { it != null }!!; assertEquals(e.key, code.comment.key); assertNull(code.note); assertNull(card.value); pc.highlighting.value = null
             assertEquals("MY-PC", phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code())); pc.peers.peers.first { l -> l.any { it.online } }
+            selectPhone(pc, phone)
             val began = System.nanoTime(); pc.highlight(e); assertEquals("bang nak main boleh", card.first { it != null }!!.text); println("DIRECT highlight on the phone after ${(System.nanoTime() - began) / 1_000_000} ms"); assertTrue(pc.notice.first { it?.text?.contains("Redmi") == true } != null); assertNull(pc.highlighting.value); assertNull(pc.comments.card.value, "not on the computer"); assertEquals(e.key, pc.highlighted.value!!.comment!!.key); assertEquals(e.key, phone.highlighted.value!!.comment!!.key)
             repeat(3) { phone.comments.close(); assertNull(card.value); pc.highlight(e); assertEquals(e.key, card.first { it != null }!!.id) }
             phone.comments.close(); pc.highlight(missed); val c = card.first { it != null }!!; assertEquals("phone tak dapat komen ni", c.text); assertEquals(f.users[21].nickname, c.name); assertEquals(1, phone.production.store.comments(phone.monitorState.value.roomId!!, 10).size, "shown, but not stored as if this phone had received it"); phone.comments.clear()
@@ -154,9 +160,10 @@ class AppCoreTest {
         try {
             val mobile = SimConnector(0.0, seed = 5)
             val desktop = SimConnector(0.0, seed = 5)
-            val phone = AppCore(FakePlatform(live = mobile), s).also { it.start() }
-            val pc = AppCore(FakePlatform(live = desktop, name = "windows", isHost = true), s).also { it.start() }
+            val phone = AppCore(FakePlatform(live = mobile, deviceName = "Mobile"), s).also { it.start() }
+            val pc = AppCore(FakePlatform(live = desktop, name = "windows", isHost = true, deviceName = "Computer"), s).also { it.start() }
             phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code())
+            selectPhone(pc, phone)
             val text = Announcement("Next game at 9 🎮", colour = 2).moved(true, PopupPlace(.3f, .8f))
             assertFalse(phone.announcement.value.visible)
             pc.announce(text)
@@ -217,6 +224,7 @@ class AppCoreTest {
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
             val lp = SimConnector(0.0, seed = 5); val pp = FakePlatform(live = lp, deviceName = "Redmi"); val phone = AppCore(pp, s).also { it.start() }; val pc = AppCore(FakePlatform(live = SimConnector(0.0, seed = 5), name = "windows", isHost = true, deviceName = "MY-PC"), s).also { it.start() }
             phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code()); suspend fun there(c: ChatState) { pc.peers.peers.first { l -> l.any { it.online && it.health?.beat?.chat == c.name } } }
+            selectPhone(pc, phone)
             phone.reportProcessExit("Low memory", 1_000, 31_000)
             assertFalse(phone.chatOn.value); there(ChatState.OFF); assertNull(phone.chat.value); pc.setChat(true); phone.chatOn.first { it }; there(ChatState.WAITING); assertNull(phone.chat.value, "no LIVE yet")
             assertNull(pc.peers.peers.value.first().health?.beat?.report)

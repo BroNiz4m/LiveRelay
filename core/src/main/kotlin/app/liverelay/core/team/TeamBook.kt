@@ -48,10 +48,9 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private val screenKey = "$SWITCH:screen"
 
     // Only an explicit choice can replace a target or resolve a removed target.
-    @Synchronized fun select(value: ScreenTarget, automatic: Boolean = false) {
-        if (automatic && all.containsKey(screenKey)) return
+    @Synchronized fun select(value: ScreenTarget) {
         require(value.valid())
-        change("$SWITCH:screen" to encode(ScreenTarget.serializer(), value), at = if (automatic) 1 else 0)
+        change(screenKey to encode(ScreenTarget.serializer(), value))
     }
     @Synchronized fun releaseTarget(device: String?) {
         if (device != null && screen.value?.id == device) change(screenKey to null)
@@ -89,7 +88,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     val revision: StateFlow<Long> = _revision
 
     init {
-        store.read { it.allShared().executeAsList() }.forEach { r -> Shared(r.kind, r.id, r.stamp, r.body).let { if (it.stamp > 0) all[it.key] = it } }
+        store.read { it.allShared().executeAsList() }.forEach { r -> Shared(r.kind, r.id, r.stamp, r.body).let { if (it.stamp > 0 && !legacyAuto(it)) all[it.key] = it } }
         if (store.setting(BEGUN) == null) {
             // VIPs were kept in one setting until 1.9. It stays where it is.
             val old = store.setting(OLD_VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { store.putSetting("$OLD_VIPS.unreadable", raw); null } }?.let(Vips::numbered).orEmpty()
@@ -103,6 +102,9 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private fun <T> encode(s: kotlinx.serialization.KSerializer<T>, v: T) = LiveJson.encodeToString(s, v)
     private fun <T> decode(s: kotlinx.serialization.KSerializer<T>, body: String?): T? = body?.let { runCatching { LiveJson.decodeFromString(s, it) }.getOrNull() }
     private fun <T : Any> read(kind: String, s: kotlinx.serialization.KSerializer<T>): List<T> = all.values.filter { it.kind == kind }.mapNotNull { decode(s, it.body) }
+    // Older builds used stamp 1 for a guess, never for an explicit choice.
+    private fun legacyAuto(row: Shared) = row.key == screenKey && row.stamp == 1L
+
     private fun publish() {
         _vips.value = read(VIP, Vip.serializer()).sortedWith(compareByDescending<Vip> { it.addedAt }.thenBy { it.id })
         _guests.value = read(GUEST, Guest.serializer()).sortedWith(compareByDescending<Guest> { it.addedAt }.thenBy { it.handle })
@@ -116,10 +118,23 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
 
     /** In memory at once, in the database a moment later. Whichever write comes last stores the newest state. */
     private fun change(vararg to: Pair<String, String?>, at: Long = 0) { synchronized(this) {
-        for ((key, body) in to) { val old = all[key]; if (old?.body == body && !(key == "$SWITCH:screen" && old?.stamp == 1L && at == 0L)) continue; val now = if (at > 0) at else store.clock(); all[key] = Shared(key.substringBefore(':'), key.substringAfter(':'), maxOf(now, (old?.stamp ?: 0) + 1), body) }; publish() }
+        for ((key, body) in to) { val old = all[key]; if (old?.body == body) continue; val now = if (at > 0) at else store.clock(); all[key] = Shared(key.substringBefore(':'), key.substringAfter(':'), maxOf(now, (old?.stamp ?: 0) + 1), body) }; publish() }
         save(to.map { it.first }) }
     private val writing = Any()
-    private fun save(keys: Collection<String>) { if (keys.isEmpty()) return; scope.launch(Dispatchers.IO) { synchronized(writing) { val rows = synchronized(this@TeamBook) { keys.mapNotNull { all[it] } }; store.update { q -> rows.forEach { q.putShared(it.kind, it.id, it.body, it.stamp) } } } } }
+    private fun save(keys: Collection<String>) {
+        // Persist a manual selection before returning, even during an immediate restart.
+        if (screenKey in keys) synchronized(this) {
+            all[screenKey]?.let { row -> store.update { it.putShared(row.kind, row.id, row.body, row.stamp) } }
+        }
+        val rest = keys.filterNot { it == screenKey }
+        if (rest.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            synchronized(writing) {
+                val rows = synchronized(this@TeamBook) { rest.mapNotNull { all[it] } }
+                store.update { q -> rows.forEach { q.putShared(it.kind, it.id, it.body, it.stamp) } }
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ what this app changes
 
@@ -157,7 +172,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
      * a change of something we have is answered with ours, made newer, so the other app goes back to it.
      */
     fun take(records: List<Shared>, locked: Boolean) {
-        val until = store.clock() + 400L * 86_400_000; val good = records.filter { it.stamp in 1..until && it.id.length in 1..80 && (it.body?.length ?: 0) <= 4_000 }
+        val until = store.clock() + 400L * 86_400_000; val good = records.filter { !legacyAuto(it) && it.stamp in 1..until && it.id.length in 1..80 && (it.body?.length ?: 0) <= 4_000 }
         val changed = ArrayList<String>()
         synchronized(this) {
             for (r in good) { if (r.kind !in setOf(VIP, GUEST, CAME, GOAL, SWITCH)) continue; val old = all[r.key]
