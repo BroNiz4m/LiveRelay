@@ -161,10 +161,22 @@ class AppCoreTest {
             assertFalse(phone.announcement.value.visible)
             pc.announce(text)
             phone.announcement.first { it == text }
-            phone.announce(text.copy(enabled = false))
+            val drag = AnnouncementDrag(false, text.upright, 30f, 20f, 8)
+            drag.move(430f, 2000f, 800, 1300)
+            val edited = text.copy(text = "W 1\nL 2")
+            pc.announce(edited)
+            phone.announcement.first { it == edited }
+            phone.moveAnnouncement(drag)
+            val moved = pc.announcement.first { it.upright == PopupPlace(1f, 1f) }
+            assertEquals(edited.copy(upright = PopupPlace(1f, 1f)), moved)
+            val landscape = AnnouncementDrag(true, moved.sideways, 900f, 120f, 8)
+            landscape.move(50f, 120f, 1200, 500)
+            phone.moveAnnouncement(landscape)
+            pc.announcement.first { it == moved.copy(sideways = PopupPlace(0f, .8f)) }
+            phone.announce(phone.announcement.value.copy(enabled = false))
             val hidden = pc.announcement.first { !it.enabled }
             assertFalse(hidden.visible)
-            assertEquals(text.text, hidden.text)
+            assertEquals(edited.text, hidden.text)
             assertNotEquals(hidden.upright, hidden.sideways)
             pc.announce(Announcement())
             phone.announcement.first { it.text.isEmpty() }

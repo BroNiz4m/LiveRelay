@@ -2,6 +2,7 @@ package app.liverelay.core.team
 
 import app.liverelay.core.alerts.LikeGoal
 import app.liverelay.core.alerts.Announcement
+import app.liverelay.core.alerts.AnnouncementDrag
 import app.liverelay.core.model.LiveJson
 import app.liverelay.core.players.PlayerState
 import app.liverelay.core.players.Vip
@@ -48,6 +49,8 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         require(value.valid())
         if (value != _announcement.value) change("$SWITCH:$NOTICE" to encode(Announcement.serializer(), value))
     }
+    // A paired edit may have changed the message while the finger was moving.
+    @Synchronized fun moveAnnouncement(drag: AnnouncementDrag) = announce(drag.released(_announcement.value))
     val chat: StateFlow<Boolean> = _chat
     /** Newest first, with those that have run out. */
     val vips: StateFlow<List<Vip>> = _vips

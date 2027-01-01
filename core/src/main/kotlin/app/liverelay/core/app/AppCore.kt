@@ -241,6 +241,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** The switch that both apps share: comments above the game on the streamer's phone. */
     val announcement = team.announcement
     fun announce(value: Announcement) = team.announce(value)
+    fun moveAnnouncement(drag: AnnouncementDrag) = team.moveAnnouncement(drag)
     fun chatStats() = production.chat.summary()
     fun chatSkipped() = production.chat.skipped()
     fun chatRendered(ids: List<String>) { if (chatFrom.value === production.chat) production.chat.rendered(ids) }

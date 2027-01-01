@@ -103,7 +103,12 @@ class TeamTest {
         val file = Files.createTempDirectory("lr-team").toFile().resolve("a.db").path; var s = fileStore(file); s.putSetting("vip_players", """[{"name":"Mei","matches":2,"addedAt":0,"id":"b"},{"gameId":"#5","name":"Old","until":99,"addedAt":7}]""")
         val b = TeamBook(s, io); assertEquals(listOf("Mei" to "b", "Old" to "g:5"), b.vips.value.map { it.name to it.id }); b.removeVip("b"); b.addGuest("dato.amir")
         val note = Announcement("Next match 🎮", enabled = false, colour = 4, smoke = 50, upright = PopupPlace(.8f, .2f))
-        b.announce(note)
+        b.announce(note.copy(enabled = true, upright = PopupPlace(.3f, .2f)))
+        val drag = AnnouncementDrag(false, b.announcement.value.upright, 100f, 100f, 8)
+        drag.move(500f, 100f, 800, 1500)
+        b.moveAnnouncement(drag)
+        assertEquals(note.upright, b.announcement.value.upright)
+        b.announce(b.announcement.value.copy(enabled = false))
         assertFailsWith<IllegalArgumentException> { b.announce(note.copy(text = "a".repeat(161))) }
         assertFailsWith<IllegalArgumentException> { b.announce(note.copy(colour = 5)) }
         assertFailsWith<IllegalArgumentException> { b.announce(note.copy(upright = PopupPlace(2f, -1f))) }

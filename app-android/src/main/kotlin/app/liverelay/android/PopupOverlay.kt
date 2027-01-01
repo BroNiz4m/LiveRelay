@@ -41,6 +41,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.liverelay.core.alerts.AlertConfig
+import app.liverelay.core.alerts.AnnouncementDrag
 import app.liverelay.core.alerts.ChatConfig
 import app.liverelay.core.alerts.PopupConfig
 import app.liverelay.core.app.AppCore
@@ -181,25 +182,64 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
 
     private fun showBanner(on: Boolean) {
         if (!on || !Settings.canDrawOverlays(app)) {
-            banner?.let(::drop)
+            val old = banner
             banner = null
+            old?.let(::drop)
             return
         }
         val current = banner
         if (current != null) return positionBanner(current)
-        val p = pane("LiveRelay announcement", false, FrameLayout(context)) {
+        val p = pane("LiveRelay announcement", true, BannerGrip()) {
             AnnouncementBubble(core.announcement.collectAsState().value)
         }
+        p.params.alpha = PhonePopups.maxOpacity(app) / 100f
+        p.params.gravity = Gravity.LEFT or Gravity.TOP
         banner = p
         p.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (banner === p) positionBanner(p) }
         windows.addView(p.view, p.params)
         p.owner.start()
     }
 
-    private fun positionBanner(p: Pane) {
+    private inner class BannerGrip : FrameLayout(context) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var drag: AnnouncementDrag? = null
+
+        override fun onInterceptTouchEvent(e: MotionEvent) = true
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            val p = banner?.takeIf { it.view === this } ?: return false
+            val bounds = area()
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    drag = AnnouncementDrag(bounds.wide, core.announcement.value.place(bounds.wide), e.rawX, e.rawY, slop)
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> drag = null
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    val gesture = drag ?: return true
+                    if (gesture.wide != bounds.wide) {
+                        drag = null
+                    } else {
+                        gesture.move(e.rawX, e.rawY, bounds.w - width, bounds.h - height)
+                        if (e.actionMasked == MotionEvent.ACTION_UP) {
+                            drag = null
+                            if (gesture.preview != null) core.moveAnnouncement(gesture)
+                        }
+                    }
+                }
+                else -> return true
+            }
+            positionBanner(p, bounds)
+            return true
+        }
+    }
+
+    private fun positionBanner(p: Pane, area: Area = area()) {
         if (!p.view.isAttachedToWindow) return
-        val area = area()
-        val at = core.announcement.value.place(area.wide)
+        val grip = p.view as BannerGrip
+        if (grip.drag?.wide != area.wide) grip.drag = null
+        val at = grip.drag?.preview ?: core.announcement.value.place(area.wide)
         val x = ((area.w - p.view.width).coerceAtLeast(0) * at.x).toInt()
         val y = ((area.h - p.view.height).coerceAtLeast(0) * at.y).toInt()
         if (p.params.x != x || p.params.y != y) {
