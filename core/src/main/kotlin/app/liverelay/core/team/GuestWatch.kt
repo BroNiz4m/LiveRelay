@@ -17,7 +17,7 @@ data class Sight(/** The highest of the four kinds they are. */ val kind: AlertK
 class GuestWatch(told: Map<String, Long> = emptyMap(), private val save: (Map<String, Long>) -> Unit = {}) {
     /** "room@username", "room@#number" or "L11@#number" to when the streamer was told, by TikTok's clock. */
     private val told = LinkedHashMap(told)
-    private val joins = HashMap<String, Long>()
+    private val joins = LinkedHashSet<String>()
     private var room: String? = null
     /** When they last did anything. */ private val signs = HashMap<String, Long>()
     private val levels = HashMap<String, Int>()
@@ -31,13 +31,18 @@ class GuestWatch(told: Map<String, Long> = emptyMap(), private val save: (Map<St
         val h = u.handle?.lowercase()?.takeIf { it in guests } ?: ids[u.id]?.takeIf { it in guests }
         val kind = if (h != null) AlertKind.GUEST else kindOf(u.badges) ?: return null
         val who = h ?: "#${u.id}"; val here = "${e.roomId}@$who"; val risen = "L$level@$who"
-        val last = told.filterKeys { it.substringAfter('@') == who }.values.maxOrNull() ?: 0; val lastJoin = if (joined) joins.put(who, e.serverTime) ?: 0 else 0
+        val last = told.filterKeys { it.substringAfter('@') == who }.values.maxOrNull() ?: 0
         val reached = level != null && before != null && level > before && risen !in told
-        // A guest and a Super Fan are announced every time they come; a line that drops for a moment is no new visit. The others may come and go without disturbing.
+        // The store already deduplicates live events. Also guard against delivery retries here.
         // TikTok does not report every join: when nothing was heard of them for a while they were gone.
-        val always = h != null || kind == AlertKind.SUPER_HERE; val quiet = e.serverTime - (signs.put(who, e.serverTime) ?: if (here in told) e.serverTime else 0)
+        val always = h != null || kind == AlertKind.SUPER_HERE
+        if (joined && always) {
+            if (!joins.add(e.key)) return null
+            if (joins.size > 2048) joins.remove(joins.first())
+        }
+        val quiet = e.serverTime - (signs.put(who, e.serverTime) ?: if (here in told) e.serverTime else 0)
         // A comment an hour after the join is not news.
-        val rested = if (always) e.serverTime - maxOf(last, lastJoin) >= REJOIN_MS else e.serverTime - last >= QUIET_MS
+        val rested = always || e.serverTime - last >= QUIET_MS
         val tell = reached || (joined || here !in told || always && quiet >= AWAY_MS) && rested
         if (tell) { told.values.removeAll { e.serverTime - it > 24 * 3_600_000L }; told[here] = e.serverTime; if (reached) told[risen] = e.serverTime; save(HashMap(told)) } else if (h == null || !joined) return null
         return Sight(kind, h, joined, tell, level, reached)
@@ -46,6 +51,6 @@ class GuestWatch(told: Map<String, Long> = emptyMap(), private val save: (Map<St
     companion object {
         /** The highest of the three kinds that TikTok's badges make somebody. */
         fun kindOf(b: Badges): AlertKind? = when { b.superFan -> AlertKind.SUPER_HERE; b.moderator -> AlertKind.MOD_HERE; b.fanLevel != null -> AlertKind.FAN_HERE; else -> null }
-        const val QUIET_MS = 30 * 60_000L; const val REJOIN_MS = 30_000L; const val AWAY_MS = 10 * 60_000L
+        const val QUIET_MS = 30 * 60_000L; const val AWAY_MS = 10 * 60_000L
         private val SIGNS = setOf(EventType.CHAT, EventType.LIKE, EventType.GIFT, EventType.FOLLOW, EventType.SHARE, EventType.SUBSCRIBE, EventType.SUPER_FAN) }
 }

@@ -1,6 +1,11 @@
 package app.liverelay.ui
 
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,7 +53,15 @@ object ChatGeometry {
         return PopupPlace(f(x, areaWidth - WIDTH * scale), f(y, areaHeight - HEIGHT * scale)) }
 }
 
-private val NAMES = listOf(Color(0xFFFFD45E), Color(0xFF8DDCFF), Color(0xFFFFA3C4), Color(0xFFD3C0FF), Color(0xFF8DF5C0))
+private val ChatRole.tint get() = when (this) {
+    ChatRole.GUEST -> Color(0xFFFFDA85)
+    ChatRole.SUPER -> Color(0xFFFFAB52)
+    ChatRole.MOD -> Color(0xFF70C8FF)
+    ChatRole.VIP -> Color(0xFFC59AFF)
+    ChatRole.SUB -> Color(0xFF58E2B1)
+    ChatRole.FAN -> Color(0xFFFF88AE)
+}
+
 private fun short(n: Long) = if (n < 100_000) Fmt.n(n) else if (n < 1_000_000) "${n / 1_000}K" else "%.1fM".format(n / 1_000_000.0)
 private val BOLD = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold)
 @Composable private fun Sized(scale: Float, content: @Composable () -> Unit) { val d = LocalDensity.current; CompositionLocalProvider(LocalDensity provides Density(d.density * scale, d.fontScale.coerceIn(0.9f, 1.15f)), content = content) }
@@ -65,13 +78,7 @@ private val BOLD = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = 
             if (v.folded && v.fresh > 0) Box(Modifier.height(17.dp).background(Color.White.copy(alpha = 0.94f), CircleShape).padding(horizontal = 7.dp), Alignment.Center) { Text(if (v.fresh > 99) "99+" else "+${v.fresh}", color = Color(0xFF1B1B1B), style = small.copy(fontSize = 10.5.sp), maxLines = 1) }
             Icon(Icons.ExpandMore, null, Modifier.size(13.dp).graphicsLayer { rotationZ = turn }, tint = Color.White) } } }
 
-/** One comment and where it stands: 0 is the place right below the bar. */
-private class Said(val line: ChatLine, y: Float, seen: Float) { val y = Animatable(y); val seen = Animatable(seen) }
 private const val GLIDE = 420
-private suspend fun follow(rows: MutableList<Said>, lines: List<ChatLine>) = coroutineScope<Unit> { val first = rows.isEmpty(); val ids = lines.mapTo(HashSet()) { it.id }
-    for (r in rows.toList()) if (r.line.id !in ids) launch { launch { r.y.animateTo(-1f, tween(GLIDE, easing = SOFT)) }; r.seen.animateTo(0f, tween(260)); rows.remove(r) }
-    lines.forEachIndexed { i, l -> val here = rows.find { it.line.id == l.id }; if (here != null) launch { launch { here.seen.animateTo(1f, tween(200)) }; here.y.animateTo(i.toFloat(), tween(GLIDE, easing = SOFT)) }
-        else { val r = Said(l, i + if (first) 0f else 0.9f, if (first) 1f else 0f); rows.add(r); if (!first) launch { launch { r.seen.animateTo(1f, tween(240)) }; r.y.animateTo(i.toFloat(), tween(GLIDE, easing = SOFT)) } } } }
 private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
 
 /**
@@ -82,11 +89,42 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
 @Composable fun ChatLines(v: ChatView?, c: ChatConfig, wide: Boolean, modifier: Modifier = Modifier, card: CommentCard? = null, still: Boolean = false) = Sized(ChatGeometry.scale(c, wide)) {
     val last = remember { mutableStateOf(card.takeIf { still }) }; val here = remember { Animatable(if (still) 1f else 0f) }; val row = with(LocalDensity.current) { ChatGeometry.ROW.dp.toPx() }; val gap = with(LocalDensity.current) { 5.dp.toPx() }; var high by remember { mutableIntStateOf(0) }
     if (!still) LaunchedEffect(card?.id) { if (card == null) { here.animateTo(0f, tween(220)); last.value = null } else { if (last.value != null) here.snapTo(0f); last.value = card; here.animateTo(1f, tween(420, easing = SOFT)) } }
-    val room = if (last.value == null || card == null) 0f else high + gap; val under by animateFloatAsState(room, tween(if (still) 0 else GLIDE, easing = SOFT)); val lines = v?.lines.orEmpty().let { if (room == 0f) it else it.takeLast((ScreenChat.LINES - ceil(room / row).toInt()).coerceAtLeast(0)) }; val folded = v?.folded == true
-    val rows = remember { mutableStateListOf<Said>() }; LaunchedEffect(lines) { follow(rows, lines) }; val open = remember { Animatable(if (folded) 0f else 1f) }; LaunchedEffect(folded) { open.animateTo(if (folded) 0f else 1f, tween(300, easing = SOFT)) }
-    Box(modifier.width(ChatGeometry.WIDTH.dp).heightIn(min = (ChatGeometry.ROW * ScreenChat.LINES).dp)) { last.value?.let { Lifted(it, c.smoke / 100f, Modifier.onSizeChanged { s -> high = s.height }.graphicsLayer { val o = here.value; alpha = o; translationX = -26.dp.toPx() * (1 - o); val z = 0.9f + 0.1f * o; scaleX = z; scaleY = z; transformOrigin = TransformOrigin(0f, 0f) }) }; rows.forEach { r -> key(r.line.id) {
-        Bubble(r.line, c.smoke / 100f, Modifier.layout { m, k -> val b = m.measure(k.copy(minWidth = 0, minHeight = 0)); layout(b.width, b.height) { b.placeWithLayer(IntOffset(0, 0)) { val o = open.value; val at = r.y.value
-            translationY = under + at * ChatGeometry.ROW.dp.toPx() * o - (1 - o) * 20.dp.toPx(); alpha = r.seen.value * o * (1 + at.coerceIn(-1f, 0f)); val z = 0.86f + 0.14f * o; scaleX = z; scaleY = z; transformOrigin = TransformOrigin(0f, 0f) } } }) } } } }
+    val room = if (last.value == null || card == null) 0f else high + gap
+    val under by animateFloatAsState(room, tween(if (still) 0 else GLIDE, easing = SOFT))
+    val open by animateFloatAsState(if (v?.folded == true) 0f else 1f, tween(if (still) 0 else GLIDE))
+    val lines = v?.lines.orEmpty().takeLast(ScreenChat.LINES)
+    val heights = remember { mutableStateMapOf<String, Int>() }
+    LaunchedEffect(lines) { heights.keys.retainAll(lines.map { it.id }.toSet()) }
+    var space = row * ScreenChat.LINES - room
+    var first = lines.size
+    for (i in lines.indices.reversed()) {
+        space -= (heights[lines[i].id]?.plus(gap) ?: row)
+        if (space < -1f && (room > 0 || first < lines.size)) break
+        first = i
+    }
+    Box(modifier.width(ChatGeometry.WIDTH.dp).heightIn(min = (ChatGeometry.ROW * ScreenChat.LINES).dp)) {
+        last.value?.let { Lifted(it, c.smoke / 100f, Modifier.onSizeChanged { s -> high = s.height }.graphicsLayer {
+            val o = here.value; alpha = o; translationX = -26.dp.toPx() * (1 - o)
+            val z = 0.9f + 0.1f * o; scaleX = z; scaleY = z; transformOrigin = TransformOrigin(0f, 0f)
+        }) }
+        var top = 0f
+        lines.forEachIndexed { index, line ->
+            val at = top
+            val visible = index >= first
+            if (visible) top += heights[line.id]?.plus(gap) ?: row
+            key(line.id) {
+                val y by animateFloatAsState(if (visible) at else -row, tween(if (still) 0 else GLIDE, easing = SOFT))
+                val shown = remember { Animatable(if (still || heights.isEmpty()) 1f else 0f) }
+                LaunchedEffect(visible) { shown.animateTo(if (visible) 1f else 0f, tween(if (still) 0 else 230)) }
+                Bubble(line, c.smoke / 100f, Modifier.onSizeChanged { heights[line.id] = it.height }.graphicsLayer {
+                    translationY = under + y * open - (1 - open) * 20.dp.toPx() + (1 - shown.value) * 9.dp.toPx()
+                    alpha = if (!visible) 0f else shown.value * open
+                    val z = 0.86f + 0.14f * open; scaleX = z; scaleY = z; transformOrigin = TransformOrigin(0f, 0f)
+                })
+            }
+        }
+    }
+}
 
 /** A comment that is to be read: a little larger than the others, with a blue rim. */
 @Composable private fun Lifted(c: CommentCard, smoke: Float, modifier: Modifier) = Column(modifier.widthIn(max = (ChatGeometry.WIDTH - 2).dp).padding(start = ChatGeometry.EDGE.dp).clear(15.dp, (smoke + 0.24f).coerceAtMost(0.9f), Color(0xFF8FC4FF), 1.8.dp).gleam(15.dp).padding(start = 6.dp, end = 13.dp, top = 5.dp, bottom = 6.dp)) {
@@ -94,11 +132,42 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
     if (c.text.isNotEmpty() || c.stickers.isEmpty()) Clearly(c.text.ifEmpty { "Sticker" }, Modifier.padding(start = 4.dp, top = 2.dp), style = BOLD.copy(fontSize = 13.5.sp, lineHeight = 18.sp), lines = 6, edge = 1.8.dp)
     if (c.stickers.isNotEmpty()) Stickers(c.stickers, if (c.stickers.size == 1) 64 else 40, 6, Modifier.padding(start = 4.dp, top = 3.dp)) }
 
-@Composable private fun Bubble(l: ChatLine, smoke: Float, modifier: Modifier) { val ink = NAMES[(l.name.hashCode() and 0x7FFFFFFF) % NAMES.size]
-    Row(modifier.widthIn(max = ChatGeometry.WIDTH.dp).padding(start = ChatGeometry.EDGE.dp, end = 2.dp).height(25.dp).clear(13.dp, smoke).gleam(13.dp).padding(start = 3.dp, end = 11.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        Avatar(l.name, l.avatar, 19); Row(Modifier.widthIn(max = 116.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Clearly(l.name, Modifier.weight(1f, false), ink, BOLD.copy(fontWeight = FontWeight.ExtraBold), edge = 1.8.dp); if (l.moderator) Image(Icons.Guard, "Moderator", Modifier.size(13.dp)) }
-        if (l.text.isNotEmpty() || l.stickers.isEmpty()) Clearly(l.text.ifEmpty { "Sticker" }, Modifier.weight(1f, false), style = BOLD, edge = 1.8.dp)
-        l.stickers.forEach { u -> picture(u)?.let { Image(it, "Sticker", Modifier.size(21.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)), contentScale = ContentScale.Fit, filterQuality = FilterQuality.Medium) } ?: Box(Modifier.size(19.dp).background(Color.White.copy(alpha = 0.25f), CircleShape)) } } }
+@Composable private fun Bubble(l: ChatLine, smoke: Float, modifier: Modifier) {
+    val roles = l.roles.take(if (l.stickers.size > 1) 1 else 2)
+    val ink = roles.firstOrNull()?.tint ?: Ink.soft
+    val inline = roles.associate { role ->
+        role.name to InlineTextContent(Placeholder(if (role == ChatRole.FAN) 29.sp else 16.sp, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
+            Row(Modifier.fillMaxSize().background(Ink.edge.copy(alpha = .74f), CircleShape),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                if (role == ChatRole.MOD) Image(Icons.Guard, "Moderator", Modifier.size(12.dp))
+                else Icon(when (role) {
+                    ChatRole.GUEST -> Icons.Confetti
+                    ChatRole.SUPER -> Icons.StarFull
+                    ChatRole.VIP -> Icons.Crown
+                    ChatRole.SUB -> Icons.Check
+                    else -> Icons.HeartFull
+                }, role.name, Modifier.size(11.dp), tint = role.tint)
+                if (role == ChatRole.FAN) Text(l.badges.fanLevel.toString(), color = role.tint, style = BOLD.copy(fontSize = 9.sp, lineHeight = 10.sp))
+            }
+        }
+    }
+    val message = buildAnnotatedString {
+        withStyle(SpanStyle(color = ink, fontWeight = FontWeight.ExtraBold)) { append(l.name) }
+        roles.forEach { append(" "); appendInlineContent(it.name) }
+        if (l.text.isNotEmpty() || l.stickers.isEmpty()) { append("  "); append(l.text.ifEmpty { "Sticker" }) }
+    }
+    Row(modifier.widthIn(max = ChatGeometry.WIDTH.dp).padding(start = ChatGeometry.EDGE.dp, end = 2.dp)
+        .clear(13.dp, smoke).gleam(13.dp).padding(start = 3.dp, end = 11.dp, top = 3.dp, bottom = 3.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Avatar(l.name, l.avatar, 19)
+        Text(message, Modifier.weight(1f, false), color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            inlineContent = inline, style = BOLD.copy(shadow = Shadow(Ink.edge, Offset(0f, 1f), 3f)))
+        l.stickers.forEach { u ->
+            picture(u)?.let { Image(it, "Sticker", Modifier.size(19.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)), contentScale = ContentScale.Fit, filterQuality = FilterQuality.Medium) }
+                ?: Icon(Icons.HeartFull, "Sticker loading", Modifier.size(16.dp), tint = Ink.soft)
+        }
+    }
+}
 
 /** The comments inside LiveRelay itself, while they are tried out there. */
 @Composable internal fun BoxWithConstraintsScope.ChatInApp(v: ChatView?, card: CommentCard?, c: ChatConfig, wide: Boolean, tap: () -> Unit, moved: (PopupPlace) -> Unit) { val scale = ChatGeometry.scale(c, wide); val w = maxWidth.value; val h = maxHeight.value; val d = LocalDensity.current.density; var at by remember(c.place(wide), w, h) { mutableStateOf(ChatGeometry.offset(c.place(wide), w, h, scale)) }

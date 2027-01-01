@@ -277,7 +277,14 @@ class MonitorTest {
         val id = store.sessions().single().id
         store.update { it.insertSpan(id, "dev-a", "LOCAL", 1000, null, 5000, null, "x") }
         run(Fake(mutableListOf()), store) { m, _, _ ->
-            assertTrue(m.resumeIfWanted()); m.until { it.phase == Phase.CONNECTED }
+            var restored = false
+            assertTrue(m.resumeIfWanted(restoring = { ids ->
+                assertTrue(id in ids)
+                assertEquals(Phase.IDLE, m.state.value.phase)
+                restored = true
+            }))
+            assertTrue(restored)
+            m.until { it.phase == Phase.CONNECTED }
             assertEquals(5000, store.spans(id).first { it.started_at == 1000L }.ended_at); assertEquals(1, store.sessions().size); m.stop(); assertFalse(m.resumeIfWanted())
         }
     }

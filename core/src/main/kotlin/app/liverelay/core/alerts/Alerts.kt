@@ -146,6 +146,7 @@ class AlertEngine(
         /** Holds a single gift that is big by itself: that is not hidden behind a combo. */
         var huge = false
         /** The animation that waits for its turn or is on the screen until [sceneEnds], and when each gift had one. */
+        var onDisplay: ((Long, Long) -> Unit)? = null
         var show: Show? = null; var queue: PlayerQueue? = null; val solo get() = popup && show?.alone == true
         var scene: GiftScene? = null; var sceneEnds = 0L; val scenes = HashMap<String, Long>()
         /** Who sent it can only be read after the animation, so that is when the time of a pop-up begins. */
@@ -215,8 +216,8 @@ class AlertEngine(
     /** A special guest has come. One after the other, ahead of everything that waits, and longer than the rest. */
     fun guest(name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean) = arrival(AlertKind.GUEST, name, avatar, userId, roomId, eventKey, joined)
     /** Somebody special has come, or has [reached] a new fan [level]. Only special guests go ahead of the others. */
-    @Synchronized fun arrival(kind: AlertKind, name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean, level: Int? = null, reached: Boolean = false) =
-        special(kind, "v:$userId", name, avatar, roomId, eventKey) { it.joined = joined; it.level = level; it.reached = reached }
+    @Synchronized fun arrival(kind: AlertKind, name: String, avatar: String?, userId: String, roomId: String, eventKey: String?, joined: Boolean, level: Int? = null, reached: Boolean = false, onDisplay: ((Long, Long) -> Unit)? = null) =
+        special(kind, if (joined && eventKey != null && (kind == AlertKind.GUEST || kind == AlertKind.SUPER_HERE)) "v:$userId:$eventKey" else "v:$userId", name, avatar, roomId, eventKey) { it.onDisplay = onDisplay; it.joined = joined; it.level = level; it.reached = reached }
     override fun shows(kind: AlertKind): Boolean = synchronized(this) { config.enabled && config.popup.enabled && config.rule(kind).let { it.enabled && it.popup } }
     /**
      * Whether something that needs the screen for itself may be shown now. One at a time, then the others have their turn;
@@ -349,7 +350,7 @@ class AlertEngine(
             val new = waiting.filter { !it.seen }; val free = up.size < places
             // Gifts must not crowd out follows, nor the other way round: the side with fewer pop-ups goes first.
             val others = up.count { !it.kind.isGift && it.kind != AlertKind.GUEST }; val giftsFirst = up.count { it.kind.isGift } <= others
-            val turn = new.sortedWith(compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.kind != AlertKind.PLAYER || now - it.arrived < QUEUE_WAITS }.thenBy { it.kind.isGift != giftsFirst }.thenBy { when (it.kind) { AlertKind.PLAYER, AlertKind.FAN_HERE -> 2; AlertKind.GIFT, AlertKind.FOLLOW, AlertKind.MOD_HERE, AlertKind.SUPER_HERE, AlertKind.TAPS -> 1; else -> 0 } }.thenByDescending { if (it.kind.isGift) it.value else 0L }.thenBy { it.order })
+            val turn = new.sortedWith(compareBy<Entry> { it.kind != AlertKind.GUEST }.thenBy { it.kind != AlertKind.PLAYER || now - it.arrived < QUEUE_WAITS }.thenBy { it.kind.isGift != giftsFirst }.thenBy { when (it.kind) { AlertKind.PLAYER -> 2; AlertKind.GIFT, AlertKind.FOLLOW, AlertKind.TAPS -> 1; else -> 0 } }.thenByDescending { if (it.kind.isGift) it.value else 0L }.thenBy { it.order })
             val pick = if (free) turn.firstOrNull() ?: waiting.minByOrNull { it.order }!! else {
                 // A big gift does not wait: it takes the place of the smallest gift, whose turn is made up for afterwards. A guest takes any place.
                 val big = turn.firstOrNull { it.kind == AlertKind.GUEST } ?: turn.firstOrNull { it.kind == AlertKind.BIG_GIFT }; val small = up.filter { it.kind == AlertKind.GIFT }.minByOrNull { it.value } ?: if (big?.kind == AlertKind.GUEST) up.minByOrNull { it.shownAt } else null
@@ -363,12 +364,14 @@ class AlertEngine(
             }
             // Someone waited too long: the rest of this kind share one pop-up. Big gifts never do.
             val rest = new.filter { it !== pick && it.kind == pick.kind && it.others == 0 }
-            if (pick.kind !in ALONE && (rest + pick).any { now - it.arrived > MAX_CARD_WAIT }) { pick.others += rest.size; rest.forEach { entries.remove(it.id); onOutcome(it.kind, it.eventKey, AlertOutcome.MERGED, "shown with ${pick.name}") } }
+            if (pick.kind !in ALONE && pick.kind != AlertKind.SUPER_HERE && (rest + pick).any { now - it.arrived > MAX_CARD_WAIT }) { pick.others += rest.size; rest.forEach { entries.remove(it.id); onOutcome(it.kind, it.eventKey, AlertOutcome.MERGED, "shown with ${pick.name}") } }
             show(pick, now)
         }
     }
 
     private fun show(c: Entry, now: Long) {
+        if (c.popup && config.popup.enabled) c.onDisplay?.invoke(c.arrived, now)
+        c.onDisplay = null
         c.shownAt = now; c.scene?.let { c.sceneEnds = now + it.length }
         if (!c.logged) { c.logged = true; if (c.pending.isEmpty()) onOutcome(c.kind, c.eventKey, AlertOutcome.SHOWN, "") }
         c.pending.forEach { queue += it.copy(at = now) }; c.pending.clear()

@@ -30,6 +30,32 @@ class AppCoreTest {
     }
     private fun app(p: FakePlatform = FakePlatform(), block: suspend CoroutineScope.(AppCore, FakePlatform) -> Unit) = runBlocking<Unit> { withTimeout(40_000) { val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try { block(AppCore(p, s).also { it.start() }, p) } finally { s.cancel() } } }
 
+    @Test fun `an interrupted phone restores recent chat while lookup is pending and clears on offline`() = runBlocking<Unit> {
+        withTimeout(20_000) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val answer = CompletableDeferred<Lookup>()
+            val slow = object : LiveConnector by SimConnector(0.0) {
+                override suspend fun lookup(username: String) = answer.await()
+            }
+            try {
+                val phone = AppCore(FakePlatform(live = slow), scope)
+                val store = phone.production.store
+                val id = store.openSession("12345", "streamer")
+                val f = SimFactory(8)
+                store.ingest(id, listOf(f.chat(f.users[2], "recent")), app.liverelay.core.proto.Normalizer("dev"))
+                store.openSpan(id, System.currentTimeMillis())
+                store.putSetting(Monitor.INTENT, "streamer")
+                phone.setChat(true)
+                phone.chatOn.first { it }
+                phone.start()
+                phone.monitorState.first { it.phase == Phase.CHECKING }
+                phone.chat.first { it?.lines?.singleOrNull()?.text == "recent" }
+                answer.complete(Lookup.NotLive)
+                phone.chat.first { it == null }
+            } finally { scope.cancel() }
+        }
+    }
+
     @Test fun `built-in checks pass and leave no files`() = app { a, p ->
         for ((name, _) in a.selfTests.names) { val r = a.selfTests.run(name); println("SELFTEST ${r.name} ${r.ms}ms ${r.steps.joinToString { it.text + "=" + it.actual }}"); assertTrue(r.ok, "$r") }
         assertTrue(p.dataDir.list()!!.none { it.startsWith("selftest") })
@@ -127,7 +153,12 @@ class AppCoreTest {
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Default); try {
             val lp = SimConnector(0.0, seed = 5); val pp = FakePlatform(live = lp, deviceName = "Redmi"); val phone = AppCore(pp, s).also { it.start() }; val pc = AppCore(FakePlatform(live = SimConnector(0.0, seed = 5), name = "windows", isHost = true, deviceName = "MY-PC"), s).also { it.start() }
             phone.peers.accept(listening(pc).offer().copy(hosts = listOf("127.0.0.1")).code()); suspend fun there(c: ChatState) { pc.peers.peers.first { l -> l.any { it.online && it.health?.beat?.chat == c.name } } }
+            phone.reportProcessExit("Low memory", 1_000, 31_000)
             assertFalse(phone.chatOn.value); there(ChatState.OFF); assertNull(phone.chat.value); pc.setChat(true); phone.chatOn.first { it }; there(ChatState.WAITING); assertNull(phone.chat.value, "no LIVE yet")
+            assertNull(pc.peers.peers.value.first().health?.beat?.report)
+            phone.saveSettings { it.copy(shareDiagnostics = true) }
+            phone.peers.beatNow()
+            pc.peers.peers.first { peers -> peers.any { it.health?.beat?.report?.get("Android exit")?.contains("Low memory · restart after 30s") == true } }
             // A LIVE begins: what was just said is there, and only on the phone.
             phone.connect("@streamer"); phone.monitorState.first { it.phase == Phase.CONNECTED }; there(ChatState.SHOWN); val f = SimFactory(5, 7_000_000_000_000_000_005L); lp.inject(f.users.drop(20).take(6).mapIndexed { i, u -> f.chat(u, "komen $i") })
             assertEquals(listOf("komen 2", "komen 3", "komen 4", "komen 5"), phone.chat.first { it?.lines?.lastOrNull()?.text == "komen 5" }!!.lines.map { it.text }); assertNull(pc.chat.value)

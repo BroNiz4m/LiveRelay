@@ -27,6 +27,7 @@ class App : Application() {
     /** Null when the stored data cannot be opened; [openProblem] then says why. Nothing is deleted. */
     val core: AppCore? by lazy { try { AppCore(AndroidPlatform(this), scope) } catch (e: Exception) { openProblem = e.message ?: e.javaClass.simpleName; null } }
     var openProblem: String? = null; private set
+    private val startedAt = System.currentTimeMillis()
     private var begun = false
 
     override fun onCreate() {
@@ -49,6 +50,25 @@ class App : Application() {
         scope.launch { c.production.monitor.state.map { it.phase.active }.distinctUntilChanged().collect { if (it) startService() } }
         runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) = c.networkBack() }) }
         scope.launch(Dispatchers.Main) { try { PopupOverlay(this@App, c).start(scope) } catch (e: Exception) { c.diag.warn("popup", "Pop-ups are not available: ${e.message}") } }
+        scope.launch(Dispatchers.IO) {
+            if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
+                val exit = getSystemService(android.app.ActivityManager::class.java)
+                    .getHistoricalProcessExitReasons(null, 0, 12)
+                    .firstOrNull { it.processName == packageName && it.timestamp <= startedAt } ?: return@runCatching
+                val reason = when (exit.reason) {
+                    android.app.ApplicationExitInfo.REASON_CRASH -> "Crash"
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash"
+                    android.app.ApplicationExitInfo.REASON_ANR -> "Not responding"
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "Low memory"
+                    android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "User request"
+                    android.app.ApplicationExitInfo.REASON_SIGNALED -> "Signal ${exit.status}"
+                    android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "Resource usage"
+                    android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "Self exit"
+                    else -> "Android reason ${exit.reason}"
+                }
+                c.reportProcessExit(reason, exit.timestamp, startedAt)
+            }.onFailure { c.diag.warn("app", "Exit history unavailable: ${it.javaClass.simpleName}") }
+        }
         scope.launch(Dispatchers.IO) { c.start() }
         scope.launch { c.peers.waiting.map { it != null }.distinctUntilChanged().collect(::meetNowAndThen) }
     }

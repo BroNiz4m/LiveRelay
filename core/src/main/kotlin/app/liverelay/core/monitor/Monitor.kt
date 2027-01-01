@@ -77,8 +77,9 @@ class Monitor(
     fun networkBack() { wake.trySend(Unit) }
 
     /** Continues after a restart, crash or update if monitoring was running before. */
-    fun resumeIfWanted(waitForLive: Boolean = false): Boolean {
+    fun resumeIfWanted(waitForLive: Boolean = false, restoring: (List<String>) -> Unit = {}): Boolean {
         val interrupted = store.closeInterruptedSpans()
+        if (interrupted.isNotEmpty()) restoring(interrupted)
         interrupted.forEach { id ->
             store.session(id)?.takeIf { it.status == LiveStore.ACTIVE }?.let { store.setStatus(id, LiveStore.INTERRUPTED) }
             store.reprocess(id, Normalizer(store.deviceId), 1_000)

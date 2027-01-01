@@ -1,5 +1,6 @@
 package app.liverelay.desktop
 
+import app.liverelay.core.model.Badges
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -32,7 +33,7 @@ class GlassTest {
     private val app = AppCore(object : Platform by DesktopPlatform(dir, {}) { override suspend fun play(job: SoundJob) {} }, scope)
     @AfterTest fun end() = scope.cancel()
     private suspend fun shot(name: String?, w: Int, h: Int, d: Float, frames: Int = 6, ice: Boolean = true, lens: Boolean = true, content: @Composable () -> Unit): Bitmap { val real = DesktopHost({ null }, dir); val host = object : UiHost by real { override val isPhone = w < 800; override fun lens(program: String) = if (lens) real.lens(program) else null }
-        val scene = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d)) { LrTheme(app, host, ice) { content() } }
+        val scene = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d), coroutineContext = currentCoroutineContext().minusKey(Job)) { LrTheme(app, host, ice) { content() } }
         try { var t = 0L; repeat(frames) { scene.render(t); t += 100_000_000; delay(40) }; val b = scene.render(t).encodeToData()!!.bytes; if (name != null) File(out, "$name.png").writeBytes(b); return Bitmap.makeFromImage(Image.makeFromEncoded(b)) } finally { scene.close() } }
     private fun contrast(a: Color, b: Color): Float { val x = a.luminance() + 0.05f; val y = b.luminance() + 0.05f; return max(x, y) / min(x, y) }
 
@@ -61,7 +62,7 @@ class GlassTest {
         val pages = listOf(one, two, three)
         for (dark in listOf(false, true)) for (wide in listOf(false, true)) { val n = "${if (wide) "sideways" else "upright"}-${if (dark) "dark" else "bright"}"
             shot("popups-$n", if (wide) 780 else 790, if (wide) 390 else 640, 1.5f, 32, false) { Game(dark) { Row(Modifier.graphicsLayer { alpha = 0.8f }.padding(8.dp), Arrangement.spacedBy(if (wide) 10.dp else 12.dp)) { pages.forEach { l -> PopupStack(l, PopupSize.MEDIUM, wide, false, Modifier.width(250.dp), still = if (l === three) 0.97f else null) } } } }
-            val said = listOf("Akim" to "gg bang, mantap", "Farah ✨" to "lepas ni siapa main? aku nak join sekali boleh tak bang", "小雨" to "savage tadi lawa 🔥", "Mira" to "push tower dulu").mapIndexed { i, (a, b) -> ChatLine("$i", a, null, b, moderator = i == 3) }; val v = ChatView(said, likes = 7_914, viewers = 31)
+            val said = listOf("Akim" to "gg bang, mantap", "Farah ✨" to "lepas ni siapa main? aku nak join sekali boleh tak bang", "小雨" to "savage tadi lawa 🔥", "Mira" to "push tower dulu").mapIndexed { i, (a, b) -> ChatLine("$i", a, null, b, moderator = i == 3, vip = i == 1 || i == 2, badges = Badges(superFan = i == 1, fanLevel = if (i == 2) 12 else null)) }; val v = ChatView(said, likes = 7_914, viewers = 31)
             shot("chat-$n", if (wide) 780 else 390, if (wide) 360 else 700, 2f, 12, false) { Game(dark) { val c = ChatConfig(); Box(Modifier.padding(start = 10.dp, top = 120.dp)) { ChatLines(v, c, wide, Modifier.offset(y = 37.dp).graphicsLayer { alpha = 0.8f }); ChatBar(v, c, wide) }; if (wide) Box(Modifier.padding(start = 380.dp, top = 40.dp)) { ChatBar(v.copy(folded = true, fresh = 3), c, true) }
                 } } }
         println("GLASS RENDERS " + out.list()!!.size)

@@ -72,6 +72,16 @@ class Normalizer(private val deviceId: String) {
                 build(raw, m, roomId, EventType.CONTROL, null).copy(action = m.int(2) ?: 0)
             }
             "WebcastMemberMessage" -> parse().let { m -> build(raw, m, roomId, EventType.JOIN, user(m.msg(2), follows = true)) }
+            "WebcastEmoteChatMessage" -> parse().let { m ->
+                val pictures = m.all(3).take(MAX_STICKERS).mapNotNull { bytes ->
+                    runCatching {
+                        val emote = Pb.parse(bytes)
+                        val id = emote.str(1) ?: emote.id(1) ?: return@runCatching null
+                        Sticker(id.take(40), image(emote.msg(2)))
+                    }.getOrNull()
+                }
+                if (pictures.isEmpty()) null else build(raw, m, roomId, EventType.CHAT, user(m.msg(2), follows = true)).copy(stickers = pictures)
+            }
             "WebcastChatMessage" -> parse().let { m ->
                 build(raw, m, roomId, EventType.CHAT, user(m.msg(2), m.msg(18), true)).copy(text = m.str(3), stickers = m.all(13).mapNotNull { x -> val s = runCatching { Pb.parse(x).msg(2) }.getOrNull(); (s?.str(1) ?: s?.id(1))?.let { Sticker(it.take(40), image(s!!.msg(2))) } }.take(MAX_STICKERS).ifEmpty { null })
             }

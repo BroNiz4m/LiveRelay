@@ -243,10 +243,56 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     fun setChat(on: Boolean) { if (on != chatOn.value) team.setChat(on) }
     /** Invented comments, while somebody tries out how it looks. */
     private val chatTrial = MutableStateFlow<ScreenChat?>(null); val chatTried: StateFlow<Boolean> = chatTrial.map { it != null }.stateIn(bg, SharingStarted.Eagerly, false)
-    private val chatFrom: StateFlow<ScreenChat?> = combine(chatTrial, team.chat, production.monitor.state.map { it.recording }.distinctUntilChanged(), simState.flatMapLatest { l -> l?.monitor?.state?.map { if (it.recording) l else null } ?: flowOf(null) }.distinctUntilChanged()) { test, on, live, sim ->
+    private val recovering = MutableStateFlow<String?>(null)
+    private val chatLive = combine(production.monitor.state, recovering) { state, room ->
+        state.recording || room != null && (state.phase == Phase.IDLE || state.phase == Phase.CHECKING)
+    }.distinctUntilChanged()
+
+    private fun restoreChat(ids: List<String>) {
+        if (platform.isHost || !chatOn.value) return
+        runCatching {
+            val store = production.store
+            val handle = store.setting(Monitor.INTENT) ?: return
+            val session = ids.mapNotNull(store::session).filter {
+                it.status == LiveStore.ACTIVE && it.streamer_handle.equals(handle, true)
+            }.maxByOrNull(store::lastSeen) ?: return
+            if (store.clock() - store.lastSeen(session) !in -60_000L..120_000L) return
+            val room = session.room_id
+            val near = store.comments(room, 40).filter { store.clock() - it.receivedAt in -60_000L..600_000L }
+            production.chat.fill(room, near.asReversed())
+            recovering.value = room
+            bg.launch {
+                withTimeoutOrNull(60_000) {
+                    production.monitor.state.first { it.phase != Phase.IDLE && it.phase != Phase.CHECKING }
+                }
+                recovering.value = null
+            }
+        }.onFailure { diag.warn("alerts", "Restore comments: ${it.javaClass.simpleName}") }
+    }
+    private val chatFrom: StateFlow<ScreenChat?> = combine(chatTrial, team.chat, chatLive, simState.flatMapLatest { l -> l?.monitor?.state?.map { if (it.recording) l else null } ?: flowOf(null) }.distinctUntilChanged()) { test, on, live, sim ->
         test ?: if (platform.isHost || !on) null else sim?.chat ?: production.chat.takeIf { live } }.stateIn(bg, SharingStarted.Eagerly, null)
     /** What stands on this screen. Null: nothing, because it is switched off, no LIVE is recorded, or this is not the streamer's phone. */
-    val chat: StateFlow<ChatView?> = chatFrom.flatMapLatest { it?.view ?: flowOf(null) }.stateIn(bg, SharingStarted.Eagerly, null)
+    private val activeChatVips = vips.flatMapLatest { list ->
+        flow {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val active = list.filter { it.active(now) }
+                emit(active)
+                val next = active.mapNotNull { it.until }.filter { it > now }.minOrNull() ?: break
+                delay((next - System.currentTimeMillis()).coerceAtLeast(1))
+            }
+        }
+    }
+    private val chatVips = ChatVips()
+    val chat: StateFlow<ChatView?> = chatFrom.flatMapLatest { source ->
+        if (source !== production.chat) source?.view ?: flowOf(null)
+        else combine(source.view, activeChatVips, guests, came) { view, active, list, known ->
+            val lines = chatVips.apply(view.lines, active).map { line ->
+                line.copy(special = list.any { g -> g.handle.equals(line.handle, true) || known[g.handle]?.userId == line.userId })
+            }
+            view.copy(lines = lines)
+        }
+    }.stateIn(bg, SharingStarted.Eagerly, null)
     /** The streamer taps the bar: the comments fold into it, only on this phone. */
     fun foldChat(on: Boolean) { chatFrom.value?.fold(on) }
     fun saveChat(f: (ChatConfig) -> ChatConfig) = saveSettings { it.copy(chat = f(it.chat)) }
@@ -549,7 +595,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         // Everybody in the LIVEs of older versions first, so that the paired app is told about them at once. In a very long history it goes on beside the connection.
         bg.launch(Dispatchers.IO) { val all = launch { while (production.store.fillViewers()) yield(); while (production.store.fillFollows()) yield() }; withTimeoutOrNull(10_000) { all.join() }; peers.start() }
         bg.launch { sociabuzz.fresh.collect { d -> runCatching { donated(d) }.onFailure { diag.warn("sociabuzz", "Pop-up: ${it.javaClass.simpleName}") } } }; sociabuzz.start()
-        val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive)
+        val resumed = production.monitor.resumeIfWanted(settings.value.waitForLive, ::restoreChat)
         update?.first?.leaseId?.let { lease -> bg.launch { giveBack(lease, resumed) } }
         bg.launch(Dispatchers.IO) { updater.state.collectLatest { s -> if (s is UpdateState.Available) { if (production.monitor.state.value.recording) awaitEnd(); tell(s.m) } } }
         bg.launch { while (true) { if (settings.value.autoCheckUpdates && updater.state.value.let { it is UpdateState.Idle || it is UpdateState.UpToDate || it is UpdateState.Failed || it is UpdateState.Available }) updater.check(); delay(6 * 3_600_000L) } }
@@ -571,9 +617,20 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val s = production.monitor.state.value
         return Beat(s.phase.name, s.roomId, s.phase == Phase.CONNECTED, diag.lastEventAt?.plus(s.serverOffset), diag.lastEventAt?.let { System.currentTimeMillis() - it }, updating || leaseBusy(), if (settings.value.shareDiagnostics) sharedReport(s) else null, announcing.value, chatState())
     }
-    /** Numbers only: no names, addresses or keys. */
+    @Volatile private var previousExit: String? = null
+    @Volatile private var lastArrival: String? = null
+    fun reportProcessExit(reason: String, whenMs: Long, startup: Long) {
+        val at = java.text.SimpleDateFormat("dd MMM HH:mm:ss", java.util.Locale.ENGLISH).format(java.util.Date(whenMs))
+        previousExit = "$at · $reason · restart after ${(startup - whenMs).coerceAtLeast(0) / 1000}s"
+        diag.warn("app", "Android exit: $previousExit")
+        peers.beatNow()
+    }
+    /** No names, addresses or keys. */
     private fun sharedReport(s: MonitorState) = linkedMapOf("State" to s.phase.label, "Events per second" to "%.1f (1 min) · %.1f (5 min)".format(diag.rate(60), diag.rate(300)), "Connected / reconnected" to "${diag.connects} / ${diag.reconnects}",
-        "Stored" to "${diag.stored.get()}", "Duplicates ignored" to "${diag.duplicates.get()}", "Could not be read" to "${diag.decodeErrors.get()}", "Database" to "${databaseBytes() / 1_048_576} MB")
+        "Stored" to "${diag.stored.get()}", "Duplicates ignored" to "${diag.duplicates.get()}", "Could not be read" to "${diag.decodeErrors.get()}", "Database" to "${databaseBytes() / 1_048_576} MB").apply {
+        previousExit?.let { put("Android exit", it) }
+        lastArrival?.let { put("Last arrival", it) }
+    }
     private fun leaseBusy() = peers.leases.isUpdating
 
     // ------------------------------------------------------------------ monitoring
@@ -630,7 +687,13 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     private fun guest(l: Lane, e: CanonicalEvent) { val on = guests.value; val seen = if (on.isEmpty()) emptyMap() else came.value; val owner = l.monitor.state.value.username
         val s = l.watch.see(e, on.mapTo(HashSet()) { it.handle }, buildMap { for ((h, c) in seen) c.userId?.let { put(it, h) } }, owner) { if (owner == null) emptyMap() else l.store.levels(owner, l.store.sessionId(e.roomId)) } ?: return; val u = e.user!!; val name = u.nickname?.takeIf { it.isNotBlank() } ?: (s.handle ?: u.handle)?.let { "@$it" } ?: "Someone"
         if (l === production && s.handle != null) team.came(s.handle, Came(e.serverTime, u.nickname?.take(80), u.avatar?.takeIf(::picture), u.id.take(40)))
-        if (s.tell) l.alerts.arrival(s.kind, name, u.avatar, u.id, e.roomId, e.key, s.joined, s.level, s.reached) }
+        if (s.tell) l.alerts.arrival(s.kind, name, u.avatar, u.id, e.roomId, e.key, s.joined, s.level, s.reached) { queued, displayed ->
+            val source = if (s.joined) "Join" else "Activity"
+            val incoming = e.receivedAt + l.monitor.state.value.serverOffset - e.serverTime
+            val wait = displayed - e.receivedAt
+            if (l === production) lastArrival = "$source · source ~${incoming}ms · app ${wait}ms"
+            l.diag.info("arrival", "$source server=${e.serverTime} received=${e.receivedAt} popup=$displayed queue=${displayed-queued}ms")
+        } }
     /** The newest guest, as an example of how it looks. Nothing is stored. */
     private fun guestExample(): Pair<String, String?> = guests.value.firstOrNull()?.let { g -> came.value[g.handle]?.let { c -> c.name?.let { it to c.avatar } } ?: ("@${g.handle}" to null) } ?: ("Dato Amir" to null)
     /**

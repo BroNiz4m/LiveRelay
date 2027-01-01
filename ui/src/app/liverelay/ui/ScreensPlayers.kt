@@ -1,5 +1,6 @@
 package app.liverelay.ui
 
+import app.liverelay.core.monitor.Monitor
 import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
@@ -186,17 +187,23 @@ private fun vipEndsSoon(v: Vip) = v.matches?.let { it <= 1 } ?: (Vips.daysLeft(v
 
 /** [old]: the VIP to change, or null for a new one, which may start with a player's [name0] and [id0]. */
 @Composable private fun VipForm(old: Vip?, close: () -> Unit, name0: String = "", id0: String = "") { val app = LocalApp.current; val all by app.vips.collectAsState(); val now = remember { System.currentTimeMillis() }
+    var account by remember { mutableStateOf(old?.tiktok.orEmpty()) }
+    val username = Monitor.cleanUsername(account)
+    val validAccount = account.isBlank() || username != null
     val had = remember { old?.matches ?: old?.until?.takeIf { now < it }?.let { Vips.daysLeft(it, now) } }
     var name by remember { mutableStateOf(old?.name ?: name0) }; var byMatch by remember { mutableStateOf(old?.matches != null) }; var amount by remember { mutableStateOf(had?.takeIf { it > 0 || old?.until != null }?.toString() ?: "") }; var note by remember { mutableStateOf(old?.note ?: "") }; var ask by remember { mutableStateOf(false) }
     if (ask && old != null) return Ask("Remove this VIP?", "${old.displayName}: ${vipStatus(old, false).replaceFirstChar(Char::lowercase)}. This cannot be undone.", "Remove", true, { ask = false }) { app.removeVip(old.id); close() }
     val id = old?.gameId?.ifEmpty { null } ?: id0; val clean = name.trim(); val named = Vips.nameKey(clean).isNotEmpty() || clean.isEmpty() && old?.gameId?.isNotEmpty() == true; val n = amount.toIntOrNull(); val right = n != null && n in (if (old == null) 1 else 0)..(if (byMatch) Vips.MAX_MATCHES else Vips.MAX_DAYS); val other = all.firstOrNull { it.id != old?.id && Vips.same(it, Vip(id, clean)) }
     // The same number of days as before means that nothing was changed, not that they start again.
     val until = if (byMatch || !right) null else if (old?.until != null && n == had) old.until else Vips.endOf(n!!, now)
-    fun save() { if (!named || !right) return; app.saveVip(Vip(id, clean, until, if (byMatch) n else null, note.trim(), old?.addedAt?.takeIf { it > 0 } ?: now, old?.id.orEmpty())); close() }
-    Sheet(if (old == null) "Add a VIP" else "Change the VIP", close, { Btn("Save", ::save, primary = true, enabled = named && right) }, { if (old == null) TextBtn("Cancel", close) else Btn("Remove", { ask = true }, danger = true, icon = Icons.Delete) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+    fun save() { if (!named || !right || !validAccount) return; app.saveVip(Vip(id, clean, until, if (byMatch) n else null, note.trim(), old?.addedAt?.takeIf { it > 0 } ?: now, old?.id.orEmpty(), username.orEmpty())); close() }
+    Sheet(if (old == null) "Add a VIP" else "Change the VIP", close, { Btn("Save", ::save, primary = true, enabled = named && right && validAccount) }, { if (old == null) TextBtn("Cancel", close) else Btn("Remove", { ask = true }, danger = true, icon = Icons.Delete) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Field(name, { name = it.take(PlayerCommands.MAX_NAME) }, Modifier.fillMaxWidth(), label = "Name")
         if (other != null) Banner("${other.displayName} is a VIP already. Saving replaces that one.", Tone.WARN, icon = Icons.Warning)
         else Muted("Write it as the moderator does after ${PlayerCommands.ADD}." + if (id.isNotEmpty()) " The game ID ${id} counts as well." else "")
+        Field(account, { account = it.take(25) }, Modifier.fillMaxWidth(), label = "TikTok @user (optional)")
+        if (!validAccount) Muted("Enter a TikTok username, e.g. @player.name")
+        else Muted("For the chat badge. Leave blank if the name above is your TikTok username.")
         Segments(byMatch, listOf(false to "By days", true to "By matches")) { if (it != byMatch) { byMatch = it; amount = if (it == (old?.matches != null)) had?.takeIf { h -> h > 0 }?.toString() ?: "" else "" } }
         Field(amount, { v -> amount = v.filter { it in '0'..'9' }.take(4) }, Modifier.fillMaxWidth(), label = if (byMatch) "How many matches" else "How many days, from today", wrong = amount.isNotEmpty() && !right, keyboard = KeyboardOptions(keyboardType = KeyboardType.Number))
         Muted(if (byMatch) "Press −1 after every match. It does not count by itself." else if (until != null) "VIP until the end of ${Fmt.day(until - 1)}." else "The days pass by themselves.")

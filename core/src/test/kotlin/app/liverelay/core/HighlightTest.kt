@@ -1,6 +1,8 @@
 package app.liverelay.core
 
-import app.liverelay.core.alerts.ScreenChat
+import app.liverelay.core.alerts.*
+import app.liverelay.core.players.Vip
+import app.liverelay.core.proto.PbWriter
 import app.liverelay.core.highlight.*
 import app.liverelay.core.model.*
 import app.liverelay.core.players.PlayerCommands
@@ -79,6 +81,51 @@ class ScreenChatTest {
     private fun ev(r: RawMessage, room: String = "7") = (reader.normalize(r, room) as Normalizer.Result.Event).event
     private fun say(n: Int, text: String, room: String = "7", stickers: List<Int> = emptyList()) { now += 1_000; chat.offer(ev(f.chat(f.users[n], text, stickers = stickers), room)) }
     private val texts get() = chat.view.value.lines.map { it.text }
+
+    @Test fun `emoji and emote events use message identity and invisible names fall back to handle`() {
+        val raw = f.chat(f.users[2], "😂👍🏽❤️‍🔥")
+        val first = ev(raw)
+        chat.offer(first.copy(user = first.user!!.copy(nickname = "\uFFF4\u200B")))
+        chat.offer(first)
+        chat.offer(first.copy(key = "next"))
+        assertEquals(listOf("😂👍🏽❤️‍🔥", "😂👍🏽❤️‍🔥"), texts)
+        assertEquals(f.users[2].handle, chat.view.value.lines.first().name)
+        val bytes = PbWriter().msg(1) { long(2, 909); long(3, 900000) }
+            .msg(2) { long(1, 55); str(3, "sample") }
+            .msg(3) { str(1, "99"); msg(2) { str(1, "https://example.org/sample.webp") } }.toByteArray()
+        val sticker = ev(RawMessage("WebcastEmoteChatMessage", bytes, now))
+        chat.offer(sticker)
+        assertEquals(listOf("https://example.org/sample.webp"), chat.view.value.lines.last().stickers)
+    }
+
+    @Test fun `VIP follows account identity and role fallback without changing text`() {
+        val links = ChatVips()
+        val line = ChatLine("a", "duplicate", null, "hello", userId = "1", handle = "one", badges = Badges(fanLevel = 8))
+        val other = line.copy(id = "b", userId = "2", handle = "two")
+        val v = Vip(name = "duplicate", tiktok = "ONE", matches = 1, id = "1")
+        val both = links.apply(listOf(line, other), listOf(v))
+        assertEquals(listOf(ChatRole.VIP, ChatRole.FAN), both.first().roles)
+        assertFalse(both.last().vip)
+        val renamed = links.apply(listOf(line.copy(handle = "renamed")), listOf(v)).single()
+        assertTrue(renamed.vip)
+        assertEquals(listOf(ChatRole.SUPER, ChatRole.VIP), renamed.copy(badges = Badges(superFan = true)).roles)
+        assertEquals(ChatRole.MOD, renamed.copy(moderator = true).roles.first())
+        assertEquals(ChatRole.GUEST, renamed.copy(special = true).roles.first())
+        val expired = links.apply(both, listOf(v.copy(matches = 0)).filter { it.active(now) })
+        assertEquals(listOf(ChatRole.FAN), expired.first().roles)
+        assertEquals("hello", expired.first().text)
+    }
+
+    @Test fun `distinct joins queue separately and timing is recorded once per display`() {
+        val alerts = AlertEngine(AlertConfig(), clock = { now }, slots = { 1 })
+        val delays = mutableListOf<Long>()
+        repeat(3) { index ->
+            alerts.arrival(AlertKind.SUPER_HERE, "Sim", null, "1", "7", "event$index", true) { queued, shown -> delays += shown - queued }
+        }
+        assertEquals(listOf(0L), delays)
+        repeat(3) { now += 20_000; alerts.tick() }
+        assertEquals(listOf(0L, 20_000L, 40_000L), delays)
+    }
 
     @Test fun `a new comment comes in at the bottom and the topmost goes`() {
         for (i in 1..4) say(i, "nombor $i"); assertEquals(listOf("nombor 1", "nombor 2", "nombor 3", "nombor 4"), texts); say(5, "  dua\n baris "); assertEquals(listOf("nombor 2", "nombor 3", "nombor 4", "dua baris"), texts); now += 3_600_000; assertEquals(4, texts.size, "nothing fades by itself")

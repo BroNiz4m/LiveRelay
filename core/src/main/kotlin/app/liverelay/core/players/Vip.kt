@@ -12,7 +12,7 @@ import java.time.temporal.ChronoUnit
  * after "!main". A [gameId] is there when it was typed in before 1.7 or taken from the player list, and counts as well.
  */
 @Serializable
-data class Vip(val gameId: String = "", val name: String = "", val until: Long? = null, val matches: Int? = null, val note: String = "", val addedAt: Long = 0, val id: String = "") {
+data class Vip(val gameId: String = "", val name: String = "", val until: Long? = null, val matches: Int? = null, val note: String = "", val addedAt: Long = 0, val id: String = "", val tiktok: String = "") {
     val displayName: String get() = name.ifEmpty { "No name" }
     fun active(at: Long): Boolean = if (matches != null) matches > 0 else until != null && at < until
 }
