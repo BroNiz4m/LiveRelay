@@ -652,9 +652,6 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** A donation came that nobody has looked at on this device. Tests do not count. */
     val unseenDonation: StateFlow<Boolean> by lazy { combine(donations, seenDonations) { p, at -> (p.live + p.outside).any { it.test == 0L && it.at > at } }.stateIn(bg, SharingStarted.WhileSubscribed(5_000), false) }
     fun donationsSeen() { val at = donations.value.let { it.live + it.outside }.maxOfOrNull { it.at } ?: return; if (at <= seenDonations.value) return; seenDonations.value = at; bg.launch(Dispatchers.IO) { production.store.putSetting(DONATIONS_SEEN, "$at") } }
-    fun linkDonation(d: Donation, userId: String?) {
-        if (d.test == 0L) team.linkDonation(d.key, userId)
-    }
     val donations: StateFlow<DonationPage> = combine(combine(laneFlow, viewing) { l, v -> v.takeIf { l === production } }, production.store.donationsRevision, production.monitor.state.map { it.sessionId to it.recording }.distinctUntilChanged(), sociabuzz.state.map { it.setup.streamer }.distinctUntilChanged(), team.donationBook) { viewed, _, (current, recording), streamer, book ->
         val s = production.store; val all = s.donations(); val id = shown(production, viewed); fun mine(x: Session) = streamer.isEmpty() || x.streamer_handle.equals(streamer, true)
         val times = s.sessions().filter(::mine).associate { it.id to s.donationTime(it, recording && it.id == current) }; val here = id?.let { times[it] }; val live = if (here == null) emptyList() else all.filter { it.at in here }

@@ -46,7 +46,7 @@ class SociabuzzUiTest {
             override val connector: (() -> String?) -> LiveConnector = { sim }; override suspend fun play(job: SoundJob) {} }; val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try { withTimeout(180_000) { Desk(sim, AppCore(p, scope).also { it.start() }, box, dir, out).block() } } finally { scope.cancel() } }
 
-    @Test fun mixedCurrencyProfile() = desk {
+    @Test fun mixedCurrencyAndTabs() = desk {
         box.token = true
         app.connect("streamer.demo")
         app.monitorState.first { it.phase == Phase.CONNECTED }
@@ -71,19 +71,29 @@ class SociabuzzUiTest {
             while (db.people().isEmpty()) delay(50)
             db.people().first().userId
         }
-        rows.take(2).forEach { app.linkDonation(it, viewer) }
-        app.donations.first { it.linked(viewer).size == 2 }
         shot("mixed-total", 360, 810)
         shot("mixed-top", 360, 920, taps = listOf(180f to 27f))
         shot("mixed-profile", 360, 900) { ViewerCard(viewer, null) }
         shot("mixed-narrow", 320, 860, font = 1.3f, taps = listOf(160f to 27f))
         shot("mixed-pc", 1100, 720, 1f, phone = false) { DesktopUi(start = Tab.Sociabuzz) }
+        val desktop: @Composable () -> Unit = { DesktopUi(start = Tab.Sociabuzz) }
+        val settings = 444f to 35f
+        val donations = 286f to 35f
+        shot("settings-switch", 1100, 720, 1f, phone = false, taps = listOf(settings), content = desktop)
+        shot("donations-return", 1100, 720, 1f, phone = false, taps = listOf(settings, donations), content = desktop)
+        // Compare the unhovered left edge of the Donations selector across both transitions.
+        fun edge(name: String): List<Int> {
+            val image = javax.imageio.ImageIO.read(File(out, name + ".png"))
+            return (225..247).map { x -> image.getRGB(x, 35) }
+        }
+        assertNotEquals(edge("mixed-pc"), edge("settings-switch"))
+        assertNotEquals(edge("settings-switch"), edge("donations-return"))
+        shot("settings-phone", 360, 800, taps = listOf(295f to 26f))
+        shot("donations-phone", 360, 800, taps = listOf(295f to 26f, 60f to 26f))
         db.deleteDonation(rows[1])
         val reduced = app.donations.first { it.count == 4 }
         assertEquals(32750L, reduced.total.myr)
-        assertEquals(1, reduced.linked(viewer).size)
-        app.linkDonation(rows.first(), null)
-        app.donations.first { it.linked(viewer).isEmpty() }
+        assertEquals(1, reduced.top.first { it.name == "Siti" }.count)
     }
 
     @Test fun `the page from the first visit to a LIVE with donations`() = desk { shot("connect-360", 360, 900); shot("connect-here-360", 360, 900, taps = listOf(100f to 330f)); shot("connect-pc", 1280, 720, 1f, phone = false) { DesktopUi(start = Tab.Sociabuzz) }

@@ -64,7 +64,6 @@ data class DonationPage(val sessionId: String? = null, val live: List<Donation> 
     val total = book.total(real)
     val sums get() = total.breakdown
     val largest = real.filter { book.value(it) != null }.maxByOrNull { book.value(it)!! }
-    fun linked(user: String) = history.filter { it.test == 0L && book.links[it.key] == user }
 }
 
 object Donations {
@@ -105,12 +104,10 @@ object Donations {
 
     fun sums(l: List<Donation>): List<Pair<String, Long>> = l.groupBy { it.currency }.map { (c, d) -> c to d.sumOf { it.cents } }.sortedWith(compareBy<Pair<String, Long>> { it.first != RM }.thenByDescending { it.second })
 
-    fun donorId(d: Donation, book: DonationBook) =
-        book.links[d.key]?.let { "viewer:$it" } ?: "name:" + d.name.trim().lowercase()
+    fun donorId(d: Donation) = d.name.trim().lowercase()
 
-    /** Explicit links override the historical display-name grouping. Never infer a TikTok ID from a donor name. */
     fun top(l: List<Donation>, book: DonationBook = DonationBook()): List<Donor> =
-        l.filter { it.test == 0L }.groupBy { donorId(it, book) }.map { (id, rows) ->
+        l.filter { it.test == 0L }.groupBy(::donorId).map { (id, rows) ->
             val total = book.total(rows)
             Donor(rows.first().name, rows.size, total.breakdown, total, rows.maxOf { it.at }, id)
         }.sortedWith(compareByDescending<Donor> { it.total.myr }.thenByDescending { it.count }

@@ -96,7 +96,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     val donationBook: StateFlow<DonationBook> = _donationBook
 
     init {
-        store.read { it.allShared().executeAsList() }.forEach { r -> Shared(r.kind, r.id, r.stamp, r.body).let { if (it.stamp > 0 && !legacyAuto(it)) all[it.key] = it } }
+        store.read { it.allShared().executeAsList() }.forEach { r -> Shared(r.kind, r.id, r.stamp, r.body).let { if (it.kind != "DONOR_LINK" && it.stamp > 0 && !legacyAuto(it)) all[it.key] = it } }
         if (store.setting(BEGUN) == null) {
             // VIPs were kept in one setting until 1.9. It stays where it is.
             val old = store.setting(OLD_VIPS)?.let { raw -> runCatching { LiveJson.decodeFromString(ListSerializer(Vip.serializer()), raw) }.getOrElse { store.putSetting("$OLD_VIPS.unreadable", raw); null } }?.let(Vips::numbered).orEmpty()
@@ -117,17 +117,11 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         if (rate.valid() && rate.id !in donationBook.value.rates)
             change("$RATE:${rate.id}" to encode(RinggitRate.serializer(), rate))
     }
-    fun linkDonation(key: String, userId: String?) {
-        require(key.length in 1..80 && (userId == null || userId.length in 1..80))
-        change("$LINK:$key" to userId)
-    }
-
-    private fun financialKey(key: String) = key.startsWith("$RATE:") || key.startsWith("$LINK:")
+    private fun financialKey(key: String) = key.startsWith("$RATE:")
 
     private fun publish(updateDonations: Boolean = true) {
         if (updateDonations) _donationBook.value = DonationBook(
-            read(RATE, RinggitRate.serializer()).filter { it.valid() }.associateBy { it.id },
-            all.values.filter { it.kind == LINK && it.body != null }.associate { it.id to it.body!! })
+            read(RATE, RinggitRate.serializer()).filter { it.valid() }.associateBy { it.id })
         _vips.value = read(VIP, Vip.serializer()).sortedWith(compareByDescending<Vip> { it.addedAt }.thenBy { it.id })
         _guests.value = read(GUEST, Guest.serializer()).sortedWith(compareByDescending<Guest> { it.addedAt }.thenBy { it.handle })
         _came.value = all.values.filter { it.kind == CAME }.mapNotNull { r -> decode(Came.serializer(), r.body)?.let { r.id to it } }.toMap()
@@ -196,9 +190,9 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         val until = store.clock() + 400L * 86_400_000; val good = records.filter { !legacyAuto(it) && it.stamp in 1..until && it.id.length in 1..80 && (it.body?.length ?: 0) <= 4_000 }
         val changed = ArrayList<String>()
         synchronized(this) {
-            for (r in good) { if (r.kind !in setOf(VIP, GUEST, CAME, GOAL, SWITCH, RATE, LINK)) continue; val old = all[r.key]
+            for (r in good) { if (r.kind !in setOf(VIP, GUEST, CAME, GOAL, SWITCH, RATE)) continue; val old = all[r.key]
                 if (old != null && (r.stamp < old.stamp || r.stamp == old.stamp && r.body.orEmpty() <= old.body.orEmpty()) || r.body != null && !readable(r)) continue
-                if (locked && r.kind != RATE && r.kind != LINK && r.kind != CAME && r.kind != SWITCH && old?.body != r.body) { if (old == null) continue; all[r.key] = old.copy(stamp = r.stamp + 1) } else all[r.key] = r
+                if (locked && r.kind != RATE && r.kind != CAME && r.kind != SWITCH && old?.body != r.body) { if (old == null) continue; all[r.key] = old.copy(stamp = r.stamp + 1) } else all[r.key] = r
                 changed += r.key }
             if (changed.isNotEmpty()) { changed += tidy(); publish(changed.any(::financialKey)) }
         }
@@ -207,7 +201,6 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     }
     private fun readable(r: Shared) = when (r.kind) {
         RATE -> decode(RinggitRate.serializer(), r.body)?.let { it.id == r.id && it.valid() } == true
-        LINK -> r.body != null && r.body.length in 1..80
         VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); SWITCH -> when (r.id) {
         "screen" -> decode(ScreenTarget.serializer(), r.body)?.valid() == true
         NOTICE -> decode(Announcement.serializer(), r.body)?.valid() == true
@@ -221,7 +214,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private fun tidy(): List<String> { val rows = all.values.filter { it.kind == VIP && it.body != null }.mapNotNull { r -> decode(Vip.serializer(), r.body)?.let { r to it } }.sortedWith(compareByDescending<Pair<Shared, Vip>> { it.first.stamp }.thenByDescending { it.first.id })
         val kept = ArrayList<Vip>(); return rows.mapNotNull { (r, v) -> if (kept.none { Vips.same(it, v) }) { kept += v; null } else r.key.also { all[it] = r.copy(stamp = r.stamp + 1, body = null) } } }
 
-    companion object { private const val RATE = "MYR_RATE"; private const val LINK = "DONOR_LINK"; const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; const val NOTICE = "announcement"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
+    companion object { private const val RATE = "MYR_RATE"; const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; const val NOTICE = "announcement"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
 }
 
 @kotlinx.serialization.Serializable

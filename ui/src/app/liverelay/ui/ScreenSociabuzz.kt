@@ -54,7 +54,9 @@ private val chips = Arrangement.spacedBy(9.dp)
     if (!state.setup.ready && page.live.isEmpty() && page.outside.isEmpty()) return Scrolling(gap = 18.dp) { Column(Modifier.widthIn(max = 720.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) { ConnectSociabuzz() } }
     val phone = LocalHost.current.isPhone; val big = LocalDensity.current.fontScale > 1.15f
     val parts = if (phone) listOf(0 to (if (big) "List" else "Donations"), 1 to (if (big) "Top" else "Top donors"), 2 to "Settings") else listOf(0 to "Donations", 2 to "Settings")
-    if (!phone) Top({ m -> Segments(if (part == 1) 0 else part, parts, m.widthIn(max = 300.dp)) { chosen = it } }) { if (state.setup.ready) { Lamp(if (state.online) C.good else if (state.problem != null) C.warn else C.offText, 9); Text(if (state.online) "Connected" else if (state.problem != null) "Not connected" else "Connecting…", Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) } }
+    // The desktop header is composed separately from the page. Observe its active tab there.
+    val activeTab = rememberUpdatedState(if (part == 1) 0 else part)
+    if (!phone) Top({ m -> Segments(activeTab.value, parts, m.widthIn(max = 300.dp)) { chosen = it } }) { if (state.setup.ready) { Lamp(if (state.online) C.good else if (state.problem != null) C.warn else C.offText, 9); Text(if (state.online) "Connected" else if (state.problem != null) "Not connected" else "Connecting…", Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) } }
     Column(Modifier.fillMaxSize()) {
         if (phone) Segments(part, parts, Modifier.padding(start = side, end = side, top = 2.dp, bottom = 8.dp).widthIn(max = 560.dp)) { chosen = it }
         if (part == 2) return@Column Scrolling(gap = 16.dp) { if (state.setup.ready) Two({ DonationLookSection() }, { Connected(state, arrived); StoredDonations(page) }) else Two({ DonationLookSection() }, { ConnectSociabuzz() }) }
@@ -191,7 +193,7 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
     }
     Sheet(d.name, close, { Replay(d, clip != null, true) }, { Btn("Close", close) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(d.money, color = C.link, style = MaterialTheme.typography.headlineSmall); if (d.message.isNotEmpty()) SelectionContainer { Text(d.message, style = MaterialTheme.typography.bodyLarge) }; Muted(Fmt.date(d.at)); if (clip != null) TextBtn("Open the video on this " + if (host.isPhone) "phone" else "computer", { host.openLink(clip.url) }, more = true) else if (voice != null) TextBtn("Listen in the browser", { host.openLink(voice.url) }, more = true); Line()
-        if (d.test == 0L) LinkViewer(d)
+        if (d.test == 0L) DonationConversion(d)
         Toggle("This was a test", "Tests are never counted.", d.test != 0L) { on -> scope.launch(Dispatchers.IO) { app.production.store.setDonationTest(d.key, on) } }
         Btn("Delete this donation", { deleting = true }, danger = true, icon = Icons.Delete)
     } }
@@ -200,7 +202,7 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
 @Composable private fun TopDonors(p: DonationPage, start: Dp, end: Dp, faces: Boolean = false) {
     var selected by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     selected?.let { (key, live) ->
-        val rows = (if (live) p.live else p.history).filter { it.test == 0L && Donations.donorId(it, p.book) == key }
+        val rows = (if (live) p.live else p.history).filter { it.test == 0L && Donations.donorId(it) == key }
         DonationHistory(rows) { selected = null }
     }
     Listing(Modifier.fillMaxSize()) {

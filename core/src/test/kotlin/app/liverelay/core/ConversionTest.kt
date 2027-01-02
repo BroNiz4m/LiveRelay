@@ -36,7 +36,7 @@ class ConversionTest {
         assertNull(rates.cached("USD", "2020-01-01"))
     }
 
-    @Test fun retryCacheSyncAndManualLink() = runBlocking {
+    @Test fun retryCacheSyncIgnoresLegacyLinks() = runBlocking {
         val db = memoryStore()
         val other = memoryStore("other")
         val book = TeamBook(db, this)
@@ -52,17 +52,14 @@ class ConversionTest {
         worker.resolve("USD", tomorrow.dayUtc())
         assertEquals(8600L, book.donationBook.value.value(tomorrow))
         assertNull(book.donationBook.value.cached("USD", usd.copy(at = T0 + 9 * 86400000L).dayUtc()))
-        book.linkDonation(rm.key, "viewer1")
-        book.linkDonation(usd.key, "viewer2")
-        peer.take(book.records(), false)
+        db.update { it.putShared("DONOR_LINK", rm.key, "viewer1", T0) }
+        assertTrue(TeamBook(db, this).records().none { it.kind == "DONOR_LINK" })
+        peer.take(book.records() + app.liverelay.core.team.Shared("DONOR_LINK", usd.key, T0, "viewer2"), false)
+        assertTrue(peer.records().none { it.kind == "DONOR_LINK" })
         val synced = peer.donationBook.value
         assertEquals(8600L, synced.value(usd))
         val page = DonationPage(book = synced, history = listOf(rm, usd))
-        assertEquals(listOf(rm), page.linked("viewer1"))
-        assertEquals(2, Donations.top(page.history, synced).size)
-        book.linkDonation(rm.key, null)
-        peer.take(book.records(), false)
-        assertNull(peer.donationBook.value.links[rm.key])
+        assertEquals(2, Donations.top(page.history, synced).single().count)
         coroutineContext.job.children.toList().joinAll()
         assertEquals(synced.rates, TeamBook(other, this).donationBook.value.rates)
         db.close()

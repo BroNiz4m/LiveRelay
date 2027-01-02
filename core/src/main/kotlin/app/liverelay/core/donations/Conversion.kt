@@ -29,7 +29,7 @@ import java.time.ZoneOffset
 
 fun Donation.dayUtc(): String = Instant.ofEpochMilli(at).atZone(ZoneOffset.UTC).toLocalDate().toString()
 
-data class DonationBook(val rates: Map<String, RinggitRate> = emptyMap(), val links: Map<String, String> = emptyMap()) {
+data class DonationBook(val rates: Map<String, RinggitRate> = emptyMap()) {
     fun rate(d: Donation) = rates["${d.currency}:${d.dayUtc()}"]
     fun value(d: Donation): Long? = if (d.currency == Donations.RM) d.cents else rate(d)?.convert(d.cents)
     fun cached(currency: String, day: String): RinggitRate? = rates.values.asSequence()

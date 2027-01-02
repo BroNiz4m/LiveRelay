@@ -12,10 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.liverelay.core.donations.*
-import app.liverelay.core.store.Person
 import app.liverelay.db.Donation
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private fun countLabel(n: Int) = if (n == 1) "1 donation" else Fmt.n(n.toLong()) + " donations"
 
@@ -53,25 +50,6 @@ private fun countLabel(n: Int) = if (n == 1) "1 donation" else Fmt.n(n.toLong())
     }
 }
 
-@Composable internal fun ViewerDonations(user: String) {
-    val page by LocalApp.current.donations.collectAsState()
-    val rows = remember(page, user) { page.linked(user) }
-    if (rows.isEmpty()) return
-    val total = remember(rows, page.book) { page.book.total(rows) }
-    var show by remember(user) { mutableStateOf(false) }
-    Column(Modifier.padding(top = 8.dp)) {
-        Head("Sociabuzz", Icons.HeartFull, Hue.PINK) { TextBtn("View all", { show = true }, more = true) }
-        Column(Modifier.fillMaxWidth().glass(cardRadius).padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Number(total.label, 22, Modifier.weight(1f), C.link)
-                Muted(countLabel(rows.size))
-            }
-            CurrencyPills(total)
-        }
-    }
-    if (show) DonationHistory(rows) { show = false }
-}
-
 @Composable internal fun DonationHistory(rows: List<Donation>, close: () -> Unit) {
     var selected by remember { mutableStateOf<String?>(null) }
     val current = rows.firstOrNull { it.key == selected }
@@ -93,60 +71,12 @@ private fun countLabel(n: Int) = if (n == 1) "1 donation" else Fmt.n(n.toLong())
     }
 }
 
-@Composable internal fun LinkViewer(d: Donation) {
-    val app = LocalApp.current
-    val page by app.donations.collectAsState()
-    val linked = page.book.links[d.key]
+@Composable internal fun DonationConversion(d: Donation) {
+    if (d.currency == Donations.RM) return
+    val page by LocalApp.current.donations.collectAsState()
     val rate = page.book.rate(d)
-    if (d.currency != Donations.RM) {
-        val amount = page.book.value(d)
-        if (rate != null && amount != null) Muted("≈ " + Donations.money(amount, Donations.RM) +
-            " · " + rate.source + " · " + rate.quoted)
-        else Muted("MYR conversion pending")
-    }
-    var choosing by remember(d.key) { mutableStateOf(false) }
-    var selected by remember(d.key) { mutableStateOf<Person?>(null) }
-    if (linked != null) {
-        val who by produceState<String?>(null, linked) {
-            value = withContext(Dispatchers.IO) { app.production.store.person(linked)?.person?.let { it.handle?.let { h -> "@$h" } ?: it.displayName } }
-        }
-        TextBtn("Unlink viewer · " + (who ?: linked), { choosing = true })
-        if (choosing) Ask("Unlink viewer?", "Remove this donation from the viewer profile? The donation stays in Sociabuzz.",
-            "Unlink", onNo = { choosing = false }) { app.linkDonation(d, null) }
-        return
-    }
-    TextBtn("Link to viewer", { choosing = true }, more = true)
-    if (!choosing) return
-    val viewer = selected
-    if (viewer != null) {
-        val handle = viewer.handle?.let { "@$it" } ?: viewer.userId
-        Ask("Link this donation?", d.name + " · " + Donations.money(d.cents, d.currency) +
-            "\n\n" + viewer.displayName + " · " + handle +
-            "\n\nOnly this transaction will appear on this profile. Paired devices will see the link.",
-            "Link", onNo = { selected = null }) { app.linkDonation(d, viewer.userId); choosing = false }
-        return
-    }
-    val people by produceState<List<Person>?>(null) {
-        value = withContext(Dispatchers.IO) { app.production.store.people() }
-    }
-    var search by remember { mutableStateOf("") }
-    val matches = remember(people, search) {
-        val query = search.trim().removePrefix("@")
-        people.orEmpty().filter { it.displayName.contains(query, true) || it.handle.orEmpty().contains(query, true) || it.userId == query }
-    }
-    val close = { choosing = false }
-    Sheet("Link to viewer", close, { TextBtn("Cancel", close) }, null) {
-        Column {
-            SearchField(search, "Name or @username", Modifier.fillMaxWidth()) { search = it }
-            if (matches.isEmpty()) Muted(if (people == null) "Loading…" else "No saved viewer found")
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-                items(matches, key = { it.userId }) { person ->
-                    Column(Modifier.fillMaxWidth().actionable(onClickLabel = "Select viewer") { selected = person }.padding(vertical = 10.dp)) {
-                        Text(person.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Muted(person.handle?.let { "@$it" } ?: person.userId)
-                    }
-                }
-            }
-        }
-    }
+    val amount = page.book.value(d)
+    if (rate != null && amount != null) Muted("≈ " + Donations.money(amount, Donations.RM) +
+        " · " + rate.source + " · " + rate.quoted)
+    else Muted("MYR conversion pending")
 }
