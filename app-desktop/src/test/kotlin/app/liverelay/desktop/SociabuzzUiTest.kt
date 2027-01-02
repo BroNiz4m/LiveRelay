@@ -15,6 +15,7 @@ import app.liverelay.core.app.*
 import app.liverelay.core.donations.*
 import app.liverelay.core.monitor.*
 import app.liverelay.core.sim.SimConnector
+import app.liverelay.core.sim.SimFactory
 import app.liverelay.db.Donation
 import app.liverelay.ui.*
 import kotlinx.coroutines.*
@@ -29,16 +30,61 @@ class SociabuzzUiTest {
     private class Box : DonationSource { @Volatile var take: ((String) -> Unit)? = null; @Volatile var token = false
         override suspend fun listen(address: String, key: String, take: (String) -> Unit) { take("""{"t":"hello","now":5,"box":"b1","token":$token,"last":null}"""); this.take = take; awaitCancellation() }
         override suspend fun setToken(address: String, key: String, token: String) { this.token = true }; override suspend fun forget(address: String, key: String) {} }
-    private class Desk(val app: AppCore, val box: Box, val dir: File, val out: File) {
+    private class Desk(val sim: SimConnector, val app: AppCore, val box: Box, val dir: File, val out: File) {
         suspend fun shot(name: String, w: Int, h: Int, d: Float = 1.5f, font: Float = 1f, phone: Boolean = true, taps: List<Pair<Float, Float>> = emptyList(), content: @Composable () -> Unit = { SociabuzzScreen() }) {
             val host = object : UiHost by DesktopHost({ null }, dir) { override val isPhone = phone; override fun copy(text: String) {}; /* painted: quicker without a graphics chip */ override fun lens(program: String): Lens? = null }; val s = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, host) { content() } }
             try { var t = 0L; suspend fun run(n: Int) = repeat(n) { s.render(t); t += 100_000_000; delay(45) }
                 run(7); for ((x, y) in taps) { val at = Offset((if (x < 0) w + x else x) * d, y * d); for (e in listOf(PointerEventType.Move, PointerEventType.Press, PointerEventType.Release)) s.sendPointerEvent(e, at); run(7) }
                 val b = s.render(t).encodeToData()!!.bytes; File(out, "$name.png").writeBytes(b); assertTrue(b.size > 3_000, "$name looks empty") } finally { s.close() } }
     }
-    private fun desk(block: suspend Desk.() -> Unit) = runBlocking { val dir = Files.createTempDirectory("lr-sociabuzz").toFile(); val real = DesktopPlatform(dir) {}; val box = Box()
-        val p = object : Platform by real { override val donations = box; override val connector: (() -> String?) -> LiveConnector = { SimConnector(0.0, seed = 5) }; override suspend fun play(job: SoundJob) {} }; val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try { withTimeout(90_000) { Desk(AppCore(p, scope).also { it.start() }, box, dir, out).block() } } finally { scope.cancel() } }
+    private fun desk(block: suspend Desk.() -> Unit) = runBlocking { val dir = Files.createTempDirectory("lr-sociabuzz").toFile(); val real = DesktopPlatform(dir) {}; val box = Box(); val sim = SimConnector(0.0, seed = 5)
+        val p = object : Platform by real { override val donations = box
+            override val exchangeRates = RateSource { c, day ->
+                val price = when (c) { "USD" -> "4.30"; "SGD" -> "3.35"; "IDR" -> "0.00027"; else -> null }
+                price?.let { RinggitRate(c, day, it, day, System.currentTimeMillis()) }
+            }
+            override val connector: (() -> String?) -> LiveConnector = { sim }; override suspend fun play(job: SoundJob) {} }; val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try { withTimeout(180_000) { Desk(sim, AppCore(p, scope).also { it.start() }, box, dir, out).block() } } finally { scope.cancel() } }
+
+    @Test fun mixedCurrencyProfile() = desk {
+        box.token = true
+        app.connect("streamer.demo")
+        app.monitorState.first { it.phase == Phase.CONNECTED }
+        app.connectSociabuzz("https://relay.example.workers.dev", "streamer.demo")
+        app.sociabuzz.state.first { it.online }
+        val now = System.currentTimeMillis()
+        val db = app.production.store
+        val rows = listOf(
+            Donation("one", now + 1, "Siti", "", 5000, "MYR", 0, ""),
+            Donation("two", now + 2, "Siti", "", 2000, "USD", 0, ""),
+            Donation("three", now + 3, "Farah", "", 15000, "MYR", 0, ""),
+            Donation("four", now + 4, "John", "", 3000, "SGD", 0, ""),
+            Donation("five", now + 5, "Budi", "", 10000000, "IDR", 0, ""))
+        rows.forEach { assertTrue(db.addDonation(it)) }
+        assertFalse(db.addDonation(rows.first()))
+        val page = app.donations.first { it.count == 5 && !it.total.pending }
+        assertEquals(41350L, page.total.myr)
+        assertEquals("Farah", page.largest?.name)
+        assertEquals(listOf("Farah", "Siti", "John", "Budi"), page.top.map { it.name })
+        sim.make { listOf(chat(users[19], "Hello"), gift(users[19], SimFactory.ROSE, 3, true)) }
+        val viewer = withTimeout(5000) {
+            while (db.people().isEmpty()) delay(50)
+            db.people().first().userId
+        }
+        rows.take(2).forEach { app.linkDonation(it, viewer) }
+        app.donations.first { it.linked(viewer).size == 2 }
+        shot("mixed-total", 360, 810)
+        shot("mixed-top", 360, 920, taps = listOf(180f to 27f))
+        shot("mixed-profile", 360, 900) { ViewerCard(viewer, null) }
+        shot("mixed-narrow", 320, 860, font = 1.3f, taps = listOf(160f to 27f))
+        shot("mixed-pc", 1100, 720, 1f, phone = false) { DesktopUi(start = Tab.Sociabuzz) }
+        db.deleteDonation(rows[1])
+        val reduced = app.donations.first { it.count == 4 }
+        assertEquals(32750L, reduced.total.myr)
+        assertEquals(1, reduced.linked(viewer).size)
+        app.linkDonation(rows.first(), null)
+        app.donations.first { it.linked(viewer).isEmpty() }
+    }
 
     @Test fun `the page from the first visit to a LIVE with donations`() = desk { shot("connect-360", 360, 900); shot("connect-here-360", 360, 900, taps = listOf(100f to 330f)); shot("connect-pc", 1280, 720, 1f, phone = false) { DesktopUi(start = Tab.Sociabuzz) }
         app.connect("streamer.demo"); app.monitorState.first { it.phase == Phase.CONNECTED }; app.connectSociabuzz("https://relay.example.workers.dev", "streamer.demo"); app.sociabuzz.state.first { it.online }; shot("steps-first-360", 360, 2500); shot("steps-320-large-text", 320, 2900, font = 1.3f); shot("steps-pc", 1280, 720, 1f, phone = false) { DesktopUi(start = Tab.Sociabuzz) }; shot("none-360", 360, 640, taps = listOf(60f to 27f))

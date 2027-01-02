@@ -34,6 +34,7 @@ interface Platform {
     val connector: (apiKey: () -> String?) -> LiveConnector
     val relay: RelayDialer?
     val donations: DonationSource? get() = null
+    val exchangeRates: RateSource? get() = null
     val isHost: Boolean
     /** True when the system still asks the user after [install] and then ends this app itself: recording goes on until that moment. */
     val installerAsksFirst: Boolean get() = false
@@ -651,10 +652,13 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     /** A donation came that nobody has looked at on this device. Tests do not count. */
     val unseenDonation: StateFlow<Boolean> by lazy { combine(donations, seenDonations) { p, at -> (p.live + p.outside).any { it.test == 0L && it.at > at } }.stateIn(bg, SharingStarted.WhileSubscribed(5_000), false) }
     fun donationsSeen() { val at = donations.value.let { it.live + it.outside }.maxOfOrNull { it.at } ?: return; if (at <= seenDonations.value) return; seenDonations.value = at; bg.launch(Dispatchers.IO) { production.store.putSetting(DONATIONS_SEEN, "$at") } }
-    val donations: StateFlow<DonationPage> = combine(combine(laneFlow, viewing) { l, v -> v.takeIf { l === production } }, production.store.donationsRevision, production.monitor.state.map { it.sessionId to it.recording }.distinctUntilChanged(), sociabuzz.state.map { it.setup.streamer }.distinctUntilChanged()) { viewed, _, (current, recording), streamer ->
+    fun linkDonation(d: Donation, userId: String?) {
+        if (d.test == 0L) team.linkDonation(d.key, userId)
+    }
+    val donations: StateFlow<DonationPage> = combine(combine(laneFlow, viewing) { l, v -> v.takeIf { l === production } }, production.store.donationsRevision, production.monitor.state.map { it.sessionId to it.recording }.distinctUntilChanged(), sociabuzz.state.map { it.setup.streamer }.distinctUntilChanged(), team.donationBook) { viewed, _, (current, recording), streamer, book ->
         val s = production.store; val all = s.donations(); val id = shown(production, viewed); fun mine(x: Session) = streamer.isEmpty() || x.streamer_handle.equals(streamer, true)
         val times = s.sessions().filter(::mine).associate { it.id to s.donationTime(it, recording && it.id == current) }; val here = id?.let { times[it] }; val live = if (here == null) emptyList() else all.filter { it.at in here }
-        DonationPage(id, live, all.filter { d -> times.values.none { d.at in it } }, Donations.top(live), Donations.top(all), true)
+        DonationPage(id, live, all.filter { d -> times.values.none { d.at in it } }, Donations.top(live, book), Donations.top(all, book), true, book, all)
     }.flowOn(Dispatchers.IO).stateIn(bg, SharingStarted.WhileSubscribed(5_000), DonationPage())
 
     // One after the other, whoever asked. A line of its own: donations must not wait for gifts, nor take their places.
@@ -856,6 +860,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         diag.info("app", "LiveRelay ${platform.version} started on ${platform.name}")
         val update = Updater.afterRestart(production.store)
         update?.let { (p, ok) -> notice.value = if (ok) Notice("Updated to ${platform.version}") else Notice("The update to ${p.to} was not installed. Version ${platform.version} is still running.", true); diag.info("update", "Update ${p.from} -> ${p.to}: ${if (ok) "installed" else "not installed"}") }
+        platform.exchangeRates?.let { source -> bg.launch(Dispatchers.IO) { RateWorker(production.store, team, source).run() } }
         peers.hasScreen = { screen.value != null }
         peers.onControl = ::handleRemote
         peers.trackScreens()

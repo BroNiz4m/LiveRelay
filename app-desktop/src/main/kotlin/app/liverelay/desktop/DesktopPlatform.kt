@@ -44,6 +44,7 @@ class DesktopPlatform(override val dataDir: File, private val exit: () -> Unit) 
     override val connector: (() -> String?) -> LiveConnector = { key -> TikTokConnector(apiKey = key) }
     override val relay = WebSocketRelay()
     override val donations = SociabuzzFeed()
+    override val exchangeRates = app.liverelay.connector.FrankfurterRates()
     override val isHost = true
     override val updateUrl = System.getProperty("liverelay.updateUrl") ?: ""
     override val updateKey = System.getProperty("liverelay.updateKey") ?: ""

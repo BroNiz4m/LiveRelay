@@ -41,7 +41,6 @@ import kotlinx.coroutines.withContext
 
 private val Donation.money get() = Donations.money(cents, currency)
 private val chips = Arrangement.spacedBy(9.dp)
-private const val ROSY = 340
 
 /** Everything about donations: those of the LIVE on screen, who gave most, and how they appear. */
 @Composable fun SociabuzzScreen() { val app = LocalApp.current; val state by app.sociabuzz.state.collectAsState(); val page by app.donations.collectAsState(); val side = edge
@@ -60,8 +59,8 @@ private const val ROSY = 340
         if (phone) Segments(part, parts, Modifier.padding(start = side, end = side, top = 2.dp, bottom = 8.dp).widthIn(max = 560.dp)) { chosen = it }
         if (part == 2) return@Column Scrolling(gap = 16.dp) { if (state.setup.ready) Two({ DonationLookSection() }, { Connected(state, arrived); StoredDonations(page) }) else Two({ DonationLookSection() }, { ConnectSociabuzz() }) }
         trouble(state)?.let { (text, error) -> Banner(text, if (error) Tone.WARN else Tone.INFO, Modifier.padding(start = side, end = side, bottom = 10.dp), if (error) Icons.Warning else Icons.Info, "Settings", true, { chosen = 2 }) }
-        BoxWithConstraints(Modifier.weight(1f)) { val w = maxWidth
-            if (!phone && w >= 740.dp) Row(Modifier.fillMaxSize().padding(start = side)) { Column(Modifier.width(if (w >= 980.dp) 330.dp else 280.dp).padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) { Total(page); Column(Modifier.weight(1f).glass(cardRadius).padding(start = 14.dp, top = 10.dp)) { Head("Top donors", Icons.Leaderboard, Hue.GOLD, Modifier.padding(end = 14.dp, bottom = 4.dp)); TopDonors(page, 0.dp, 14.dp) } }; Given(page, false, 12.dp) { open = it } }
+        BoxWithConstraints(Modifier.weight(1f)) { val w = maxWidth; val totalHeight = maxHeight * .62f
+            if (!phone && w >= 740.dp) Row(Modifier.fillMaxSize().padding(start = side)) { Column(Modifier.width(if (w >= 980.dp) 330.dp else 280.dp).padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) { Box(Modifier.heightIn(max = totalHeight).verticalScroll(rememberScrollState())) { Total(page) }; Column(Modifier.weight(1f).glass(cardRadius).padding(start = 14.dp, top = 10.dp)) { Head("Top donors", Icons.Leaderboard, Hue.GOLD, Modifier.padding(end = 14.dp, bottom = 4.dp)); TopDonors(page, 0.dp, 14.dp) } }; Given(page, false, 12.dp) { open = it } }
             else if (part == 1) TopDonors(page, side, side, true) else Given(page, true, side) { open = it } }
     }
 }
@@ -74,11 +73,19 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
 // ------------------------------------------------------------------ this LIVE
 
 /** How much this LIVE has brought. */
-@Composable private fun Total(p: DonationPage, modifier: Modifier = Modifier) { val rm = p.sums.firstOrNull { it.first == Donations.RM }?.second ?: 0L; val rest = p.sums.filter { it.first != Donations.RM }; val soft = C.muted; val small = MaterialTheme.typography.bodySmall
+@Composable private fun Total(p: DonationPage, modifier: Modifier = Modifier) { val total = p.total; val soft = C.muted; val small = MaterialTheme.typography.bodySmall
     Column(modifier.fillMaxWidth().glass(cardRadius, Color(0xFFF45387).copy(alpha = if (C.dark) 0.21f else 0.13f)).padding(horizontal = 18.dp, vertical = 15.dp).semantics(true) {}, Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { Icon(Icons.HeartFull, null, Modifier.size(17.dp), tint = Hue.ink(Hue.PINK)); Text(if (p.sessionId == null) "No LIVE right now" else "This LIVE", color = C.text, style = MaterialTheme.typography.labelLarge) }
-        Number(Donations.money(rm, Donations.RM), 42, Modifier.fillMaxWidth(), C.text); if (rest.isNotEmpty()) Text("and " + rest.joinToString(" and ") { (c, n) -> Donations.money(n, c) }, color = soft, style = small)
-        Row(Modifier.padding(top = 9.dp), Arrangement.spacedBy(26.dp)) { Column { Number(Fmt.n(p.count), 20, color = C.text); Text(if (p.count == 1) "donation" else "donations", color = soft, style = small) }; p.largest?.let { l -> Column(Modifier.weight(1f)) { Number(l.money, 20, Modifier.fillMaxWidth(), C.text); Text("largest, ${l.name}", color = soft, style = small, maxLines = 1, overflow = TextOverflow.Ellipsis) } } } } }
+        if (total.foreign) Muted("Total in MYR", Modifier.padding(top = 6.dp))
+        Number(total.label, 42, Modifier.fillMaxWidth(), C.text)
+        if (total.foreign) total.breakdown.forEach { (currency, cents) ->
+            Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(Donations.money(cents, currency), Modifier.weight(1f), color = C.text, style = small)
+                if (currency != Donations.RM) Text(total.converted[currency]?.let { "≈ " + Donations.money(it, Donations.RM) } ?: "Pending",
+                    Modifier.weight(1f), textAlign = TextAlign.End, color = soft, style = small)
+            }
+        }
+        Row(Modifier.padding(top = 9.dp), Arrangement.spacedBy(26.dp)) { Column { Number(Fmt.n(p.count), 20, color = C.text); Text(if (p.count == 1) "donation" else "donations", color = soft, style = small) }; if (total.pending) Column(Modifier.weight(1f)) { Number("Pending", 20); Muted("largest") } else p.largest?.let { l -> Column(Modifier.weight(1f)) { Number(if (l.currency == Donations.RM) l.money else "≈ " + Donations.money(p.book.value(l)!!, Donations.RM), 20, Modifier.fillMaxWidth(), C.text); Text("largest, ${l.name}", color = soft, style = small, maxLines = 1, overflow = TextOverflow.Ellipsis) } } } } }
 
 @Composable private fun Given(p: DonationPage, total: Boolean, side: Dp, open: (Donation) -> Unit) { val whole: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }; val s = rememberLazyGridState(); val app = LocalApp.current
     val scope = rememberCoroutineScope()
@@ -102,7 +109,7 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
         if (live.isEmpty()) item(key = "none", span = whole) {
             Empty(if (p.sessionId == null) "No LIVE right now" else "No donations in this LIVE",
                 if (p.sessionId == null) "Past LIVEs are in Sessions." else "Donations appear here during your LIVE.", icon = Icons.Heart)
-        } else items(live.size, key = { "l" + live[it].key }) { DonationTile(live[it], live[it].key == p.largest?.key && p.count > 1, false, open) }
+        } else items(live.size, key = { "l" + live[it].key }) { DonationTile(live[it], !p.total.pending && live[it].key == p.largest?.key && p.count > 1, false, open) }
         if (tests.isNotEmpty()) {
             item(key = "tests", span = whole) {
                 Panel(gap = 6.dp) {
@@ -175,7 +182,7 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
     }
 }
 
-@Composable private fun DonationDetails(d: Donation, close: () -> Unit) { val app = LocalApp.current; val scope = rememberCoroutineScope()
+@Composable internal fun DonationDetails(d: Donation, close: () -> Unit) { val app = LocalApp.current; val scope = rememberCoroutineScope()
     val host = LocalHost.current; val clip = d.sent.firstOrNull { it.isVideo }; val voice = d.sent.firstOrNull { !it.isVideo }
     var deleting by remember(d.key, d.test) { mutableStateOf(false) }
     if (deleting) {
@@ -184,19 +191,49 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
     }
     Sheet(d.name, close, { Replay(d, clip != null, true) }, { Btn("Close", close) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(d.money, color = C.link, style = MaterialTheme.typography.headlineSmall); if (d.message.isNotEmpty()) SelectionContainer { Text(d.message, style = MaterialTheme.typography.bodyLarge) }; Muted(Fmt.date(d.at)); if (clip != null) TextBtn("Open the video on this " + if (host.isPhone) "phone" else "computer", { host.openLink(clip.url) }, more = true) else if (voice != null) TextBtn("Listen in the browser", { host.openLink(voice.url) }, more = true); Line()
+        if (d.test == 0L) LinkViewer(d)
         Toggle("This was a test", "Tests are never counted.", d.test != 0L) { on -> scope.launch(Dispatchers.IO) { app.production.store.setDonationTest(d.key, on) } }
         Btn("Delete this donation", { deleting = true }, danger = true, icon = Icons.Delete)
     } }
 }
 
-@Composable private fun TopDonors(p: DonationPage, start: Dp, end: Dp, faces: Boolean = false) = Listing(Modifier.fillMaxSize()) {
-    /** Bars only compare what is in the same currency. */
-    fun part(title: String, l: List<Donor>, id: String) { if (l.isEmpty()) return; val most = l.flatMap { it.sums }.groupBy({ it.first }) { it.second }.mapValues { it.value.max() }
-        item { Text(title, Modifier.padding(start = start, end = end, top = if (id == "e") 16.dp else 2.dp, bottom = 3.dp), color = C.muted, style = MaterialTheme.typography.labelLarge) }
-        items(minOf(l.size, 20), key = { "$id${l[it].name}" }) { i -> val d = l[i]; val best = d.sums.maxOf { (c, n) -> n.toFloat() / (most[c] ?: n).coerceAtLeast(1) }
-            Row(Modifier.fillMaxWidth().padding(start = start, end = end, top = 6.dp, bottom = 6.dp).then(if (faces) Modifier.glass(cardRadius).padding(12.dp) else Modifier).semantics(true) {}, Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { Fixed { Text("${i + 1}", Modifier.width(18.dp), color = MEDALS.getOrNull(i) ?: C.muted, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)) }; UiAvatar(d.name, null, if (faces) 44 else 34)
-                Column(Modifier.weight(1f), Arrangement.spacedBy(5.dp)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(d.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(d.sums.joinToString("\n") { (c, n) -> Donations.money(n, c) }, color = C.link, style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.End) }; Meter(best, Hue.mark(ROSY)); if (faces) Muted(if (d.count == 1) "1 donation" else "${Fmt.n(d.count)} donations") } } } }
-    part("This LIVE", p.top, "t"); part("Since the beginning", p.topEver, "e"); if (p.top.isEmpty() && p.topEver.isEmpty()) item { Empty("Nobody yet", "Who gave most stands here.", icon = Icons.Leaderboard) } }
+@Composable private fun TopDonors(p: DonationPage, start: Dp, end: Dp, faces: Boolean = false) {
+    var selected by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    selected?.let { (key, live) ->
+        val rows = (if (live) p.live else p.history).filter { it.test == 0L && Donations.donorId(it, p.book) == key }
+        DonationHistory(rows) { selected = null }
+    }
+    Listing(Modifier.fillMaxSize()) {
+        fun part(title: String, donors: List<Donor>, live: Boolean) {
+            if (donors.isEmpty()) return
+            item {
+                Column(Modifier.padding(start = start, end = end, top = if (live) 2.dp else 16.dp, bottom = 3.dp)) {
+                    Text(title, color = C.muted, style = MaterialTheme.typography.labelLarge)
+                    if (donors.any { it.total.pending }) Muted("Provisional ranking · conversion pending")
+                }
+            }
+            items(minOf(donors.size, 20), key = { "$live:" + donors[it].id }) { i ->
+                val donor = donors[i]
+                Row(Modifier.fillMaxWidth().padding(start = start, end = end, top = 6.dp, bottom = 6.dp)
+                    .then(if (faces) Modifier.glass(cardRadius) else Modifier)
+                    .clip(RoundedCornerShape(cardRadius)).actionable(onClickLabel = "View donations") { selected = donor.id to live }
+                    .padding(if (faces) 12.dp else 2.dp).semantics(true) {},
+                    Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                    Fixed {
+                        Text(if (donor.total.pending) "–" else (i + 1).toString(), Modifier.width(18.dp),
+                            color = if (donor.total.pending) C.muted else MEDALS.getOrNull(i) ?: C.muted,
+                            textAlign = TextAlign.Center, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    }
+                    UiAvatar(donor.name, null, if (faces) 44 else 34)
+                    DonorSummary(donor, Modifier.weight(1f))
+                }
+            }
+        }
+        part("This LIVE", p.top, true)
+        part("Since the beginning", p.topEver, false)
+        if (p.top.isEmpty() && p.topEver.isEmpty()) item { Empty("Nobody yet", "Who gave most stands here.", icon = Icons.Leaderboard) }
+    }
+}
 
 // ------------------------------------------------------------------ connection
 

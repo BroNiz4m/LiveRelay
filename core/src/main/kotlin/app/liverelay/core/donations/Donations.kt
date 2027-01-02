@@ -54,15 +54,17 @@ val Donation.sent: List<DonationMedia> get() = DonationMedia.decode(media)
 /** The donation that is being announced on the screen of the LIVE. [video] plays in it. */
 data class DonationCard(val id: String, val name: String, val amount: String, val message: String, val test: Boolean = false, val media: List<DonationMedia> = emptyList(), val video: DonationMedia? = null)
 
-data class Donor(val name: String, val count: Int, val sums: List<Pair<String, Long>>)
+data class Donor(val name: String, val count: Int, val sums: List<Pair<String, Long>>, val total: MoneyTotal, val last: Long, val id: String)
 
 /** What the page Sociabuzz shows. [live] belongs to the LIVE on screen, [outside] to no recorded LIVE of this streamer. Newest first. */
-data class DonationPage(val sessionId: String? = null, val live: List<Donation> = emptyList(), val outside: List<Donation> = emptyList(), val top: List<Donor> = emptyList(), val topEver: List<Donor> = emptyList(), val loaded: Boolean = false) {
-    private val real get() = live.filter { it.test == 0L }
-    val count get() = real.size
-    /** RM first. Every currency stays by itself: nothing is converted. */
-    val sums get() = Donations.sums(real)
-    val largest: Donation? get() = real.maxWithOrNull(compareBy<Donation> { it.currency == Donations.RM }.thenBy { it.cents })
+data class DonationPage(val sessionId: String? = null, val live: List<Donation> = emptyList(), val outside: List<Donation> = emptyList(), val top: List<Donor> = emptyList(), val topEver: List<Donor> = emptyList(), val loaded: Boolean = false,
+    val book: DonationBook = DonationBook(), val history: List<Donation> = emptyList()) {
+    private val real = live.filter { it.test == 0L }
+    val count = real.size
+    val total = book.total(real)
+    val sums get() = total.breakdown
+    val largest = real.filter { book.value(it) != null }.maxByOrNull { book.value(it)!! }
+    fun linked(user: String) = history.filter { it.test == 0L && book.links[it.key] == user }
 }
 
 object Donations {
@@ -103,9 +105,16 @@ object Donations {
 
     fun sums(l: List<Donation>): List<Pair<String, Long>> = l.groupBy { it.currency }.map { (c, d) -> c to d.sumOf { it.cents } }.sortedWith(compareBy<Pair<String, Long>> { it.first != RM }.thenByDescending { it.second })
 
-    /** The same name counts as the same person: Sociabuzz's only better sign is the e-mail address, which is not kept. */
-    fun top(l: List<Donation>): List<Donor> = l.filter { it.test == 0L }.groupBy { it.name.trim().lowercase() }.map { (_, d) -> Donor(d.first().name, d.size, sums(d)) }
-        .sortedWith(compareByDescending<Donor> { d -> d.sums.firstOrNull { it.first == RM }?.second ?: 0L }.thenByDescending { d -> d.sums.firstOrNull()?.second ?: 0L }.thenByDescending { it.count })
+    fun donorId(d: Donation, book: DonationBook) =
+        book.links[d.key]?.let { "viewer:$it" } ?: "name:" + d.name.trim().lowercase()
+
+    /** Explicit links override the historical display-name grouping. Never infer a TikTok ID from a donor name. */
+    fun top(l: List<Donation>, book: DonationBook = DonationBook()): List<Donor> =
+        l.filter { it.test == 0L }.groupBy { donorId(it, book) }.map { (id, rows) ->
+            val total = book.total(rows)
+            Donor(rows.first().name, rows.size, total.breakdown, total, rows.maxOf { it.at }, id)
+        }.sortedWith(compareByDescending<Donor> { it.total.myr }.thenByDescending { it.count }
+            .thenBy { it.last }.thenBy { it.id })
 
     // ------------------------------------------------------------------ what viewers may see
 

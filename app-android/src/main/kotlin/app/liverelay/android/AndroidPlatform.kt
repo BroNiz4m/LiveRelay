@@ -44,6 +44,7 @@ class AndroidPlatform(private val context: Context) : Platform {
     override val connector: (() -> String?) -> LiveConnector = { key -> TikTokConnector(endpoints(context), key) }
     override val relay = WebSocketRelay()
     override val donations = SociabuzzFeed()
+    override val exchangeRates = app.liverelay.connector.FrankfurterRates()
     override val isHost = false
     override val updateUrl = BuildConfig.UPDATE_URL
     override val updateKey = BuildConfig.UPDATE_KEY

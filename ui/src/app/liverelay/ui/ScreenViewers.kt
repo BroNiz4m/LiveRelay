@@ -347,6 +347,7 @@ private fun isHere(p: Person, now: Boolean) = now && System.currentTimeMillis() 
                 }
             }
         }
+        if (tab == 0 && lane === app.production) item { ViewerDonations(id) }
         if (tab == 1) {
             item {
                 Muted(gifts(p.gifts) + " · " + sortedGifts.size + " types · " + Fmt.n(p.coins) + " coins", Modifier.padding(vertical = 10.dp))
