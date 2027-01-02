@@ -194,6 +194,10 @@ class HighlightUiTest {
             }
             try { page.run(300); page.shot("overlay-layout-$wide") } finally { page.close() }
         }
+        val phone = open(320, 1280, d = 1f) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) { OverlayEditor(OverlayLayout(360, 780, targets), false) {} }
+        }
+        try { phone.run(250); phone.shot("overlay-phone") } finally { phone.close() }
         val q = open(260, 200, d = 1f) {
             Box { LiveQueueCard((1..8).map { Waiting("id$it", "Player $it", it == 1) }, PopupSize.MEDIUM) }
         }
@@ -238,7 +242,15 @@ class HighlightUiTest {
             } finally { screen.close() }
         }
         val full = open(1100, 1050, phone = false, d = 1f) { SettingsScreen(SetPart.COMMENTS) }
-        try { full.run(500); full.shot("announcement-settings") } finally { full.close() }
+        try {
+            full.run(500)
+            full.shot("announcement-settings")
+            full.tap(852f, 474f)
+            full.shot("announcement-second")
+            full.tap(631f, 548f)
+            assertTrue(app.secondAnnouncement.value.enabled)
+            assertEquals(initial.text, app.announcement.value.text)
+        } finally { full.close() }
     }
 
     @Test fun `settings of the comment`() = desk { val s = open(360, 1500) { AlertsScreen(SetPart.COMMENTS) }; try { s.run(600); s.shot("settings-360") } finally { s.close() } }

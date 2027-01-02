@@ -440,6 +440,38 @@ class TeamTest {
                 mod.setChat(true)
                 stream.chatOn.first { it }
                 val id = stream.self.id
+                val first = Announcement(text = "First")
+                val second = Announcement.second().copy(enabled = true, text = "Second", colour = 3)
+                pc.announce(first)
+                mod.announce(second, true)
+                stream.secondAnnouncement.first { it == second }
+                stream.announcement.first { it == first }
+                val preview = OverlayEdit(Layer.HIGHLIGHT, true, position = PopupPlace(.8f, .2f))
+                val before = stream.settings.value
+                repeat(240) { other.moving(preview.copy(position = PopupPlace(it / 240f, .5f))) }
+                other.moving(preview)
+                stream.motion.first { it?.edit == preview }
+                assertEquals(before, stream.settings.value)
+                val end = preview.copy(position = PopupPlace(.4f, .5f))
+                other.remote(Control(id, "layout", edit = end))
+                assertNull(stream.motion.value)
+                assertTrue(stream.settings.value.overlays.detachedLandscape)
+                assertFalse(stream.settings.value.overlays.detachedPortrait)
+                assertEquals(end.position, stream.phoneLayout()!!.expanded().layers.getValue(Layer.HIGHLIGHT).landscape)
+                assertEquals(before.chat, stream.settings.value.chat)
+                stream.moving(end)
+                pc.motion.first { it?.edit == end }
+                stream.editOverlay(OverlayEdit(Layer.HIGHLIGHT, true, reset = true))
+                assertFalse(stream.settings.value.overlays.detachedLandscape)
+                stream.editOverlay(OverlayEdit(Layer.NOTICE2, locked = true))
+                assertFailsWith<PeerError> { stream.editOverlay(preview.copy(layer = Layer.NOTICE2)) }
+                assertEquals(first, stream.announcement.value)
+                assertTrue(stream.secondAnnouncement.value.stay)
+                pc.remote(Control(id, "drag", edit = preview.copy(layer = Layer.QUEUE)))
+                stream.motion.first { it == null }
+                assertEquals(before.overlays.queue, stream.settings.value.overlays.queue)
+                assertFalse(stream.settings.value.overlays.detachedLandscape)
+                assertFailsWith<PeerError> { stream.editOverlay(OverlayEdit(Layer.CHAT, false, reset = true)) }
                 val k = AlertKind.GUEST
                 other.remote(Control(id, "layout", edit = OverlayEdit(Layer.CHAT, true, opacity = 49)))
                 assertEquals(49, stream.settings.value.overlays.chatOpacity)

@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import app.liverelay.core.alerts.Announcement
+import app.liverelay.core.alerts.Layer
+import app.liverelay.core.alerts.OverlayEdit
 import app.liverelay.core.alerts.PopupPlace
 import kotlin.math.roundToInt
 
@@ -35,15 +37,22 @@ internal class PreviewBounds(screen: IntSize, private val bubble: IntSize) {
 }
 
 @Composable internal fun AnnouncementPreview(value: Announcement, wide: Boolean, modifier: Modifier = Modifier,
-                                             commit: (PopupPlace) -> Unit) {
+                                             layer: Layer = Layer.NOTICE, commit: (PopupPlace) -> Unit) {
     val shape = RoundedCornerShape(18.dp)
     val send by rememberUpdatedState(commit)
     val saved = value.place(wide)
     var drag by remember(wide) { mutableStateOf<PopupPlace?>(null) }
     val latest by rememberUpdatedState(saved)
     val sample = value.copy(text = value.text.ifBlank { "Your announcement" })
-    val screenWidth = if (wide) 780f else 360f
-    val aspect = if (wide) 780f / 360 else 360f / 780
+    val app = LocalApp.current
+    val target by app.screen.collectAsState()
+    val local by app.isStreaming.collectAsState()
+    val remote = app.peers.screens.collectAsState().value.firstOrNull { it.target.id == target?.id }?.layout
+    val size = if (local) app.phoneSize.collectAsState().value else remote?.let { it.width to it.height }
+    val small = size?.let { minOf(it.first, it.second) }?.takeIf { it in 100..10000 } ?: 360
+    val large = size?.let { maxOf(it.first, it.second) }?.takeIf { it in 100..10000 } ?: 780
+    val screenWidth = (if (wide) large else small).toFloat()
+    val aspect = screenWidth / if (wide) small else large
     val sky = Brush.linearGradient(listOf(Color(0xFF20314D), Color(0xFF548490), Color(0xFFC7A77C)))
     var screen by remember { mutableStateOf(IntSize.Zero) }
     Box(modifier.heightIn(max = if (wide) 300.dp else 426.dp).aspectRatio(aspect)
@@ -60,6 +69,7 @@ internal class PreviewBounds(screen: IntSize, private val bubble: IntSize) {
                     detectDragGestures(onDragEnd = { drag?.let(send); drag = null }, onDragCancel = { drag = null }) { change, delta ->
                         change.consume()
                         drag = bounds.move(drag ?: latest, delta)
+                        app.moving(OverlayEdit(layer, wide, position = drag))
                     }
                 } finally { drag = null }
             }) {

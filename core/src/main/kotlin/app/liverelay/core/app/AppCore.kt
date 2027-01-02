@@ -276,8 +276,60 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         sounds.value = library.list()
     }
 
+    // At most one in flight and one queued sample. A final edit invalidates queued previews.
+    private val motionLock = Mutex()
+    private val outgoing = kotlinx.coroutines.channels.Channel<Pair<Long, Control>>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val generation = java.util.concurrent.atomic.AtomicLong()
+    private val transient = MutableStateFlow<Control?>(null)
+    val motion = transient.asStateFlow()
+    private var expiry: Job? = null
+
+    @Synchronized private fun displayMotion(c: Control?) {
+        expiry?.cancel()
+        transient.value = c
+        if (c != null) expiry = bg.launch {
+            delay(1200)
+            transient.compareAndSet(c, null)
+        }
+    }
+
+    fun moving(edit: OverlayEdit) {
+        if (edit.position == null || !edit.valid()) return
+        val local = isScreen()
+        val target = if (local) self.id else screen.value?.id ?: return
+        if (!local && peers.screens.value.none { it.target.id == target && it.layout?.highlight != null }) return
+        outgoing.trySend(generation.get() to Control(target, if (local) "mirror" else "drag", edit = edit))
+    }
+
+    private fun startMotion() {
+        peers.onMirror = { id, e ->
+            if (id == screen.value?.id && !isScreen()) displayMotion(Control(id, "mirror", edit = e))
+        }
+        bg.launch {
+            for ((stamp, c) in outgoing) {
+                try {
+                    motionLock.withLock {
+                        if (stamp == generation.get()) {
+                            if (c.action == "mirror" && isScreen()) peers.mirror(c.edit!!)
+                            else if (c.action == "drag" && c.target == screen.value?.id) peers.control(c)
+                        }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* A preview may be dropped. The final control reports errors. */ }
+                delay(45)
+            }
+        }
+    }
+
     suspend fun remote(c: Control): Control {
         if (c.target != screen.value?.id) throw PeerError("Streaming device changed")
+        if (c.action == "layout") {
+            generation.incrementAndGet()
+            return motionLock.withLock {
+                if (c.target != screen.value?.id) throw PeerError("Streaming device changed")
+                if (isScreen()) handleRemote(c) else peers.control(c)
+            }
+        }
         return if (isScreen()) handleRemote(c) else peers.control(c)
     }
     suspend fun sendSound(id: String, k: AlertKind, name: String, file: File) =
@@ -292,6 +344,14 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val monitor = production.monitor
         when (c.action) {
             "highlight" -> commentFrom("Moderator", c.comment ?: throw PeerError("Missing comment"))
+            "drag" -> {
+                val edit = c.edit ?: throw PeerError("Missing edit")
+                val layout = phoneLayout()?.expanded() ?: throw PeerError("OFF")
+                if (edit.position == null || !edit.valid() || layout.wide != edit.wide ||
+                    layout.layers[edit.layer]?.locked != false) throw PeerError("Invalid position")
+                displayMotion(Control(self.id, "drag", edit = edit))
+                return Control(self.id, "ok")
+            }
             "layout" -> editOverlay(c.edit ?: throw PeerError("Missing edit"))
             "refresh", "sync" -> {
                 val room = monitor.state.value.roomId ?: throw PeerError("No LIVE")
@@ -316,8 +376,9 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     }
 
     val announcement = team.announcement
-    fun announce(value: Announcement) = team.announce(value)
-    fun moveAnnouncement(drag: AnnouncementDrag) = team.moveAnnouncement(drag)
+    val secondAnnouncement = team.second
+    fun announce(value: Announcement, second: Boolean = false) = team.announce(value, second)
+    fun moveAnnouncement(drag: AnnouncementDrag, second: Boolean = false) = team.moveAnnouncement(drag, second)
     // The queue uses the recording session, never the past session open on the dashboard.
     val queuePlayers = MutableStateFlow<List<Waiting>>(emptyList())
     private val queueRoom = MutableStateFlow<String?>(null)
@@ -352,11 +413,13 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
 
     val phoneSize = MutableStateFlow(0 to 0)
     val noticeSize = MutableStateFlow(0 to 0)
+    val secondSize = MutableStateFlow(0 to 0)
     fun phoneLayout(): OverlayLayout? {
         val (w, h) = phoneSize.value
         if (platform.isHost || w <= 0 || h <= 0) return null
         val s = settings.value
         val options = s.overlays
+        val b = secondAnnouncement.value
         val a = announcement.value
         val c = s.chat
         val p = s.alerts.popup
@@ -368,27 +431,52 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             Layer.DONATION to (options.donation ?: LayerConfig(PopupPlace(.5f, s.alerts.donations.place), PopupPlace(.5f, .32f), p.size))
         )
         return OverlayLayout(w, h, layers, queuePlayers.value.size, noticeSize.value.first, noticeSize.value.second,
-            platform.popupsSeen, production.monitor.state.value.recording)
+            platform.popupsSeen, production.monitor.state.value.recording,
+            LayerConfig(b.upright, b.sideways, b.size, options.secondOpacity, b.stay, b.enabled),
+            options.card(c).copy(shown = s.alerts.comment.enabled), secondSize.value.first, secondSize.value.second)
     }
 
     @Synchronized fun editOverlay(e: OverlayEdit) {
         if (!isScreen()) throw PeerError("Wrong phone")
-        val layout = phoneLayout() ?: throw PeerError("OFF")
-        if (!e.valid() || e.position != null && e.wide != layout.wide) throw PeerError("STALE")
+        val layout = phoneLayout()?.expanded() ?: throw PeerError("OFF")
+        if (!e.valid() || (e.reset || e.position != null) && e.wide != layout.wide) throw PeerError("STALE")
         val original = layout.layers.getValue(e.layer)
-        if (e.position != null && original.locked) throw PeerError("LOCKED")
-        val v = original.edit(e)
+        if ((e.position != null || e.reset) && original.locked) throw PeerError("LOCKED")
+        val s = settings.value
+        val v = if (!e.reset) original.edit(e) else {
+            val at = when (e.layer) {
+                Layer.CHAT -> ChatConfig().place(e.wide)
+                Layer.HIGHLIGHT -> s.chat.place(e.wide)
+                Layer.NOTICE -> Announcement().place(e.wide)
+                Layer.NOTICE2 -> Announcement.second().place(e.wide)
+                Layer.QUEUE -> OverlayOptions().queue.at(e.wide)
+                Layer.ALERTS -> PopupConfig().place(e.wide)
+                Layer.DONATION -> PopupPlace(.5f, if (e.wide) .32f else s.alerts.donations.place)
+            }
+            original.edit(OverlayEdit(e.layer, e.wide, position = at))
+        }
         if (e.layer == Layer.ALERTS && v.locked) placing.value = false
+        if (e.layer == Layer.HIGHLIGHT && !v.shown) comments.clear()
         when (e.layer) {
             Layer.CHAT -> {
                 e.shown?.let(::setChat)
                 saveSettings { s -> s.copy(chat = s.chat.copy(upright = v.portrait, sideways = v.landscape, size = v.size),
                     overlays = s.overlays.copy(chatLocked = v.locked, chatOpacity = v.opacity)) }
             }
-            Layer.NOTICE -> {
-                if (e.opacity != null) saveSettings { it.copy(overlays = it.overlays.copy(noticeOpacity = v.opacity)) }
-                else announce(announcement.value.copy(enabled = v.shown, stay = v.locked, size = v.size,
-                    upright = v.portrait, sideways = v.landscape))
+            Layer.NOTICE, Layer.NOTICE2 -> {
+                val second = e.layer == Layer.NOTICE2
+                if (e.opacity != null) saveSettings { it.copy(overlays = if (second)
+                    it.overlays.copy(secondOpacity = v.opacity) else it.overlays.copy(noticeOpacity = v.opacity)) }
+                else announce((if (second) secondAnnouncement else announcement).value.copy(
+                    enabled = v.shown, stay = v.locked, size = v.size, upright = v.portrait, sideways = v.landscape), second)
+            }
+            Layer.HIGHLIGHT -> saveSettings { current ->
+                val options = current.overlays
+                val move = e.position != null || e.reset
+                current.copy(overlays = options.copy(highlight = v,
+                    detachedPortrait = if (move && !e.wide) !e.reset else options.detachedPortrait,
+                    detachedLandscape = if (move && e.wide) !e.reset else options.detachedLandscape),
+                    alerts = current.alerts.copy(comment = current.alerts.comment.copy(enabled = v.shown)))
             }
             Layer.QUEUE -> if (e.shown != null) {
                 if (!layout.recording && e.shown) throw PeerError("OFF")
@@ -399,6 +487,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
                 overlays = s.overlays.copy(alertsLocked = v.locked)) }
             Layer.DONATION -> saveSettings { it.copy(overlays = it.overlays.copy(donation = v)) }
         }
+        if (motion.value?.edit?.layer == e.layer) displayMotion(null)
     }
 
     private fun watchLayout() {
@@ -409,7 +498,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             }
         }
         bg.launch {
-            merge(phoneSize, noticeSize, settings, announcement, chatOn, queueRoom, queuePlayers)
+            merge(phoneSize, noticeSize, secondSize, settings, announcement, secondAnnouncement, chatOn, queueRoom, queuePlayers)
                 .map { phoneLayout() }.distinctUntilChanged().collect { peers.beatNow() }
         }
     }
@@ -875,6 +964,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         platform.exchangeRates?.let { source -> bg.launch(Dispatchers.IO) { RateWorker(production.store, team, source).run() } }
         peers.hasScreen = { screen.value != null }
         peers.onControl = ::handleRemote
+        startMotion()
         peers.trackScreens()
         if (!platform.isHost) bg.launch {
             // Compare actual comment IDs for this LIVE. Silence alone never means a fault.

@@ -161,9 +161,18 @@ private suspend fun pickSound(app: AppCore, host: UiHost, busy: (Boolean) -> Uni
             Size(c.size) { v -> app.saveChat { it.copy(size = v) } }; Dial(if (c.smoke <= 25) "Clear glass" else "Darker glass", "${c.smoke}%", c.smoke.toFloat(), 0f..60f) { v -> app.saveChat { it.copy(smoke = Math.round(v)) } }
             Muted("Tap the chat icon or a comment for history. Drag the LIVE bar to move it or tap the arrow to fold.") } else Muted("Use Remote overlay preview below to adjust the phone layout.") } }
     val one: @Composable (Modifier) -> Unit = { m -> Panel(m, gap = 12.dp) { Option(Icons.Highlight, Hue.GOLD, "Highlighted comment", "A moderator answers a comment with !\u2060show", h.enabled, s.alerts.popup.enabled) { v -> set { it.copy(enabled = v) }; if (!v) app.comments.clear() }
-        CommentsScreen(c, phone, true, Modifier.fillMaxWidth().graphicsLayer { alpha = if (h.enabled && s.alerts.popup.enabled) 1f else 0.55f }, if (host.popups.turns) null else { v -> app.saveChat { it.copy(upright = it.upright.copy(y = v)) } })
+        val style = s.overlays.card(c)
+        CommentsScreen(c.copy(size = style.size, upright = style.portrait, sideways = style.landscape), phone, true,
+            Modifier.fillMaxWidth().graphicsLayer { alpha = if (h.enabled && s.alerts.popup.enabled) 1f else 0.55f },
+            if (phone || style.locked) null else { y ->
+                app.saveSettings { old ->
+                    val current = old.overlays.card(old.chat)
+                    old.copy(overlays = old.overlays.copy(detachedPortrait = true,
+                        highlight = current.copy(portrait = current.portrait.copy(y = y))))
+                }
+            })
         if (h.enabled && s.alerts.popup.enabled) { Dial("Stays", "${h.seconds} s", h.seconds.toFloat(), 4f..20f, 15) { v -> set { it.copy(seconds = Math.round(v)) } }; Btn("Show an example", { app.previewComment() }, enabled = !testing, icon = Icons.PlayArrow) }
-        Muted((if (phone) "On the paired computer there is a button for it too. " else "Click the place on the picture. ") + "!\u2060hide takes it away.") } }
+        Muted("Use Highlight in the overlay layout to move or lock it. " + "!\u2060hide takes it away.") } }
     Grid(listOf(chat, one), 350.dp)
     AnnouncementSettings()
     OverlayControls()
@@ -180,40 +189,57 @@ private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D
 }
 
 @Composable private fun AnnouncementSettings() {
+    var second by rememberSaveable { mutableStateOf(false) }
+    Segments(second, listOf(false to "Announcement 1", true to "Announcement 2")) { second = it }
+    key(second) { AnnouncementEditor(second) }
+}
+
+@Composable private fun AnnouncementEditor(second: Boolean) {
     val app = LocalApp.current
-    val saved by app.announcement.collectAsState()
+    val source = if (second) app.secondAnnouncement else app.announcement
+    val layer = if (second) Layer.NOTICE2 else Layer.NOTICE
+    val saved by source.collectAsState()
+    val defaults = if (second) Announcement.second() else Announcement()
+    fun update(f: (Announcement) -> Announcement) = app.announce(f(source.value), second)
     var draft by rememberSaveable(saved.text) { mutableStateOf(saved.text) }
     var wide by rememberSaveable { mutableStateOf(false) }
-    val pending = saved.copy(text = draft.trim())
+    val pending = saved.copy(text = draft)
+    fun flush() {
+        if (draft != saved.text && pending.valid() && source.value.text == saved.text)
+            update { it.copy(text = draft) }
+    }
+    LaunchedEffect(draft) { kotlinx.coroutines.delay(350); flush() }
+    val latestFlush by rememberUpdatedState(::flush)
+    DisposableEffect(Unit) { onDispose { latestFlush() } }
     val edit: @Composable (Modifier) -> Unit = { m ->
         Panel(m, gap = 12.dp) {
-            Option(Icons.Chat, Hue.GOLD, "Announcement on screen",
-                "Shared with the paired device. Stays on the phone during LIVE until hidden or cleared.", saved.enabled) {
-                app.announce(saved.copy(enabled = it))
+            Option(Icons.Chat, Hue.GOLD, layer.label,
+                "Edits appear on the streaming phone during LIVE. Turn off to hide while editing.", saved.enabled) {
+                update { old -> old.copy(enabled = it) }
             }
             Field(draft, { if (it.length <= Announcement.LIMIT) draft = it }, Modifier.fillMaxWidth(),
                 label = "Message · ${draft.length}/${Announcement.LIMIT}", hint = "Type an announcement", lines = 4, wrong = !pending.valid())
-            Row(horizontalArrangement = chips) {
-                Btn(if (saved.enabled) "Show" else "Save hidden", { app.announce(pending) },
-                    primary = true, enabled = pending.valid() && pending.text.isNotEmpty() && pending.text != saved.text)
-                Btn("Clear", { draft = ""; app.announce(saved.copy(text = "")) }, enabled = saved.text.isNotEmpty() || draft.isNotEmpty())
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = chips) {
+                Muted(if (!pending.valid()) "Use up to four lines" else if (draft != saved.text) "Updating…" else
+                    if (saved.visible) "On during LIVE" else "Hidden", Modifier.weight(1f))
+                Btn("Clear", { draft = ""; update { it.copy(text = "") } }, enabled = saved.text.isNotEmpty() || draft.isNotEmpty())
             }
             Toggle("Stay", "Lock the announcement in place during LIVE", saved.stay) {
-                app.announce(app.announcement.value.copy(stay = it))
+                update { old -> old.copy(stay = it) }
             }
-            Size(saved.size) { app.announce(saved.copy(size = it)) }
+            Size(saved.size) { update { old -> old.copy(size = it) } }
             Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 noticeColours.forEachIndexed { i, color ->
                     val label = listOf("White", "Gold", "Blue", "Mint", "Pink")[i]
                     Box(Modifier.size(44.dp).hand().selectable(saved.colour == i, role = Role.RadioButton) {
-                        app.announce(saved.copy(colour = i))
+                        update { it.copy(colour = i) }
                     }.semantics { contentDescription = label }.padding(3.dp)
                         .border(if (saved.colour == i) 3.dp else 1.dp, if (saved.colour == i) C.link else Color.Gray, CircleShape)
                         .padding(5.dp).background(color, CircleShape))
                 }
             }
             Dial("Glass shade", "${saved.smoke}%", saved.smoke.toFloat(), 0f..90f, 17) {
-                app.announce(saved.copy(smoke = Math.round(it)))
+                update { old -> old.copy(smoke = Math.round(it)) }
             }
         }
     }
@@ -221,11 +247,11 @@ private val noticeColours = listOf(Color.White, Color(0xFFFFDA85), Color(0xFF85D
         Panel(m, gap = 12.dp) {
             Text("Preview and position", style = MaterialTheme.typography.titleSmall)
             Segments(wide, listOf(false to "Portrait", true to "Landscape")) { wide = it }
-            AnnouncementPreview(pending, wide, Modifier.align(Alignment.CenterHorizontally)) { position ->
-                if (!app.announcement.value.stay) app.announce(app.announcement.value.moved(wide, position))
+            AnnouncementPreview(pending, wide, Modifier.align(Alignment.CenterHorizontally), layer) { position ->
+                if (!source.value.stay) update { it.moved(wide, position) }
             }
             Muted(if (saved.stay) "Turn off Stay to move the announcement." else "Tap or drag to move. Portrait and landscape keep separate positions.")
-            Btn("Reset position", { app.announce(app.announcement.value.moved(wide, Announcement().place(wide))) }, enabled = !saved.stay)
+            Btn("Reset position", { update { it.moved(wide, defaults.place(wide)) } }, enabled = !saved.stay)
         }
     }
     Grid(listOf(edit, place), 350.dp)

@@ -192,10 +192,10 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
  * [card]: the comment a moderator highlighted. It stands first, and the others make room for it. Without comments on the
  * screen ([v] is null) it stands there alone. [still]: for pictures, without coming in from the side.
  */
-@Composable fun ChatLines(v: ChatView?, c: ChatConfig, wide: Boolean, modifier: Modifier = Modifier, card: CommentCard? = null, still: Boolean = false, scale: Float = ChatGeometry.scale(c, wide), onOpen: (() -> Unit)? = null, onInteractive: ((Boolean) -> Unit)? = null) = Sized(scale) {
+@Composable fun ChatLines(v: ChatView?, c: ChatConfig, wide: Boolean, modifier: Modifier = Modifier, card: CommentCard? = null, still: Boolean = false, scale: Float = ChatGeometry.scale(c, wide), onOpen: (() -> Unit)? = null, onInteractive: ((Boolean) -> Unit)? = null, reservedPx: Int = 0) = Sized(scale) {
     val last = remember { mutableStateOf(card.takeIf { still }) }; val here = remember { Animatable(if (still) 1f else 0f) }; val row = with(LocalDensity.current) { ChatGeometry.ROW.dp.toPx() }; val gap = with(LocalDensity.current) { 5.dp.toPx() }; var high by remember { mutableIntStateOf(0) }
     if (!still) LaunchedEffect(card?.id) { if (card == null) { here.animateTo(0f, tween(220)); last.value = null } else { if (last.value != null) here.snapTo(0f); last.value = card; here.animateTo(1f, tween(420, easing = SOFT)) } }
-    val room = if (last.value == null || card == null) 0f else high + gap
+    val room = if (reservedPx > 0) reservedPx + gap else if (last.value == null || card == null) 0f else high + gap
     val recent = v?.lines.orEmpty().takeLast(2)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(recent, still) {
@@ -212,9 +212,10 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
     LaunchedEffect(lines, v?.folded) {
         if (!still && v?.folded == false) app.chatRendered(lines.map { it.id })
     }
-    val clickable = v?.folded == false && lines.isNotEmpty() && last.value == null
+    val clickable = v?.folded == false && lines.isNotEmpty() && last.value == null && reservedPx == 0
     SideEffect { onInteractive?.invoke(clickable) }
     Column(modifier.widthIn(max = ChatGeometry.WIDTH.dp).defaultMinSize(1.dp, 1.dp)) {
+        if (reservedPx > 0 && room < row) Spacer(Modifier.height(with(LocalDensity.current) { room.toDp() }))
         last.value?.let { Lifted(it, c.smoke / 100f, Modifier.onSizeChanged { s -> high = s.height }.graphicsLayer {
             alpha = here.value; translationX = -26.dp.toPx() * (1 - here.value)
         }) }
@@ -355,7 +356,20 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
 
 /** The comments inside LiveRelay itself, while they are tried out there. */
 @Composable internal fun BoxWithConstraintsScope.ChatInApp(v: ChatView?, card: CommentCard?, c: ChatConfig, wide: Boolean, tap: () -> Unit, moved: (PopupPlace) -> Unit) { val scale = ChatGeometry.scale(c, wide); val w = maxWidth.value; val h = maxHeight.value; val d = LocalDensity.current.density; var at by remember(c.place(wide), w, h) { mutableStateOf(ChatGeometry.offset(c.place(wide), w, h, scale)) }
-    val locked = LocalApp.current.settings.collectAsState().value.overlays.chatLocked
+    val opts = LocalApp.current.settings.collectAsState().value.overlays
+    val locked = opts.chatLocked
+    val detached = opts.detached(wide)
+    if (detached) {
+        val style = opts.card(c)
+        val point = style.at(wide)
+        val config = c.copy(size = style.size)
+        val ratio = minOf(ChatGeometry.scale(config, wide), w / ChatGeometry.WIDTH)
+        var measured by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        ChatLines(null, config, wide, Modifier.offset {
+            IntOffset(((w * d - measured.width).coerceAtLeast(0f) * point.x).roundToInt(),
+                ((h * d - measured.height).coerceAtLeast(0f) * point.y).roundToInt())
+        }.onSizeChanged { measured = it }.graphicsLayer { alpha = style.opacity / 80f }, card, scale = ratio)
+    }
     var full by remember(v != null) { mutableStateOf(false) }
     val panel = if (full) ChatGeometry.depth(h, at.second, scale) else 0f
-    Box(Modifier.offset { IntOffset((at.first * d).roundToInt(), (at.second * d).roundToInt()) }) { if (!full) ChatLines(v, c, wide, Modifier.offset(y = ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * scale).dp), card); if (v != null) ChatBar(v, c, wide, { if (full) full = false else tap() }, { x, y -> if (!locked) at = Pair(at.first + x / d, at.second + y / d) }, { moved(ChatGeometry.placeAt(at.first, at.second, w, h, scale)) }, Modifier.offset(y = (minOf(0f, panel) * scale).dp), panel, { full = !full }) } }
+    Box(Modifier.offset { IntOffset((at.first * d).roundToInt(), (at.second * d).roundToInt()) }) { if (!full) ChatLines(v, c, wide, Modifier.offset(y = ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * scale).dp), card.takeUnless { detached }); if (v != null) ChatBar(v, c, wide, { if (full) full = false else tap() }, { x, y -> if (!locked) at = Pair(at.first + x / d, at.second + y / d) }, { moved(ChatGeometry.placeAt(at.first, at.second, w, h, scale)) }, Modifier.offset(y = (minOf(0f, panel) * scale).dp), panel, { full = !full }) } }

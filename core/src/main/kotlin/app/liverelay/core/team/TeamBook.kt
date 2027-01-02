@@ -74,12 +74,15 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
 
     private val _announcement = MutableStateFlow(Announcement())
     val announcement: StateFlow<Announcement> = _announcement
-    fun announce(value: Announcement) {
+    private val _second = MutableStateFlow(Announcement.second())
+    val second: StateFlow<Announcement> = _second
+    fun announce(value: Announcement, second: Boolean = false) {
         require(value.valid())
-        if (value != _announcement.value) change("$SWITCH:$NOTICE" to encode(Announcement.serializer(), value))
+        val id = if (second) NOTICE2 else NOTICE
+        if (value != (if (second) _second else _announcement).value) change("$SWITCH:$id" to encode(Announcement.serializer(), value))
     }
-    // A paired edit may have changed the message while the finger was moving.
-    @Synchronized fun moveAnnouncement(drag: AnnouncementDrag) = announce(drag.released(_announcement.value))
+    @Synchronized fun moveAnnouncement(drag: AnnouncementDrag, second: Boolean = false) =
+        announce(drag.released((if (second) _second else _announcement).value), second)
     val chat: StateFlow<Boolean> = _chat
     /** Newest first, with those that have run out. */
     val vips: StateFlow<List<Vip>> = _vips
@@ -126,6 +129,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         _guests.value = read(GUEST, Guest.serializer()).sortedWith(compareByDescending<Guest> { it.addedAt }.thenBy { it.handle })
         _came.value = all.values.filter { it.kind == CAME }.mapNotNull { r -> decode(Came.serializer(), r.body)?.let { r.id to it } }.toMap()
         _goals.value = all.values.filter { it.kind == GOAL }.mapNotNull { r -> decode(GoalRecord.serializer(), r.body)?.let { r.id to it } }.toMap()
+        _second.value = decode(Announcement.serializer(), all["$SWITCH:$NOTICE2"]?.body)?.takeIf { it.valid() } ?: Announcement.second()
         _announcement.value = decode(Announcement.serializer(), all["$SWITCH:$NOTICE"]?.body)?.takeIf { it.valid() } ?: Announcement()
         _screen.value = decode(ScreenTarget.serializer(), all["$SWITCH:screen"]?.body)?.takeIf { it.valid() }
         _chat.value = decode(SwitchRecord.serializer(), all["$SWITCH:$CHAT"]?.body)?.on == true
@@ -203,7 +207,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
         RATE -> decode(RinggitRate.serializer(), r.body)?.let { it.id == r.id && it.valid() } == true
         VIP -> decode(Vip.serializer(), r.body)?.id == r.id; GUEST -> decode(Guest.serializer(), r.body)?.handle == r.id; GOAL -> decode(GoalRecord.serializer(), r.body)?.let { it.likes in 0..LikeGoal.MOST && it.from >= 0 } == true && (r.id == FIRST || r.id.all(Char::isDigit)); SWITCH -> when (r.id) {
         "screen" -> decode(ScreenTarget.serializer(), r.body)?.valid() == true
-        NOTICE -> decode(Announcement.serializer(), r.body)?.valid() == true
+        NOTICE, NOTICE2 -> decode(Announcement.serializer(), r.body)?.valid() == true
         CHAT -> decode(SwitchRecord.serializer(), r.body) != null
         else -> false
     }; else -> decode(Came.serializer(), r.body)?.at == r.stamp }
@@ -214,7 +218,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     private fun tidy(): List<String> { val rows = all.values.filter { it.kind == VIP && it.body != null }.mapNotNull { r -> decode(Vip.serializer(), r.body)?.let { r to it } }.sortedWith(compareByDescending<Pair<Shared, Vip>> { it.first.stamp }.thenByDescending { it.first.id })
         val kept = ArrayList<Vip>(); return rows.mapNotNull { (r, v) -> if (kept.none { Vips.same(it, v) }) { kept += v; null } else r.key.also { all[it] = r.copy(stamp = r.stamp + 1, body = null) } } }
 
-    companion object { private const val RATE = "MYR_RATE"; const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; const val NOTICE = "announcement"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
+    companion object { private const val RATE = "MYR_RATE"; const val VIP = "VIP"; const val GUEST = "GUEST"; const val CAME = "CAME"; const val PLAYER = "PLAYER"; const val GOAL = "GOAL"; const val SWITCH = "SWITCH"; const val NOTICE = "announcement"; const val NOTICE2 = "announcement2"; private const val CHAT = "chat"; private const val FIRST = "first"; private const val OLD_VIPS = "vip_players"; private const val BEGUN = "team_book" }
 }
 
 @kotlinx.serialization.Serializable

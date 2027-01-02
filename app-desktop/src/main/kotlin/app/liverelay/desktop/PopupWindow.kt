@@ -54,11 +54,16 @@ fun workArea(): Rectangle { val g = GraphicsEnvironment.getLocalGraphicsEnvironm
 
 /** The comment a moderator highlighted, at the left where the streamer has the comments. Every click goes through it. */
 @Composable fun ApplicationScope.CommentWindow(app: AppCore) { val card = app.comments.card.collectAsState().value; var last by remember { mutableStateOf<CommentCard?>(null) }; LaunchedEffect(card) { if (card == null) delay(260); last = card }; if (last == null) return
-    val c = app.settings.collectAsState().value.chat; val area = remember { workArea() }; val scale = ChatGeometry.scale(c, false); val (x, y) = ChatGeometry.offset(c.place(false), area.width.toFloat(), area.height.toFloat(), scale); val host = remember { DesktopDrawing() }
+    val settings by app.settings.collectAsState()
+    val style = settings.overlays.card(settings.chat)
+    val c = settings.chat.copy(size = style.size)
+    val area = remember { workArea() }
+    val scale = ChatGeometry.scale(c, false)
+    val (x, y) = ChatGeometry.offset(style.portrait, area.width.toFloat(), area.height.toFloat(), scale); val host = remember { DesktopDrawing() }
     val state = rememberWindowState(position = WindowPosition((area.x + x).dp, (area.y + y).dp), size = DpSize((ChatGeometry.WIDTH * scale).dp, (ChatGeometry.CARD * scale).dp))
     Window({ app.comments.close() }, state, title = "LiveRelay comment", undecorated = true, transparent = true, resizable = false, focusable = false, alwaysOnTop = true) {
         LaunchedEffect(Unit) { ClickThrough.set(window, true) }
-        LrTheme(app, host, background = false) { ChatLines(null, c, false, card = card) } }
+        LrTheme(app, host, background = false) { ChatLines(null, c, false, Modifier.alpha(style.opacity / 80f), card = card) } }
 }
 
 /** A donation: a picture and words on nothing, in a window of its own that lets every click through. */

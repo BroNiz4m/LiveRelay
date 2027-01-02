@@ -20,7 +20,10 @@ data class Announcement(
     val visible get() = enabled && text.isNotBlank()
     fun valid() = text.length <= LIMIT && text.count { it == '\n' } <= 3 && text.none { it.isISOControl() && it != '\n' } &&
         colour in 0..4 && smoke in 0..90 && listOf(upright, sideways).all { it.x in 0f..1f && it.y in 0f..1f }
-    companion object { const val LIMIT = 160 }
+    companion object {
+        const val LIMIT = 160
+        fun second() = Announcement(enabled = false, upright = PopupPlace(.5f, .32f), sideways = PopupPlace(.5f, .38f))
+    }
 }
 
 /** A single drag in raw screen coordinates. Never persist a tap or a cancelled gesture. */

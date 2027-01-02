@@ -1,5 +1,7 @@
 package app.liverelay.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -19,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import app.liverelay.core.alerts.*
+import app.liverelay.core.highlight.CommentCard
 import app.liverelay.core.players.Waiting
 import app.liverelay.core.recovery.Control
 import kotlinx.coroutines.launch
@@ -55,9 +58,15 @@ internal fun OverlayLayout.frame(layer: Layer, cfg: LayerConfig = layers.getValu
     val k = cfg.size.scale
     val (bw, bh) = when (layer) {
         Layer.CHAT -> {
-            val s = minOf(k * if (wide) 1f else 1.12f, w / ChatGeometry.WIDTH)
+            val s = minOf(k * if (wide) .94f else 1.12f, w / ChatGeometry.WIDTH)
             ChatGeometry.WIDTH * s to ChatGeometry.HEIGHT * s
         }
+        Layer.HIGHLIGHT -> {
+            val s = minOf(k * if (wide) .94f else 1.12f, w / ChatGeometry.WIDTH)
+            ChatGeometry.WIDTH * s to 78f * s
+        }
+        Layer.NOTICE2 -> (secondWidth.takeIf { it > 0 }?.toFloat() ?: 150f * k) to
+            (secondHeight.takeIf { it > 0 }?.toFloat() ?: 44f * k)
         Layer.NOTICE -> noticeWidth.takeIf { it > 0 }?.toFloat().let { it ?: 150f * k } to
             (noticeHeight.takeIf { it > 0 }?.toFloat() ?: 44f * k)
         Layer.QUEUE -> 174f * k to (36 + 20 * (count.coerceIn(1, 6))) * k
@@ -86,18 +95,20 @@ internal fun OverlayLayout.conflicts(): List<String> {
     val layout = if (local) {
         app.phoneSize.collectAsState().value
         app.noticeSize.collectAsState().value
+        app.secondSize.collectAsState().value
+        app.secondAnnouncement.collectAsState().value
         app.queuePlayers.collectAsState().value
         app.queueVisible.collectAsState().value
         app.settings.collectAsState().value
         app.announcement.collectAsState().value
         app.chatOn.collectAsState().value
         app.production.monitor.state.collectAsState().value
-        app.phoneLayout()
-    } else phone?.layout
+        app.phoneLayout()?.expanded()
+    } else phone?.layout?.expanded()
     Panel(Modifier.fillMaxWidth(), gap = 12.dp) {
         Text(if (local) "Overlay layout" else "Remote overlay preview", style = MaterialTheme.typography.titleMedium)
         if (layout == null || layout.width !in 100..10000 || layout.height !in 100..10000 ||
-            !layout.layers.keys.containsAll(Layer.entries)) {
+            !layout.layers.keys.containsAll(Layer.entries - setOf(Layer.NOTICE2, Layer.HIGHLIGHT))) {
             Muted(if (local) "Waiting for screen dimensions." else "Check the streaming phone in Pairing. Both devices need LiveRelay 1.23 or later.")
             return@Panel
         }
@@ -106,6 +117,7 @@ internal fun OverlayLayout.conflicts(): List<String> {
             var busy by remember { mutableStateOf(false) }
             Muted((if (local) "This phone" else phone!!.target.name) + " · ${layout.width} × ${layout.height} dp · " + if (layout.wide) "Landscape" else "Portrait")
             if (!layout.permitted) Muted("Allow LiveRelay to display over other apps on the phone.")
+            if (Layer.HIGHLIGHT !in layout.layers) Muted("Update the streaming phone for Highlight and Announcement 2.")
             OverlayEditor(layout, busy) { edit ->
                 if (!busy) {
                     busy = true
@@ -124,17 +136,17 @@ internal fun OverlayLayout.conflicts(): List<String> {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun OverlayEditor(layout: OverlayLayout, busy: Boolean, send: (OverlayEdit) -> Unit) {
-    var layer by remember { mutableStateOf(Layer.CHAT) }
+    var layer by remember(layout.layers.keys) { mutableStateOf(Layer.CHAT) }
     val cfg = layout.layers.getValue(layer)
     val wide = layout.wide
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Layer.entries.forEach { item ->
+        Layer.entries.filter { it in layout.layers }.forEach { item ->
             Btn(item.label, { layer = item }, primary = layer == item)
         }
     }
     val map: @Composable (Modifier) -> Unit = { m ->
         Column(m, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-            OverlayCanvas(layout, layer) { send(OverlayEdit(layer, wide, position = it)) }
+            OverlayCanvas(layout, layer, busy) { send(OverlayEdit(layer, wide, position = it)) }
             Muted(if (cfg.locked) "Position locked" else "Tap or drag to place ${layer.label.lowercase()}.")
             val collisions = layout.conflicts().filter { layer.label in it }
             if (collisions.isNotEmpty()) Text("Possible overlap · " + collisions.joinToString(" · "), color = C.warn, style = MaterialTheme.typography.bodySmall)
@@ -146,11 +158,14 @@ internal fun OverlayLayout.conflicts(): List<String> {
             val canShow = layer != Layer.QUEUE || layout.recording
             Toggle(if (layer == Layer.QUEUE) "Keep on screen" else "Show on screen", when (layer) {
                 Layer.QUEUE -> if (canShow) "!queue for 10 seconds · !showqueue to keep · !hidequeue to hide" else "Available during a LIVE"
-                Layer.NOTICE -> "Needs a saved message"
+                Layer.NOTICE, Layer.NOTICE2 -> "Needs a saved message"
+                Layer.HIGHLIGHT -> "Appears when a moderator highlights a comment"
                 Layer.ALERTS -> "Uses the phone’s pop-up and alert settings"
                 else -> null
             }, cfg.shown, enabled = !busy && canShow) { send(OverlayEdit(layer, shown = it)) }
-            Toggle(if (layer == Layer.NOTICE) "Stay" else "Lock position", null, cfg.locked, enabled = !busy) { send(OverlayEdit(layer, locked = it)) }
+            Toggle("Lock position", null, cfg.locked, enabled = !busy) { send(OverlayEdit(layer, locked = it)) }
+            if (Layer.HIGHLIGHT in layout.layers) Btn("Reset position",
+                { send(OverlayEdit(layer, wide, reset = true)) }, enabled = !busy && !cfg.locked)
             Size(cfg.size) { if (!busy) send(OverlayEdit(layer, size = it)) }
             var amount by remember(layer, cfg.opacity) { mutableFloatStateOf(cfg.opacity.toFloat()) }
             Text("Opacity  ${amount.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
@@ -165,8 +180,14 @@ internal fun OverlayLayout.conflicts(): List<String> {
 @Composable private fun SampleLayer(id: Layer, layout: OverlayLayout, target: LayerConfig) {
     val app = LocalApp.current
     when (id) {
-        Layer.NOTICE -> {
-            val value by app.announcement.collectAsState()
+        Layer.HIGHLIGHT -> {
+            val config = ChatConfig(size = target.size)
+            ChatLines(null, config, layout.wide, card = CommentCard(
+                "example", "Viewer", null, "Highlighted comment"), still = true,
+                scale = minOf(ChatGeometry.scale(config, layout.wide), layout.width / ChatGeometry.WIDTH))
+        }
+        Layer.NOTICE, Layer.NOTICE2 -> {
+            val value by (if (id == Layer.NOTICE2) app.secondAnnouncement else app.announcement).collectAsState()
             AnnouncementBubble(value.copy(text = value.text.ifBlank { "Announcement" }, size = target.size))
         }
         Layer.QUEUE -> LiveQueueCard((1..layout.count.coerceIn(0, 999)).map { Waiting("$it", "Player $it", it == 1) }, target.size)
@@ -191,17 +212,23 @@ internal fun OverlayLayout.conflicts(): List<String> {
     }
 }
 
-@Composable private fun OverlayCanvas(layout: OverlayLayout, layer: Layer, move: (PopupPlace) -> Unit) {
+@Composable private fun OverlayCanvas(layout: OverlayLayout, layer: Layer, busy: Boolean, move: (PopupPlace) -> Unit) {
     val cfg = layout.layers.getValue(layer)
     val at = cfg.at(layout.wide)
     val r = layout.frame(layer)
-    val commit by rememberUpdatedState(move)
+    val app = LocalApp.current
+    val signal by app.motion.collectAsState()
+    val mirror = signal?.takeIf { it.action == "mirror" && it.target == app.screen.value?.id }?.edit
+        ?.takeIf { it.wide == layout.wide && layout.layers[it.layer]?.locked == false }
+    var held by remember(layer, layout.wide, at) { mutableStateOf<PopupPlace?>(null) }
+    LaunchedEffect(held, busy) { if (!busy && held != null) { kotlinx.coroutines.delay(750); held = null } }
+    val commit by rememberUpdatedState<(PopupPlace) -> Unit> { if (!busy) { held = it; move(it) } }
     var preview by remember(layout.width, layout.height, layer, cfg) { mutableStateOf<PopupPlace?>(null) }
     val shape = RoundedCornerShape(18.dp)
     val bg = Brush.linearGradient(listOf(Color(0xFF182534), Color(0xFF436271), Color(0xFF233040)))
     BoxWithConstraints(Modifier.heightIn(max = 410.dp).aspectRatio(layout.width.toFloat() / layout.height)
         .clip(shape).background(bg).border(1.dp, Color.White.copy(.5f), shape)
-        .then(if (cfg.locked) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand)
+        .then(if (cfg.locked || busy) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand)
             .pointerInput(layer, at, r, layout.wide) {
                 val scale = size.width.toFloat() / layout.width
                 val bounds = PreviewBounds(size, IntSize((r.width * scale).roundToInt(), (r.height * scale).roundToInt()))
@@ -212,15 +239,19 @@ internal fun OverlayLayout.conflicts(): List<String> {
                 try {
                     detectDragGestures(onDragEnd = { preview?.let(commit); preview = null }, onDragCancel = { preview = null }) { ch, by ->
                         ch.consume()
-                        preview = bounds.move(preview ?: at, by)
+                        preview = bounds.move(preview ?: held ?: at, by)
+                        app.moving(OverlayEdit(layer, layout.wide, position = preview))
                     }
                 } finally { preview = null }
             })) {
         val k = maxWidth.value / layout.width
-        for (id in Layer.entries.sortedBy { it == layer }) {
+        for (id in layout.layers.keys.filter { it == layer || layout.layers.getValue(it).shown }.sortedBy { it == layer }) key(id) {
             val target = layout.layers.getValue(id)
-            if (id != layer && !target.shown) continue
-            val box = if (layer == id && preview != null) layout.frame(id, cfg.edit(OverlayEdit(id, layout.wide, position = preview))) else layout.frame(id)
+            val live = mirror?.takeIf { it.layer == id }?.position ?: target.at(layout.wide)
+            val x by animateFloatAsState(live.x, tween(85))
+            val y by animateFloatAsState(live.y, tween(85))
+            val point = (preview ?: held).takeIf { layer == id } ?: PopupPlace(x, y)
+            val box = layout.frame(id, target.edit(OverlayEdit(id, layout.wide, position = point)))
             val selected = id == layer
             val corner = RoundedCornerShape(8.dp)
             Box(Modifier.offset((box.left * k).dp, (box.top * k).dp).size((box.width * k).dp, (box.height * k).dp)

@@ -46,6 +46,9 @@ import app.liverelay.core.alerts.AlertConfig
 import app.liverelay.core.alerts.AnnouncementDrag
 import app.liverelay.core.alerts.ChatConfig
 import app.liverelay.core.alerts.LayerConfig
+import app.liverelay.core.alerts.Layer
+import app.liverelay.core.alerts.OverlayEdit
+import app.liverelay.core.alerts.PopupPlace
 import app.liverelay.core.alerts.PopupConfig
 import app.liverelay.core.app.AppCore
 import app.liverelay.core.donations.DonationMedia
@@ -102,7 +105,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         scope.launch(Dispatchers.Main) {
             core.refreshOverlay.drop(1).collect {
                 removeChat()
-                showBanner(false)
+                floating.keys.toList().forEach { display(it, false) }
                 drawQueue(false, core.settings.value.overlays.queue)
                 turned.value++
             }
@@ -112,15 +115,15 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
                 delay(3500)
                 val live = core.production.monitor.state.value.recording && core.isScreen() && !core.inFront.value
                 val needsChat = live && core.chatOn.value && core.chat.value != null
-                val needsNotice = live && core.announcement.value.visible
+                val needsNotice = live && banners.any { banner(it).value.visible }
                 val needsQueue = live && core.queueVisible.value
                 val allowed = Settings.canDrawOverlays(app)
                 val lostChat = needsChat && (chatBar?.view?.isAttachedToWindow != true || chatLines?.view?.isAttachedToWindow != true)
-                val lostBanner = needsNotice && banner?.view?.isAttachedToWindow != true
+                val lostBanner = needsNotice && banners.any { banner(it).value.visible && floating[it]?.view?.isAttachedToWindow != true }
                 val lostQueue = needsQueue && queuePane?.view?.isAttachedToWindow != true
                 if (allowed && (lostChat || lostBanner || lostQueue)) {
                     if (lostChat) removeChat()
-                    if (lostBanner) showBanner(false)
+                    if (lostBanner) banners.forEach { display(it, false) }
                     if (lostQueue) drawQueue(false, core.settings.value.overlays.queue)
                     turned.value++
                     delay(900)
@@ -129,7 +132,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
                     !live -> null
                     (needsChat || needsNotice || needsQueue) && !allowed -> "Allow LiveRelay to display over other apps on the phone."
                     lostChat && core.chatOn.value && chatBar?.view?.isAttachedToWindow != true -> "Comments could not be restored."
-                    lostBanner && core.announcement.value.visible && banner?.view?.isAttachedToWindow != true -> "Announcement unavailable."
+                    lostBanner && banners.any { banner(it).value.visible && floating[it]?.view?.isAttachedToWindow != true } -> "Announcement unavailable."
                     lostQueue && core.queueVisible.value && queuePane?.view?.isAttachedToWindow != true -> "Queue unavailable."
                     else -> null
                 }
@@ -148,13 +151,33 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
                 }
             }
         }
-        scope.launch(Dispatchers.Main) {
-            combine(core.announcement.combine(core.settings.map { it.overlays.noticeOpacity }.distinctUntilChanged()) { a, _ -> a }, core.production.monitor.state.combine(core.isStreaming) { state, target -> state.recording && target }.distinctUntilChanged(), turned, core.inFront) {
-                notice, live, _, own -> live && !own && notice.visible
+        for (layer in banners) scope.launch(Dispatchers.Main) {
+            combine(banner(layer), core.settings.map { it.overlays }.distinctUntilChanged(),
+                core.production.monitor.state.combine(core.isStreaming) { state, target -> state.recording && target }.distinctUntilChanged(),
+                turned, core.inFront) { notice, _, live, _, own -> live && !own && notice.visible
             }.collect { on ->
-                try { showBanner(on) } catch (e: Exception) {
-                    core.diag.warn("popup", "Announcement unavailable: ${e.javaClass.simpleName}")
-                    showBanner(false)
+                try { display(layer, on) } catch (e: Exception) {
+                    core.diag.warn("popup", "Announcement unavailable: " + e.javaClass.simpleName)
+                    display(layer, false)
+                }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            combine(core.motion, turned, core.isStreaming) { c, _, active ->
+                c?.takeIf { active && it.action == "drag" }?.edit
+            }.collectLatest {
+                try { animateMotion(it) } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { core.diag.warn("popup", "Preview unavailable: " + e.javaClass.simpleName) }
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            combine(core.comments.card, core.isStreaming, core.settings.map { it.chat to it.overlays }.distinctUntilChanged(),
+                turned, core.inFront) { card, active, _, _, own -> !own && card != null && (active || card.simulated)
+            }.collectLatest { on ->
+                if (!on && core.comments.card.value == null && !core.inFront.value) delay(260)
+                try { display(Layer.HIGHLIGHT, on) } catch (e: Exception) {
+                    core.diag.warn("popup", "Highlight unavailable: " + e.javaClass.simpleName)
+                    display(Layer.HIGHLIGHT, false)
                 }
             }
         }
@@ -207,11 +230,14 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     private var donationView: FrameLayout? = null; private var donationParams: WindowManager.LayoutParams? = null; private var donationOwner: Owner? = null; private class DonationState(val alerts: AlertConfig, val wide: Boolean); private val donationLook = mutableStateOf(DonationState(AlertConfig(), false))
     /** A donation: a picture and words without a background. The window takes no touches, because sideways it stands above the game. */
     private fun donation(on: Boolean, a: AlertConfig) {
-        val custom = core.settings.value.overlays.donation
+        val saved = core.settings.value.overlays.donation
+        val move = preview?.takeIf { it.layer == Layer.DONATION && it.wide == area().wide }
+        val custom = if (move == null) saved else (saved ?: LayerConfig(size = a.popup.size)).edit(move)
         if (!on || !Settings.canDrawOverlays(app) || custom?.shown == false) return removeDonation()
         val d = density; val area = area(); val wide = area.wide; val size = custom?.size ?: a.popup.size
         val p = donationParams ?: WindowManager.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT).apply { title = "LiveRelay donation"; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL }
         core.popupsBesideDonation = DonationGeometry.beside(a, wide, area.w / d, area.h / d)
+        p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; p.x = 0
         p.width = (DonationGeometry.width(area.w / d, wide, size) * d).toInt(); p.y = (DonationGeometry.top(a.donations, wide, area.h / d, size) * d).toInt(); p.alpha = PhonePopups.maxOpacity(app) / 100f
         if (custom != null) {
             p.gravity = Gravity.TOP or Gravity.LEFT
@@ -237,87 +263,155 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     private fun pane(name: String, touch: Boolean, view: FrameLayout, draw: @Composable () -> Unit): Pane { val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or (if (touch) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE), PixelFormat.TRANSLUCENT).apply { title = name; gravity = Gravity.START or Gravity.TOP; alpha = if (touch) 0.94f else PhonePopups.maxOpacity(app) / 100f }
         val o = Owner(); view.setViewTreeLifecycleOwner(o); view.setViewTreeSavedStateRegistryOwner(o); view.addView(ComposeView(context).apply { setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow); setContent { LrTheme(core, host, background = false) { draw() } } }); return Pane(view, p, o) }
 
-    private var banner: Pane? = null
+    private val floating = mutableMapOf<Layer, Pane>()
+    private val banners = listOf(Layer.NOTICE, Layer.NOTICE2)
+    private var preview: OverlayEdit? = null
+    private var reserved by mutableIntStateOf(0)
+    private var cardScale by mutableFloatStateOf(1f)
 
-    private fun showBanner(on: Boolean) {
-        if (!on || !Settings.canDrawOverlays(app)) {
-            val old = banner
-            banner = null
-            core.noticeSize.value = 0 to 0
-            old?.let(::drop)
-            return
-        }
-        val current = banner
-        if (current != null) {
-            positionBanner(current)
-            return
-        }
-        val p = pane("LiveRelay announcement", true, BannerGrip()) {
-            AnnouncementBubble(core.announcement.collectAsState().value)
-        }
-        p.params.alpha = PhonePopups.maxOpacity(app) / 100f
-        p.params.gravity = Gravity.LEFT or Gravity.TOP
-        banner = p
-        p.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (banner === p) positionBanner(p) }
-        windows.addView(p.view, p.params)
-        p.owner.start()
+    private fun banner(layer: Layer) = if (layer == Layer.NOTICE2) core.secondAnnouncement else core.announcement
+    private fun measured(layer: Layer) = if (layer == Layer.NOTICE2) core.secondSize else core.noticeSize
+    private fun config(layer: Layer): LayerConfig {
+        val settings = core.settings.value
+        val opts = settings.overlays
+        if (layer == Layer.HIGHLIGHT) return opts.card(settings.chat)
+        val notice = banner(layer).value
+        return LayerConfig(notice.upright, notice.sideways, notice.size,
+            if (layer == Layer.NOTICE2) opts.secondOpacity else opts.noticeOpacity, notice.stay)
     }
 
-    private inner class BannerGrip : FrameLayout(context) {
+    private fun display(layer: Layer, on: Boolean) {
+        if (!on || !Settings.canDrawOverlays(app)) {
+            floating.remove(layer)?.let(::drop)
+            if (layer == Layer.HIGHLIGHT) reserved = 0 else measured(layer).value = 0 to 0
+            return
+        }
+        val p = floating[layer] ?: pane("LiveRelay " + layer.label, true, FloatingGrip(layer)) {
+            if (layer == Layer.HIGHLIGHT) {
+                val s by core.settings.collectAsState()
+                ChatLines(null, s.chat, chatLook.value.second, card = core.comments.card.collectAsState().value, scale = cardScale)
+            } else AnnouncementBubble(banner(layer).collectAsState().value)
+        }.also { next ->
+            next.params.gravity = Gravity.LEFT or Gravity.TOP
+            floating[layer] = next
+            next.view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (floating[layer] === next) position(layer, next)
+            }
+            windows.addView(next.view, next.params)
+            next.owner.start()
+        }
+        position(layer, p)
+    }
+
+    private inner class FloatingGrip(val layer: Layer) : FrameLayout(context) {
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         var drag: AnnouncementDrag? = null
-
         override fun onInterceptTouchEvent(e: MotionEvent) = true
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
-            val p = banner?.takeIf { it.view === this } ?: return false
-            if (core.announcement.value.stay) { drag = null; return true }
+            val p = floating[layer]?.takeIf { it.view === this } ?: return false
             val bounds = area()
+            if (config(layer).locked || !core.isScreen()) { drag = null; return true }
+            val dx = (bounds.w - width).coerceAtLeast(0)
+            val dy = (bounds.h - height).coerceAtLeast(0)
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    drag = AnnouncementDrag(bounds.wide, core.announcement.value.place(bounds.wide), e.rawX, e.rawY, slop)
+                    val at = PopupPlace(p.params.x.toFloat() / dx.coerceAtLeast(1), p.params.y.toFloat() / dy.coerceAtLeast(1))
+                    drag = AnnouncementDrag(bounds.wide, at, e.rawX, e.rawY, slop)
                     return true
                 }
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> drag = null
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                     val gesture = drag ?: return true
-                    if (gesture.wide != bounds.wide) {
-                        drag = null
-                    } else {
-                        gesture.move(e.rawX, e.rawY, bounds.w - width, bounds.h - height)
-                        if (e.actionMasked == MotionEvent.ACTION_UP) {
-                            drag = null
-                            if (gesture.preview != null) core.moveAnnouncement(gesture)
+                    if (gesture.wide != bounds.wide) drag = null else {
+                        gesture.move(e.rawX, e.rawY, dx, dy)
+                        val end = e.actionMasked == MotionEvent.ACTION_UP
+                        if (end) drag = null
+                        gesture.preview?.let {
+                            val edit = OverlayEdit(layer, bounds.wide, position = it)
+                            if (end) runCatching { core.editOverlay(edit) } else core.moving(edit)
                         }
                     }
                 }
                 else -> return true
             }
-            positionBanner(p, bounds)
+            position(layer, p, bounds)
             return true
         }
     }
 
-    private fun positionBanner(p: Pane, area: Area = area()) {
+    private fun position(layer: Layer, p: Pane, area: Area = area()) {
         if (!p.view.isAttachedToWindow) return
-        val grip = p.view as BannerGrip
-        val stay = core.announcement.value.stay
-        if (stay || grip.drag?.wide != area.wide) grip.drag = null
-        core.noticeSize.value = (p.view.width / density).toInt() to (p.view.height / density).toInt()
+        val grip = p.view as FloatingGrip
+        val style = config(layer)
+        if (style.locked || grip.drag?.wide != area.wide) grip.drag = null
         val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val flags = if (stay) p.params.flags or flag else p.params.flags and flag.inv()
-        val opacity = minOf(core.settings.value.overlays.noticeOpacity, PhonePopups.maxOpacity(app)) / 100f
+        val flags = if (style.locked) p.params.flags or flag else p.params.flags and flag.inv()
+        val opacity = minOf(style.opacity, PhonePopups.maxOpacity(app)) / 100f
         val changed = flags != p.params.flags || p.params.alpha != opacity
         p.params.flags = flags
         p.params.alpha = opacity
-        val at = grip.drag?.preview ?: core.announcement.value.place(area.wide)
-        val x = ((area.w - p.view.width).coerceAtLeast(0) * at.x).toInt()
-        val y = ((area.h - p.view.height).coerceAtLeast(0) * at.y).toInt()
+        val moving = grip.drag?.preview ?: preview?.takeIf { it.layer == layer && it.wide == area.wide && !style.locked }?.position
+        val at = moving ?: style.at(area.wide)
+        val dx = (area.w - p.view.width).coerceAtLeast(0)
+        val dy = (area.h - p.view.height).coerceAtLeast(0)
+        var x = (dx * at.x).toInt()
+        var y = (dy * at.y).toInt()
+        if (layer == Layer.HIGHLIGHT) {
+            val s = core.settings.value
+            cardScale = minOf(ChatGeometry.scale(s.chat.copy(size = style.size), area.wide), area.w / density / ChatGeometry.WIDTH)
+            val follow = !s.overlays.detached(area.wide) && moving == null
+            if (follow) {
+                x = anchorX.coerceIn(0, dx)
+                y = (anchorY + ((ChatGeometry.EDGE + ChatGeometry.BAR + 6) * chatScale * density).toInt()).coerceIn(0, dy)
+            }
+            reserved = if (follow) p.view.height else 0
+        } else measured(layer).value = (p.view.width / density).toInt() to (p.view.height / density).toInt()
         if (changed || p.params.x != x || p.params.y != y) {
             p.params.x = x
             p.params.y = y
             runCatching { windows.updateViewLayout(p.view, p.params) }
+        }
+    }
+
+    // Only the selected window moves. No layout persistence, heartbeat or timer while idle.
+    private fun renderMotion(layer: Layer, a: Area) {
+        val at = preview?.takeIf { it.layer == layer && it.wide == a.wide }?.position
+        when (layer) {
+            Layer.NOTICE, Layer.NOTICE2, Layer.HIGHLIGHT -> floating[layer]?.let { position(layer, it, a) }
+            Layer.CHAT -> if (chatLines != null) {
+                val pos = at ?: core.settings.value.chat.place(a.wide)
+                val (x, y) = ChatGeometry.offset(pos, a.w / density, a.h / density, chatScale)
+                putChat((x * density).toInt(), (y * density).toInt(), chatScale * density)
+            }
+            Layer.QUEUE -> queuePane?.let { positionQueue(it) }
+            Layer.ALERTS -> if (view != null && !core.inFront.value) {
+                val popup = core.settings.value.alerts.popup
+                show(true, core.placing.value, if (at == null) popup else popup.with(a.wide, at), a)
+            }
+            Layer.DONATION -> if (donationView != null && !core.inFront.value) donation(true, core.settings.value.alerts)
+        }
+    }
+
+    private suspend fun animateMotion(edit: OverlayEdit?) {
+        val active = preview
+        if (edit == null && active == null) return
+        val a = area()
+        if (active != null && (active.layer != edit?.layer || edit.wide != a.wide || active.wide != a.wide)) {
+            preview = null
+            renderMotion(active.layer, a)
+        }
+        val to = edit?.position ?: return
+        if (edit.wide != a.wide || !core.isScreen()) return
+        val style = core.phoneLayout()?.expanded()?.layers?.get(edit.layer) ?: return
+        if (style.locked) return
+        val from = preview?.position ?: style.at(a.wide)
+        for (step in 1..5) {
+            val t = step / 5f
+            preview = edit.copy(position = PopupPlace(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t))
+            renderMotion(edit.layer, a)
+            if (step < 5) delay(16)
         }
     }
 
@@ -346,7 +440,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
 
     private fun positionQueue(p: Pane) {
         val a = area()
-        val at = queueStyle.value.at(a.wide)
+        val at = preview?.takeIf { it.layer == Layer.QUEUE && it.wide == a.wide }?.position ?: queueStyle.value.at(a.wide)
         p.params.x = ((a.w - p.view.width).coerceAtLeast(0) * at.x).toInt()
         p.params.y = ((a.h - p.view.height).coerceAtLeast(0) * at.y).toInt()
         if (p.view.isAttachedToWindow) runCatching { windows.updateViewLayout(p.view, p.params) }
@@ -378,7 +472,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
             // Retain a non-zero surface without collecting or animating hidden cards.
             if (full) Spacer(Modifier.size(1.dp))
             else ChatLines(core.compactChat.collectAsState(initial = null).value, chatLook.value.first, chatLook.value.second,
-                card = core.comments.card.collectAsState().value, scale = chatScale,
+                scale = chatScale, reservedPx = reserved,
                 onOpen = { if (!full && chatBar != null) switchPanel() },
                 onInteractive = { enabled ->
                     if (interactive != enabled) {
@@ -401,6 +495,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
     private fun putChat(x: Int, y: Int, unit: Float) {
         anchorX = x
         anchorY = y
+        floating[Layer.HIGHLIGHT]?.let { position(Layer.HIGHLIGHT, it) }
         val lines = chatLines ?: return
         val opacity = core.settings.value.overlays.chatOpacity
         depth = if (full) ChatGeometry.depth(area().h.toFloat(), y.toFloat(), unit) else 0f
@@ -466,6 +561,8 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
             val x = (fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - ChatGeometry.WIDTH * unit).toInt().coerceAtLeast(0))
             val y = (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - ChatGeometry.HEIGHT * unit).toInt().coerceAtLeast(0))
             putChat(x, y, unit)
+            if (e.actionMasked == MotionEvent.ACTION_MOVE)
+                core.moving(OverlayEdit(Layer.CHAT, a.wide, position = ChatGeometry.placeAt(x / d, y / d, a.w / d, a.h / d, chatScale)))
             if (e.actionMasked == MotionEvent.ACTION_UP) {
                 dragging = false
                 val at = ChatGeometry.placeAt(x / d, y / d, a.w / d, a.h / d, chatScale)
@@ -489,7 +586,10 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         @SuppressLint("ClickableViewAccessibility") override fun onTouchEvent(e: MotionEvent): Boolean {
             val p = params ?: return false; if (!look.value.placing) return false; val a = area()
             when (e.actionMasked) {
-                MotionEvent.ACTION_MOVE -> { p.gravity = Gravity.START or Gravity.TOP; p.x = (fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - width).coerceAtLeast(0)); p.y = (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - height).coerceAtLeast(0)); windows.updateViewLayout(this, p) }
+                MotionEvent.ACTION_MOVE -> { p.gravity = Gravity.START or Gravity.TOP; p.x = (fromX + e.rawX - downX).toInt().coerceIn(0, (a.w - width).coerceAtLeast(0)); p.y = (fromY + e.rawY - downY).toInt().coerceIn(0, (a.h - height).coerceAtLeast(0)); windows.updateViewLayout(this, p)
+                    val d = density
+                    core.moving(OverlayEdit(Layer.ALERTS, a.wide, position = PopupGeometry.placeAt(p.x / d, p.y / d, a.w / d, a.h / d, width / d, height / d)))
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { if (p.gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.TOP && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) { val d = density; val at = PopupGeometry.placeAt(p.x / d, p.y / d, a.w / d, a.h / d, width / d, height / d); core.saveAlerts { it.copy(popup = it.popup.with(a.wide, at)) } } }
             }
             return true

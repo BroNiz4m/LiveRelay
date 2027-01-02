@@ -83,6 +83,14 @@ class PeerManager(
 ) {
     var hasScreen: () -> Boolean = { false }
     var onControl: (suspend (Control) -> Control)? = null
+    var onMirror: ((String, app.liverelay.core.alerts.OverlayEdit) -> Unit)? = null
+    suspend fun mirror(edit: app.liverelay.core.alerts.OverlayEdit) {
+        for (a in live.values) if (a.hello?.motion == true) {
+            try { a.session.send(Msg("MIRROR", layoutEdit = edit)) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* The final layout travels in the next heartbeat. */ }
+        }
+    }
     private val _screens = MutableStateFlow<List<ScreenRoute>>(emptyList())
     val screens: StateFlow<List<ScreenRoute>> = _screens
 
@@ -97,7 +105,7 @@ class PeerManager(
         if (c.path.size !in 1..5 || c.path.last() != c.target || store.deviceId in c.path) throw PeerError("Invalid route")
         val next = live.values.firstOrNull { it.hello?.deviceId == c.path.first() && it.hello?.remote == true }
             ?: throw PeerError("Phone offline")
-        return next.session.request(Msg("CONTROL", control = c), 12_000).control ?: throw PeerError("No acknowledgement")
+        return next.session.request(Msg("CONTROL", control = c), if (c.action == "drag") 1200 else 12_000).control ?: throw PeerError("No acknowledgement")
     }
     private val engine = SyncEngine(store)
     private val _peers = MutableStateFlow<List<PeerStatus>>(emptyList())
@@ -449,6 +457,13 @@ class PeerManager(
                             null
                         }
                         "COMMENT" -> { showComment(from, m.comment ?: throw PeerError("NO_COMMENT")); Msg("COMMENT") }; "DONATION" -> { showDonation(from, m.donation ?: throw PeerError("NO_DONATION")); Msg("DONATION") }
+                        "MIRROR" -> {
+                            val h = live[id]?.hello
+                            val edit = m.layoutEdit
+                            if (h?.motion == true && edit != null && edit.position != null && edit.valid())
+                                onMirror?.invoke(h.deviceId, edit)
+                            null
+                        }
                         "CONTROL" -> {
                             val c = m.control ?: throw PeerError("Missing control")
                             if (live[id]?.hello?.remote != true || c.path.firstOrNull() != store.deviceId || c.target != c.path.last() ||
@@ -609,7 +624,8 @@ class PeerManager(
     private suspend fun keepTold(id: String, a: Active, t: TeamSide) {
         while (true) {
             val locked = t.locked(); val new = t.records().filter { a.heard[it.key] != it.stamp &&
-                (a.hello?.overlay == true || it.key != "SWITCH:announcement") }
+                (a.hello?.overlay == true || it.key != "SWITCH:announcement") &&
+                (a.hello?.motion == true || it.key != "SWITCH:announcement2") }
             if (new.isNotEmpty() || a.heardLocked != locked) try {
                 update(id) { it.copy(told = false) }
                 for (part in new.chunked(200).ifEmpty { listOf(emptyList()) }) { val r = a.session.request(Msg("TEAM", team = TeamMsg(part, locked)), 20_000); part.forEach { a.heard[it.key] = it.stamp }; a.heardLocked = locked; r.team?.let { closed(id, a, it.locked) } }
@@ -695,7 +711,7 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen(), supportsUnpair = true, archive = true)
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen(), supportsUnpair = true, archive = true, motion = true)
 
     companion object {
         const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SEEN_MS = 300_000L; private const val SHORT: Byte = 2
