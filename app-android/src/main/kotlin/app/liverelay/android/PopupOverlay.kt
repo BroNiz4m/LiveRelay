@@ -24,6 +24,8 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -359,6 +361,7 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
 
     private fun switchPanel() {
         full = !full
+        if (full) interactive = false
         putChat(anchorX, anchorY, chatScale * density)
     }
 
@@ -372,8 +375,9 @@ class PopupOverlay(private val app: App, private val core: AppCore) {
         val new = ArrayList<Pane>()
         if (!on) { chatBar?.let(::drop); chatBar = null; full = false }
         if (chatLines == null) chatLines = pane("LiveRelay comments", false, FrameLayout(context)) {
-            // Keep the lines measured while hidden so Android cannot retain an old surface at zero size.
-            ChatLines(core.chat.collectAsState().value, chatLook.value.first, chatLook.value.second,
+            // Retain a non-zero surface without collecting or animating hidden cards.
+            if (full) Spacer(Modifier.size(1.dp))
+            else ChatLines(core.compactChat.collectAsState(initial = null).value, chatLook.value.first, chatLook.value.second,
                 card = core.comments.card.collectAsState().value, scale = chatScale,
                 onOpen = { if (!full && chatBar != null) switchPanel() },
                 onInteractive = { enabled ->

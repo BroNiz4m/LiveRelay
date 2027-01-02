@@ -53,9 +53,9 @@ class HighlightUiTest {
         fun ink(x: IntRange, y: IntRange): Int { val p = scene.render(t).let { i -> org.jetbrains.skia.Bitmap.makeFromImage(i) }; return y.sumOf { b -> x.count { a -> val c = p.getColor(a, b); (c shr 16 and 255) + (c shr 8 and 255) + (c and 255) < 200 } } }
         fun close() = scene.close()
     }
-    private fun desk(limit: Long = 60_000, block: suspend Desk.() -> Unit) = runBlocking {
+    private fun desk(limit: Long = 60_000, phoneMode: Boolean = false, block: suspend Desk.() -> Unit) = runBlocking {
         val dir = Files.createTempDirectory("lr-highlight").toFile(); val live = SimConnector(0.0, seed = 5); val installs = CopyOnWriteArrayList<String>(); val real = DesktopPlatform(dir) {}
-        val p = object : Platform by real { override val connector: (() -> String?) -> LiveConnector = { live }; override suspend fun play(job: SoundJob) {}; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }; override fun asset(m: Manifest) = m.android; override val plainHttpUpdates = true }
+        val p = object : Platform by real { override val isHost = !phoneMode; override val connector: (() -> String?) -> LiveConnector = { live }; override suspend fun play(job: SoundJob) {}; override suspend fun install(file: File, m: Manifest): String? { installs += m.version; return null }; override fun asset(m: Manifest) = m.android; override val plainHttpUpdates = true }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val app = AppCore(p, scope).also { it.start() }
         try { withTimeout(limit) { Desk(app, live, dir, installs, out).block() } } finally { scope.cancel() }
     }
@@ -131,6 +131,51 @@ class HighlightUiTest {
             assertEquals(0, state.firstVisibleItemIndex)
             assertEquals("100", state.layoutInfo.visibleItemsInfo.first().key)
         } finally { page.close() }
+    }
+
+    @Test fun pagedChatKeepsReaderAndJumpsToLive() = desk(phoneMode = true) {
+        app.setChat(true)
+        record()
+        live.make { (1..750).map { chat(users[1], "history $it") } }
+        app.chat.first { it?.lines?.lastOrNull()?.text == "history 750" }
+        val reader = ChatReader()
+        val state = androidx.compose.foundation.lazy.LazyListState()
+        val feed = app.history(reader)
+        val current = androidx.compose.runtime.mutableStateOf(ChatPage(emptyList()))
+        val surface = open(280, 200, d = 1f) {
+            val page = feed.collectAsState(initial = ChatPage(emptyList())).value
+            androidx.compose.runtime.SideEffect { current.value = page }
+            HistoryRows(page.rows, 195f, state, reader, page)
+        }
+        try {
+            suspend fun until(ready: () -> Boolean) = withTimeout(10_000) {
+                while (!ready()) surface.run(75)
+                surface.run(100)
+            }
+            until { current.value.rows.lastOrNull()?.text == "history 750" }
+            repeat(6) {
+                val oldest = current.value.rows.first().id
+                val index = current.value.rows.size - 10
+                state.scrollToItem(index)
+                // Padding may expose a sliver of the previous item. Track the requested row itself.
+                val anchor = current.value.rows.asReversed()[index].id
+                fun anchorOffset() = state.layoutInfo.visibleItemsInfo.single { it.key == anchor }.offset
+                val before = anchorOffset()
+                println("page $it requested index $index, first laid out " +
+                    state.layoutInfo.visibleItemsInfo.first().index + ", offset $before")
+                until { current.value.rows.first().id != oldest }
+                assertEquals(before, anchorOffset(), "same comment at the same pixel after paging")
+            }
+            assertNotNull(current.value.after)
+            val anchor = state.layoutInfo.visibleItemsInfo.first().key
+            live.make { (751..775).map { chat(users[1], "history $it") } }
+            until { current.value.arrivals >= 25 }
+            assertEquals(anchor, state.layoutInfo.visibleItemsInfo.first().key)
+            surface.tap(140f, 172f)
+            until { current.value.rows.lastOrNull()?.text == "history 775" }
+            assertEquals(current.value.rows.last().id, state.layoutInfo.visibleItemsInfo.first().key)
+            assertNull(current.value.after)
+        } finally { surface.close() }
     }
 
     @Test fun `overlay layout reports overlap and renders both orientations`() = desk {

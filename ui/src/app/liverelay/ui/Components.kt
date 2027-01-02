@@ -45,6 +45,8 @@ import app.liverelay.core.store.*
 import app.liverelay.db.Gifter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.net.HttpURLConnection
 import java.net.URL
@@ -254,16 +256,22 @@ class Figure(val label: String, val value: String, val icon: ImageVector, val hi
 private object Pictures {
     private val cache = object : LinkedHashMap<String, ImageBitmap?>(64, 0.75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, ImageBitmap?>?) = size > 300 }
     private val slots = Semaphore(4)
+    private val loading = Array(64) { Mutex() }
     fun cached(u: String) = synchronized(cache) { cache[u] }
     suspend fun load(u: String, decode: (ByteArray) -> ImageBitmap?): ImageBitmap? {
         synchronized(cache) { if (u in cache) return cache[u] }
         // Only TikTok's own image servers: the address comes from the network.
         val url = runCatching { URL(u) }.getOrNull()?.takeIf { it.protocol == "https" && Regex("""(^|\.)(tiktokcdn(-\w+)?|ibyteimg|tiktokv|byteimg)\.com$""").containsMatchIn(it.host) } ?: return null
-        val img = slots.withPermit { runCatching { withContext(Dispatchers.IO) {
+        // Adjacent comments often show the same avatar. Share the decode and avoid caching cancellation.
+        return loading[u.hashCode() and 63].withLock {
+            synchronized(cache) { if (u in cache) return@withLock cache[u] }
+            val img = slots.withPermit { try { withContext(Dispatchers.IO) {
             val c = url.openConnection() as HttpURLConnection; c.connectTimeout = 8000; c.readTimeout = 8000; c.instanceFollowRedirects = false
             try { if (c.responseCode != 200) null else c.inputStream.use { i -> val b = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192); while (b.size() < 400_000) { val n = i.read(buf); if (n < 0) break; b.write(buf, 0, n) }; decode(b.toByteArray()) } } finally { c.disconnect() }
-        } }.getOrNull() }
-        synchronized(cache) { cache[u] = img }; return img
+            } } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null } }
+            synchronized(cache) { cache[u] = img }
+            img
+        }
     }
 }
 

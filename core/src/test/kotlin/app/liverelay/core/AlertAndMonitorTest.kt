@@ -66,9 +66,9 @@ class AlertTest {
         val e = engine(); (1..3).forEach { e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, it, false, null))) }; e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 3, true, null))); assertEquals(3, e.cards.value.single().gifts.single().count); e.sounds(); e.wait(5_000)
         e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 1, false, null))); assertEquals(1, e.cards.value.single().gifts.single().count); assertEquals(listOf(bell), e.sounds())
     }
-    @Test fun `different gifts of one person share a pop-up, the most valuable first`() {
+    @Test fun `different gifts of one person have independent pop-ups and sounds`() {
         val e = engine(); e.offer(ev(f.gift(f.users[0], SimFactory.ROSE, 4, true))); e.offer(ev(f.gift(f.users[0], SimFactory.HAT))); e.offer(ev(f.gift(f.users[0], SimFactory.HAT)))
-        assertEquals(listOf("Hat and Mustache" to 2L, "Rose" to 4L), e.cards.value.single().gifts.map { it.name to it.count }); assertEquals(listOf(bell), e.sounds())
+        assertEquals(listOf("Hat and Mustache" to 2L, "Rose" to 4L), e.cards.value.map { it.gifts.single() }.sortedByDescending { it.value }.map { it.name to it.count }); assertEquals(listOf(bell, bell), e.sounds())
     }
     @Test fun `follow, unfollow, follow again is announced once in a LIVE`() {
         val e = engine(); repeat(3) { e.offer(ev(f.follow(f.users[0]))); e.wait(4_000) }; assertEquals(2, out.count { it == AlertOutcome.SUPPRESSED_COOLDOWN }); val left = e.sounds().size; assertEquals(1, left + log.count { it.first == AlertOutcome.SKIPPED_LATE })
@@ -107,7 +107,7 @@ class AlertTest {
         roses(1); val s = e.cards.value.single().scene!!; assertTrue(s.small && s.length in 400L..600L, "${s.length}"); for (n in 2..4) { e.wait(2_900); roses(n); assertSame(s, e.cards.value.single().scene) }
         e.wait(2_900); e.offer(ev(f.gift(f.users[0], SimFactory.FINGER_HEART, 1, true))); assertSame(s, e.cards.value.single().scene, "also after ten seconds, while the pop-up is up")
         // In a combo the gift stands there already and grows with the number, so nothing jumps.
-        val c = engine(withSounds.copy(combo = AlertRule())); val g = f.nextGroup(); for (n in 1..30) { c.offer(ev(f.gift(f.users[3], SimFactory.FINGER_HEART, n, false, g))); c.wait(500) }; val first = c.cards.value.single().also { assertEquals(AlertKind.COMBO, it.kind) }.scene!!; c.offer(ev(f.gift(f.users[3], SimFactory.DONUT, 1, true))); assertEquals(first.id, c.cards.value.single().scene!!.id)
+        val c = engine(withSounds.copy(combo = AlertRule())); val g = f.nextGroup(); for (n in 1..30) { c.offer(ev(f.gift(f.users[3], SimFactory.FINGER_HEART, n, false, g))); c.wait(500) }; val first = c.cards.value.single().also { assertEquals(AlertKind.COMBO, it.kind) }.scene!!; c.offer(ev(f.gift(f.users[3], SimFactory.DONUT, 1, true))); assertEquals(first.id, c.cards.value.single { it.kind == AlertKind.COMBO }.scene!!.id)
         // A dear one is never small, also when TikTok says nothing. One that TikTok marks is not either, however cheap.
         fun scene(g: app.liverelay.core.sim.SimGift): GiftScene { val x = engine(); x.offer(ev(f.gift(f.users[0], g))); return x.cards.value.single().scene!! }
         assertFalse(scene(SimFactory.HAT.copy(animated = false)).small); assertTrue(scene(SimFactory.DONUT).small); assertFalse(scene(SimFactory.FINGER_HEART.copy(animated = true)).small)
@@ -117,15 +117,21 @@ class AlertTest {
         // Also when others are waiting.
         val e = engine(); places = 1; e.offer(ev(f.gift(f.users[0], SimFactory.HAND_HEART))); val length = e.cards.value.single().scene!!.length; e.offer(ev(f.gift(f.users[1], SimFactory.ROSE, 1, true))); e.wait(length / 100 * 100 + 2_900); assertEquals(listOf(f.users[0].nickname), e.names()); e.wait(200); assertEquals(listOf(f.users[1].nickname), e.names())
     }
-    @Test fun `the same gift is not made large all the time, a dearer one goes first`() {
+    @Test fun `independent gift animations preserve their own cooldown`() {
         val e = engine(); fun give(g: app.liverelay.core.sim.SimGift) { e.offer(ev(f.gift(f.users[0], g))) }; fun scene() = e.cards.value.single().scene!!
         give(SimFactory.HAND_HEART); val first = scene(); e.wait(500); give(SimFactory.HAND_HEART); assertSame(first, scene()); assertEquals(2, e.cards.value.single().gifts.single().count)
-        give(SimFactory.GALAXY); val dear = scene(); assertEquals(3, dear.tier); assertNotEquals(first.id, dear.id); e.wait(500); give(SimFactory.MONEY_GUN); assertSame(dear, scene(), "a cheaper one does not interrupt"); e.wait(2_500); give(SimFactory.MONEY_GUN); assertEquals(2, scene().tier, "afterwards it has its turn")
-        e.wait(2_500); give(SimFactory.HAND_HEART); assertEquals(2, scene().tier, "too soon after the last one"); e.wait(2_500); give(SimFactory.ROSE); e.wait(2_500); give(SimFactory.HAND_HEART); assertEquals(1, scene().tier); assertNotEquals(first.id, scene().id)
+        give(SimFactory.GALAXY); give(SimFactory.MONEY_GUN)
+        assertEquals(setOf(1, 2, 3), e.cards.value.map { it.scene!!.tier }.toSet())
+        e.wait(500); give(SimFactory.HAND_HEART)
+        assertSame(first, e.cards.value.single { it.scene!!.tier == 1 }.scene)
     }
-    @Test fun `an animation waits with its pop-up and is not repeated when that comes back`() {
-        val e = engine(); places = 0; e.offer(ev(f.gift(f.users[0], SimFactory.HAND_HEART))); e.offer(ev(f.gift(f.users[0], SimFactory.MONEY_GUN))); e.wait(4_000); assertTrue(e.cards.value.isEmpty()); places = 1; e.wait(100); assertEquals(2, e.cards.value.single().scene!!.tier); e.wait(1_000)
-        places = 0; e.wait(300); places = 1; e.wait(100); assertNull(e.cards.value.single().scene); assertEquals(2, e.cards.value.single().gifts.size); e.wait(3_100); assertTrue(e.cards.value.isEmpty())
+    @Test fun animationWaitsAndDoesNotRepeatOnReturn() {
+        val e = engine(); places = 0
+        e.offer(ev(f.gift(f.users[0], SimFactory.MONEY_GUN)))
+        e.wait(4_000); assertTrue(e.cards.value.isEmpty()); places = 1; e.wait(100)
+        assertEquals(2, e.cards.value.single().scene!!.tier); e.wait(1_000)
+        places = 0; e.wait(300); places = 1; e.wait(100)
+        assertNull(e.cards.value.single().scene); e.wait(3_100); assertTrue(e.cards.value.isEmpty())
         // Five in a row are a combo, which keeps its number; the gift is made large above it.
         val c = engine(withSounds.copy(combo = AlertRule())); repeat(5) { c.offer(ev(f.gift(f.users[3], SimFactory.HAND_HEART))); c.wait(300) }; c.cards.value.single().let { assertEquals(AlertKind.COMBO, it.kind); assertNotNull(it.scene) }
     }

@@ -413,60 +413,53 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         }
     }
 
-    /** Read only while the panel is open. Drain the event log in bounded batches, by stable local sequence. */
-    fun fullHistory(): Flow<List<ChatLine>> = chatFrom.flatMapLatest { source ->
+    // The compact feed is immediately available, including on the first open.
+    private data class Preview(val source: ScreenChat, val session: String, val rows: List<ChatLine>)
+    @Volatile private var preview: Preview? = null
+    fun historyPreview(view: ChatView): ChatPage {
+        val source = chatFrom.value
+        val lane = if (source === production.chat) production else simLane
+        val cached = preview?.takeIf { it.source === source && it.session == lane?.monitor?.state?.value?.sessionId }
+        return ChatPage(cached?.rows?.takeIf { it.lastOrNull()?.id == view.lines.lastOrNull()?.id && it.lastOrNull()?.gift == view.lines.lastOrNull()?.gift } ?: view.lines)
+    }
+
+    fun fullHistory() = history(ChatReader()).map { it.rows }
+
+    fun history(reader: ChatReader): Flow<ChatPage> = chatFrom.flatMapLatest { source ->
         val l = when (source) {
             production.chat -> production
             simLane?.chat -> simLane
             else -> null
         }
-        if (l == null) return@flatMapLatest if (source == null) emptyFlow() else trialHistory
+        if (source == null) return@flatMapLatest flowOf(ChatPage(emptyList()))
+        if (l == null) return@flatMapLatest trialHistory.map { ChatPage(it, arrivals = it.size.toLong()) }
         l.current().flatMapLatest { (id, live) ->
-            if (id == null || !live) return@flatMapLatest emptyFlow<List<ChatLine>>()
+            if (id == null || !live) return@flatMapLatest flowOf(ChatPage(emptyList()))
             flow {
                 val badges = ChatVips()
-                var seq = 0L
-                val lines = ArrayList<ChatLine>()
-                val gifts = HashMap<String, Int>()
-                var previousRoles: Triple<*, *, *>? = null
-                emit(emptyList<ChatLine>())
-                combine(l.store.revision, activeChatVips, guests, came) { _, vip, g, seen -> Triple(vip, g, seen) }.collect { roles ->
-                    val (active, currentGuests, currentCame) = roles
-                    var changed = roles != previousRoles
-                    previousRoles = roles
-                    do {
-                        val page = l.store.fullChatAfter(id, seq)
-                        seq = page.lastOrNull()?.first ?: seq
-                        val events = page.mapNotNull { (_, e) -> ScreenChat.historyLine(e)?.let { e to it } }
-                        for ((i, pair) in events.withIndex()) {
-                            val r = pair.second
-                            val key = r.gift?.key
-                            val index = key?.let { gifts[it] }
-                            val prior = index?.let { lines[it].gift }
-                            val grouped = events[i].first.gift?.groupId?.let { it != "0" && it.isNotBlank() } == true
-                            val restart = !grouped && prior != null && r.gift != null &&
-                                (r.gift.repeat < prior.repeat || prior.ended && !(r.gift.ended && r.gift.repeat == prior.repeat))
-                            if (index == null || restart) {
-                                if (key != null) gifts[key] = lines.size
-                                lines.add(r)
-                            } else if (r.gift!!.count >= lines[index].gift!!.count) {
-                                lines[index] = r.copy(id = lines[index].id)
-                            }
-                            changed = true
-                        }
-                        currentCoroutineContext().ensureActive()
-                    } while (page.size == 256)
-                    if (changed && lines.isNotEmpty()) {
-                        val mapped = if (l === production) badges.apply(lines, active) else lines
-                        val handles = currentGuests.mapTo(hashSetOf()) { it.handle.lowercase() }
-                        val ids = currentGuests.mapNotNullTo(hashSetOf()) { currentCame[it.handle]?.userId }
-                        emit(mapped.map { row -> row.copy(special = row.handle?.lowercase() in handles || row.userId in ids) })
+                val window = ChatHistory(l.store, id)
+                val pages = combine(l.store.revision.conflateRevisions(), reader.request) { _, _ -> Unit }
+                    .transform { if (window.update(reader)) emit(window.page()) }
+                val roles = combine(activeChatVips, guests, came) { active, list, seen ->
+                    Triple(active, list.mapTo(hashSetOf()) { it.handle.lowercase() },
+                        list.mapNotNullTo(hashSetOf()) { seen[it.handle]?.userId })
+                }.distinctUntilChanged()
+                combine(pages, roles) { page, (active, handles, ids) ->
+                    val mapped = if (l === production && active.isNotEmpty()) badges.apply(page.rows, active) else page.rows
+                    val rows = if (handles.isEmpty() && ids.isEmpty()) mapped else mapped.map { row ->
+                        row.copy(special = row.handle?.lowercase() in handles || row.userId in ids)
                     }
-                    delay(300)
-                }
+                    if (page.after == null) preview = Preview(l.chat, id, rows.takeLast(32))
+                    page.copy(rows = rows)
+                }.collect { emit(it) }
             }
         }
     }.flowOn(Dispatchers.IO)
+
+    // Coalesce database writes, but never delay a user request for a page.
+    private fun Flow<Long>.conflateRevisions() = flow {
+        collect { emit(it); delay(250) }
+    }
 
     fun chatStats() = production.chat.summary()
     fun chatSkipped() = production.chat.skipped()
@@ -545,6 +538,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         }
     }
     private val chatVips = ChatVips()
+    /** Latest compact rows and the LIVE counters. */
     val chat: StateFlow<ChatView?> = chatFrom.flatMapLatest { source ->
         if (source !== production.chat) source?.view ?: flowOf(null)
         else combine(source.view, activeChatVips, guests, came) { view, active, list, known ->
@@ -554,6 +548,11 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
             view.copy(lines = lines)
         }
     }.stateIn(bg, SharingStarted.Eagerly, null)
+    // Counter changes belong to the bar. Keep them out of the Android card surface.
+    val compactChat = chat.map { view ->
+        view?.let { ChatView(if (it.folded) emptyList() else it.lines.takeLast(2), folded = it.folded) }
+    }.distinctUntilChanged()
+
     /** The streamer taps the bar: the comments fold into it, only on this phone. */
     fun foldChat(on: Boolean) { chatFrom.value?.fold(on) }
     fun saveChat(f: (ChatConfig) -> ChatConfig) = saveSettings {

@@ -85,10 +85,12 @@ private val BOLD = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = 
     val press by rememberUpdatedState(tap); val pull by rememberUpdatedState(drag); val drop by rememberUpdatedState(dropped)
     val open = panel != 0f
     val app = LocalApp.current
-    val scroll = if (open) androidx.compose.foundation.lazy.rememberLazyListState() else null
-    val rows = if (open) remember(app) { app.fullHistory() }.collectAsState(initial = v.lines).value else emptyList()
     val content: @Composable () -> Unit = {
-        HistoryRows(rows, kotlin.math.abs(panel), scroll!!)
+        val reader = remember(app) { ChatReader() }
+        val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
+        val preview = remember(app) { app.historyPreview(v) }
+        val page by remember(app, reader) { app.history(reader) }.collectAsState(initial = preview)
+        HistoryRows(page.rows, kotlin.math.abs(panel), scroll, reader, page)
     }
     val controls = Modifier.then(if (tap == null) Modifier else Modifier.clickable(onClickLabel = say) { press?.invoke() })
         .then(if (drag == null) Modifier else Modifier.pointerInput(Unit) {
@@ -120,32 +122,62 @@ private val BOLD = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = 
     }
 }
 
-@Composable internal fun HistoryRows(rows: List<ChatLine>, height: Float, scroll: androidx.compose.foundation.lazy.LazyListState) {
+@Composable internal fun HistoryRows(rows: List<ChatLine>, height: Float, scroll: androidx.compose.foundation.lazy.LazyListState,
+    reader: ChatReader? = null, page: ChatPage? = null) {
     // Index zero is the bottom. While reading older rows, Compose anchors by event ID.
     val newest = rows.lastOrNull()?.id
     val previous = remember(scroll) { arrayOf(newest) }
-    var read by remember(scroll) { mutableIntStateOf(rows.size) }
+    val arrivals = page?.arrivals ?: rows.size.toLong()
+    var read by remember(scroll) { mutableLongStateOf(arrivals) }
+    val previousJump = remember(scroll) { intArrayOf(0) }
     val bottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset == 0 } }
     val moving = scroll.isScrollInProgress
+    val atLive = bottom && page?.after == null
     SideEffect {
-        if (bottom && !moving) {
-            if (previous[0] != newest) scroll.requestScrollToItem(0)
-            read = rows.size
+        val jumped = page != null && previousJump[0] != page.jump
+        reader?.follow(jumped || atLive && !moving)
+        if (jumped || atLive && !moving) {
+            if (jumped || previous[0] != newest) scroll.requestScrollToItem(0)
+            read = arrivals
         }
+        previousJump[0] = page?.jump ?: 0
         previous[0] = newest
     }
-    val pending = (rows.size - read).coerceAtLeast(0)
+    if (page != null && reader != null) {
+        LaunchedEffect(scroll, page.before, page.after, rows.size, newest) {
+            snapshotFlow {
+                val layout = scroll.layoutInfo
+                val visible = layout.visibleItemsInfo
+                val first = visible.firstOrNull()
+                val last = visible.lastOrNull()
+                // Wait for LazyColumn to anchor the new list before requesting another page.
+                when {
+                    first == null || last == null || layout.totalItemsCount != rows.size ||
+                        rows.getOrNull(rows.lastIndex - first.index)?.id != first.key -> 0
+                    page.after != null && first.index < 16 -> 1
+                    page.before != null && last.index >= rows.size - 16 -> -1
+                    else -> 0
+                }
+            }.collect { direction ->
+                if (direction < 0) reader.older(page)
+                if (direction > 0) reader.newer(page)
+            }
+        }
+    }
+    val pending = (arrivals - read).coerceAtLeast(0)
     Box(Modifier.fillMaxWidth().height(height.dp)) {
         LazyColumn(Modifier.fillMaxSize(), state = scroll, reverseLayout = true,
             contentPadding = PaddingValues(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Bottom)) {
             items(rows.asReversed(), key = { it.id }) { Bubble(it, .08f, Modifier.fillMaxWidth(), history = true) }
         }
-        if (!bottom) {
+        if (!atLive) {
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
                 .clear(16.dp, .89f, Color(0xFF8FC4FF)).gleam(16.dp)
-                .clickable(onClickLabel = "Jump to latest") { scroll.requestScrollToItem(0) }
+                .clickable(onClickLabel = "Jump to latest") {
+                    if (page?.after != null) reader?.latest() else scroll.requestScrollToItem(0)
+                }
                 .padding(horizontal = 14.dp, vertical = 8.dp)) {
-                Clearly(if (pending > 0) "↓ ${Fmt.n(pending.toLong())} new" else "↓ Latest",
+                Clearly(if (pending > 0) "↓ ${Fmt.n(pending)} new" else "↓ Latest",
                     style = BOLD.copy(fontSize = 12.sp), edge = 1.4.dp)
             }
         }
@@ -246,27 +278,29 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
     if (c.stickers.isNotEmpty()) Stickers(c.stickers, if (c.stickers.size == 1) 64 else 40, 6, Modifier.padding(start = 4.dp, top = 3.dp)) }
 
 @Composable private fun Bubble(l: ChatLine, smoke: Float, modifier: Modifier, history: Boolean = false) {
-    val measurer = rememberTextMeasurer()
+    val candidates = remember(l.badges, l.moderator, l.vip, l.special) { l.roles }
+    val measurer = if (candidates.isEmpty()) null else rememberTextMeasurer()
     val density = LocalDensity.current
     val labelStyle = LocalTextStyle.current.merge(BOLD).copy(fontSize = 9.sp, lineHeight = 11.sp,
         fontWeight = FontWeight.ExtraBold, letterSpacing = 0.15.sp)
-    val candidates = l.roles
     val ink = candidates.firstOrNull()?.tint ?: Ink.soft
-    val labels = candidates.associateWith { role ->
+    val labels = remember(candidates, l.badges.fanLevel) { candidates.associateWith { role ->
         when (role) {
             ChatRole.GUEST -> "SPECIAL GUEST"
             ChatRole.SUPER -> "SUPER FAN"
             ChatRole.FAN -> "KAI ${l.badges.fanLevel}"
             else -> role.name
         }
-    }
-    val widths = labels.mapValues { (_, label) ->
-        measurer.measure(label, style = labelStyle, softWrap = false).size.width + with(density) { 10.dp.roundToPx() }
+    } }
+    val widths = remember(labels, measurer, labelStyle, density) {
+        labels.mapValues { (_, label) ->
+            measurer!!.measure(label, style = labelStyle, softWrap = false).size.width + with(density) { 10.dp.roundToPx() }
+        }
     }
     // Reserve avatar, padding, gaps and stickers before fitting the second pill.
     val roles = if (candidates.size < 2) candidates else {
         val available = with(density) { (ChatGeometry.WIDTH - ChatGeometry.EDGE - 41 - l.stickers.size * 25).dp.toPx() }
-        val nameWidth = measurer.measure(l.name, style = LocalTextStyle.current.merge(BOLD).copy(fontWeight = FontWeight.ExtraBold), softWrap = false).size.width
+        val nameWidth = measurer!!.measure(l.name, style = LocalTextStyle.current.merge(BOLD).copy(fontWeight = FontWeight.ExtraBold), softWrap = false).size.width
         var used = nameWidth.toFloat()
         candidates.filterIndexed { index, role ->
             val need = widths.getValue(role) + with(density) { 4.sp.toPx() }

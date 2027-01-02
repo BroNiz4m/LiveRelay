@@ -77,7 +77,7 @@ enum class SetPart(val label: String, val icon: ImageVector, val hue: Int) { SOU
     else Column(card.padding(11.dp), Arrangement.spacedBy(9.dp)) { sign(Modifier.fillMaxWidth().height(92.dp)); Row(verticalAlignment = Alignment.Top) { words(Modifier.weight(1f)); Sw(on, change, Modifier.padding(start = 6.dp), about = k.label) }; if (!quiet) { Spacer(Modifier.weight(1f)); sound() } } }
 
 private val PLAIN = listOf(AlertKind.FOLLOW to "Somebody follows", AlertKind.GIFT to "Every gift", AlertKind.BIG_GIFT to "", AlertKind.SUBSCRIBE to "Somebody subscribes", AlertKind.SUPER_FAN to "A new Super Fan")
-private val SPECIAL = listOf(AlertKind.COMBO to "5 or more gifts in a row", AlertKind.TOP to "Two knights fight for Top 1, 2 and 3", AlertKind.TAPPER to "A new first place, from 500 taps", AlertKind.TAPS to "Each viewer, from 500 taps on", AlertKind.GOAL to "Almost there, and reached",
+private val SPECIAL = listOf(AlertKind.COMBO to "5 of the same gift from one viewer", AlertKind.TOP to "Two knights fight for Top 1, 2 and 3", AlertKind.TAPPER to "A new first place, from 500 taps", AlertKind.TAPS to "Each viewer, from 500 taps on", AlertKind.GOAL to "Almost there, and reached",
     AlertKind.GUEST to "Your own list, with confetti", AlertKind.SUPER_HERE to "Every time they come", AlertKind.MOD_HERE to "With a shield", AlertKind.FAN_HERE to "With their level", AlertKind.PLAYER to "Who plays next")
 
 /** The cards of [all], and the window in which the sound of one of them is chosen. */

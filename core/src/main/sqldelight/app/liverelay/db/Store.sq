@@ -350,6 +350,13 @@ SELECT * FROM event WHERE session_id = ? AND type IN ? ORDER BY server_time DESC
 commentBodies:
 SELECT body FROM event WHERE session_id = ? AND type = 'CHAT' AND server_time <= ? ORDER BY server_time DESC, seq DESC LIMIT ? OFFSET ?;
 -- By seq, not by the index: only the few newest rows are read each time.
+fullChatBefore:
+SELECT seq, body FROM event WHERE seq < ? AND seq >= ? AND +session_id = ? AND +type IN ('CHAT', 'GIFT') ORDER BY seq DESC LIMIT ?;
+
+-- Short or sparse sessions: use the session/type index instead of walking through unrelated recordings.
+earlierChat:
+SELECT seq, body FROM event WHERE session_id = ? AND type IN ('CHAT', 'GIFT') AND seq < ? ORDER BY seq + 0 DESC LIMIT ?;
+
 fullChatAfter:
 SELECT seq, body FROM event WHERE seq > ? AND +session_id = ? AND +type IN ('CHAT', 'GIFT') ORDER BY seq LIMIT ?;
 

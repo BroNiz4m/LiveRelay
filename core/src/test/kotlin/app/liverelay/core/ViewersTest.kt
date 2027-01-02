@@ -164,17 +164,36 @@ class ViewersTest {
         crowd = 2; now += 61_000; assertEquals(0, likes(19_200)!!.others, "never fewer than nobody")
     }
 
+    @Test fun independentGiftCombos() {
+        val engine = AlertEngine(AlertConfig(), { 1000000L })
+        fun send(who: Int, gift: SimGift) = engine.offer(ev(f.gift(u[who], gift, 1, true)))
+        send(1, SimFactory.DONUT)
+        repeat(4) { send(1, SimFactory.ROSE) }
+        send(2, SimFactory.ROSE)
+        assertEquals(listOf(1L, 1L, 4L), engine.cards.value.map { it.gifts.single().count }.sorted())
+        assertTrue(engine.cards.value.all { it.kind == AlertKind.GIFT })
+        send(1, SimFactory.ROSE)
+        val combo = engine.cards.value.single { it.kind == AlertKind.COMBO }
+        assertEquals("Rose", combo.gifts.single().name)
+        assertEquals(5L, combo.count)
+        assertEquals(3, engine.cards.value.size)
+    }
+
     @Test fun `gifts in a row become a combo that ends by itself`() {
         var now = 1_000_000L; val e = AlertEngine(AlertConfig(gift = AlertRule(sound = "file:g"), combo = AlertRule(sound = "file:c")), { now }); fun wait(ms: Long) = repeat((ms / 100).toInt()) { now += 100; e.tick() }
         fun one(who: Int, g: SimGift = SimFactory.ROSE) = e.offer(ev(f.gift(u[who], g, 1, true)))
         fun card() = e.cards.value.singleOrNull()
         repeat(4) { one(1); wait(8_000) }; assertNull(card(), "eight seconds apart: every gift has come and gone"); one(1); assertEquals(AlertKind.COMBO to 5L, card()?.let { it.kind to it.count }); assertEquals(now + 20_000, card()!!.until)
-        wait(19_000); one(1, SimFactory.FINGER_HEART); assertEquals(6L to listOf(5L, 1L), card()?.let { c -> c.count to c.gifts.map { it.coins!!.toLong() } }, "another gift of the same person"); wait(19_900); assertNotNull(card()); wait(200); assertNull(card()); one(1); assertEquals(AlertKind.GIFT, card()?.kind, "begins again"); wait(6_000)
+        wait(19_000); one(1, SimFactory.FINGER_HEART)
+        assertEquals(2, e.cards.value.size)
+        assertEquals(5L, e.cards.value.single { it.kind == AlertKind.COMBO }.count)
+        wait(1_100); assertEquals(AlertKind.GIFT, card()?.kind, "another gift cannot extend the Rose timer")
+        wait(19_000); assertNull(card()); one(1); assertEquals(AlertKind.GIFT, card()?.kind, "begins again"); wait(6_000)
         // A streak counts with its number, and only what is new of it.
         for (n in 1..60) e.offer(ev(f.gift(u[3], SimFactory.ROSE, n, n == 60, 77))); assertEquals(60, card()?.count); assertEquals(60, card()?.gifts?.single()?.count)
         // A big gift is worth a pop-up of its own beside it, and does not end it.
-        one(3, SimFactory.LION); assertEquals(setOf(AlertKind.COMBO to 61L, AlertKind.BIG_GIFT to 0L), e.cards.value.map { it.kind to it.count }.toSet()); wait(25_000)
-        one(4, SimFactory.LION); repeat(9) { one(4) }; assertEquals(AlertKind.BIG_GIFT, card()?.kind, "nor is it hidden by one"); wait(30_000)
+        one(3, SimFactory.LION); assertEquals(setOf(AlertKind.COMBO to 60L, AlertKind.BIG_GIFT to 0L), e.cards.value.map { it.kind to it.count }.toSet()); wait(25_000)
+        one(4, SimFactory.LION); repeat(9) { one(4) }; assertEquals(setOf(AlertKind.BIG_GIFT, AlertKind.COMBO), e.cards.value.map { it.kind }.toSet()); wait(30_000)
         val sounds = generateSequence { e.nextSound() }.map { it.kind }.toList(); assertTrue(AlertKind.COMBO !in sounds, "sounds do not wait for ever")
         repeat(5) { one(6) }; assertEquals(listOf(AlertKind.GIFT, AlertKind.COMBO), generateSequence { e.nextSound() }.map { it.kind }.toList()); e.offer(ev(f.gift(u[6], SimFactory.ROSE, 1, true)), live = false); assertEquals(5, card()?.count, "never by recovered gifts")
         e.configure(AlertConfig(combo = AlertRule(enabled = false))); wait(30_000); repeat(9) { one(9) }; assertEquals(AlertKind.GIFT to 9L, card()?.let { it.kind to it.gifts.single().count })

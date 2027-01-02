@@ -130,7 +130,7 @@ enum class AlertOutcome { PLAYED, SHOWN, SUPPRESSED_DISABLED, SUPPRESSED_COOLDOW
  *
  * Every person gets a pop-up and a sound of their own, and no sound twice: a gift streak is one pop-up whose number
  * rises and one sound at its first gift. When more people come than there are places, they take turns. From
- * [COMBO_FROM] gifts in a row on, whatever they are, the pop-up of the gifts becomes a combo until [comboMs] pass without another one.
+ * [COMBO_FROM] copies of the same gift from the same sender on, the pop-up of the gifts becomes a combo until [comboMs] pass without another one.
  */
 class AlertEngine(
     private var config: AlertConfig, private val clock: () -> Long = System::currentTimeMillis, private val slots: () -> Int = { 3 }, private val comboMs: Long = COMBO_MS,
@@ -157,7 +157,7 @@ class AlertEngine(
         fun card() = AlertCard(id, kind, name, avatar, gifts.values.sortedByDescending { it.value ?: 0L }, others, joined = joined, level = level, reached = reached,
             count = if (kind == AlertKind.COMBO) count else 0, until = if (kind == AlertKind.COMBO) until else 0, lasts = if (kind == AlertKind.COMBO) lasts else 0, scene = scene, show = show, queue = queue)
     }
-    /** Gifts of one person in a row, whether or not anything of it is on the screen. */
+    /** One gift type from one person, whether or not anything of it is on the screen. */
     private class Run { var count = 0L; var value = 0L; var last = 0L }
     private val runs = HashMap<String, Run>()
     private val entries = LinkedHashMap<String, Entry>()
@@ -225,7 +225,7 @@ class AlertEngine(
      */
     @Synchronized override fun free(kind: AlertKind, who: String?): Boolean { val now = clock(); if (!shows(kind)) return true
         return entries.values.none { it.solo } && now >= rested && quiet() && slots() > 0 && entries.values.none { it.up && it.kind == AlertKind.GUEST } &&
-            listOf("g:$who", "b:$who").mapNotNull { entries[it] }.all { !it.popup || if (it.up) now - it.from >= Show.GIFT_FIRST else now - it.arrived > Show.GIFT_WAITS } }
+            entries.values.all { it.gifts.isEmpty() || !it.id.endsWith(":$who") || !it.popup || if (it.up) now - it.from >= Show.GIFT_FIRST else now - it.arrived > Show.GIFT_WAITS } }
     /** A fight for a place, a race of the tappers, a like goal. While one that is alone runs nothing else is up. */
     @Synchronized fun play(s: Show, roomId: String, eventKey: String? = null) = special(s.kind, s.slot, s.who?.name.orEmpty(), s.who?.avatar, roomId, eventKey) { it.show = s }
     /** The last picture of it has been shown. */
@@ -271,24 +271,22 @@ class AlertEngine(
         val known = streaks[key]?.takeUnless { g.groupId == null && (n < it.count || it.ended && !(g.repeatEnd && n == it.count)) }
         // The end marker repeats the last count, often seconds later. It must not bring the pop-up back.
         if (known != null && n <= known.count) { known.ended = known.ended || g.repeatEnd; return }
-        val s = known ?: Streak().also { streaks[key] = it }; val run = run(e, n - s.count, g.coins, now)
+        val s = known ?: Streak().also { streaks[key] = it }; val run = e.user?.let { run("${g.id}:${it.id}", n - s.count, g.coins, now) }
         s.count = n; s.ended = g.repeatEnd
-        // One gift that is big by itself is worth more than a number, so it gets its own pop-up beside a combo.
-        val huge = config.bigGift.enabled && (g.coins ?: 0).toLong() * g.sendSize >= config.bigGiftCoins; val who = e.user?.id ?: key; val place = if (huge && entries["g:$who"]?.kind == AlertKind.COMBO) "b" else "g"
-        val c = entries["$place:$who"]; val combo = place == "g" && !huge && c?.huge != true && config.combo.enabled && run != null && run.count >= COMBO_FROM && run.value >= config.minGiftCoins; val more = n - s.told; val lineId = g.id
+        // Keep the sender suffix for animations that wait for this person.
+        val huge = config.bigGift.enabled && (g.coins ?: 0).toLong() * g.sendSize >= config.bigGiftCoins; val who = e.user?.id ?: key; val place = "g:${g.id}"
+        val c = entries["$place:$who"]; val combo = !huge && c?.huge != true && config.combo.enabled && run != null && run.count >= COMBO_FROM && run.value >= config.minGiftCoins; val more = n - s.told; val lineId = g.id
         val total = g.coins?.let { it.toLong() * (more + (c?.gifts?.get(lineId)?.count ?: (n - more))) }
         fun drop(why: String) { if (!s.logged) { s.logged = true; onOutcome(AlertKind.GIFT, e.key, AlertOutcome.SUPPRESSED_DISABLED, why) } }
         if (!config.enabled) return drop("")
         if (c == null && !combo && total != null && total < config.minGiftCoins) return drop("below minimum value")
-        val everything = (c?.gifts?.values?.sumOf { if (it.id == lineId) 0L else it.value ?: 0L } ?: 0L) + (total ?: 0L)
-        val big = config.bigGift.enabled && everything >= config.bigGiftCoins
+        val big = config.bigGift.enabled && (total ?: 0L) >= config.bigGiftCoins
         val own = g.name?.let { name -> config.giftRules.firstOrNull { it.giftName.equals(name, ignoreCase = true) } }
         val rule = own?.rule ?: if (big) config.bigGift else config.gift
         if (own == null && !rule.enabled && c == null && !combo) return drop("")
         s.told = n
         val x = c ?: entry(e, AlertKind.GIFT, place, rule.popup && (rule.enabled || own != null), key); x.huge = x.huge || huge
         if (combo) { x.kind = AlertKind.COMBO; x.count = run!!.count; x.until = now + comboMs; x.lasts = comboMs; if (config.combo.popup) x.popup = true } else if (big) x.kind = AlertKind.BIG_GIFT; if (rule.popup && !combo) x.popup = true
-        if (place == "b") entries["g:$who"]?.let { it.count = run!!.count; it.until = now + comboMs; it.lastAt = now }
         x.lastAt = now; x.gifts[lineId] = GiftLine(lineId, g.name ?: "Gift ${g.id}", g.icon ?: x.gifts[lineId]?.icon, x.gifts[lineId]?.let { it.count + more } ?: n, g.coins)
         // In a combo the picture stands there already and grows with it.
         if (config.popup.enabled && config.popup.animate) scene(x, GiftScene(order++, lineId, g.icon, g.coins, g.name, !g.animated && (g.coins ?: 0).toLong() * g.sendSize < GiftScene.DEAR), now)
@@ -299,8 +297,14 @@ class AlertEngine(
     private fun scene(x: Entry, s: GiftScene, now: Long) { if (x.kind == AlertKind.COMBO && s.tier < 2) return; val old = x.scene?.takeIf { !x.up || now < x.sceneEnds }
         if (old != null && s.tier <= old.tier || x.scenes[s.giftId]?.let { s.small || now - it < GiftScene.AGAIN } == true) return
         x.scenes[s.giftId] = now; x.scene = s; if (x.up) x.sceneEnds = now + s.length }
-    private fun run(e: CanonicalEvent, more: Long, coins: Int?, now: Long): Run? { val id = e.user?.id ?: return null; if (runs.size > 300) runs.values.removeAll { now - it.last > comboMs }
-        val r = runs[id]?.takeIf { now - it.last <= comboMs } ?: Run().also { runs[id] = it }; r.count += more; r.value += more * (coins ?: 0); r.last = now; return r }
+    private fun run(id: String, more: Long, coins: Int?, now: Long): Run {
+        if (runs.size > 300) runs.values.removeAll { now - it.last > comboMs }
+        val r = runs[id]?.takeIf { now - it.last <= comboMs } ?: Run().also { runs[id] = it }
+        r.count += more
+        r.value += more * (coins ?: 0)
+        r.last = now
+        return r
+    }
 
     private fun entry(e: CanonicalEvent, kind: AlertKind, prefix: String, popup: Boolean, fallback: String = e.key): Entry {
         val name = e.user?.nickname?.takeIf { it.isNotBlank() } ?: e.user?.handle ?: "Someone"

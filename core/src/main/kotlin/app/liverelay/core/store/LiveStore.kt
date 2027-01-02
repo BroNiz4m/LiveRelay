@@ -485,6 +485,18 @@ class LiveStore(
             page.mapTo(this) { LiveJson.decodeFromString(CanonicalEvent.serializer(), it) }; if (page.size < want) break
         }
     }
+    internal fun chatHead() = lock.withLock { q.lastEventSeq().executeAsOne().MAX ?: 0L }
+
+    internal fun fullChatBefore(sessionId: String, seq: Long, limit: Long): List<Pair<Long, CanonicalEvent>> {
+        val floor = (seq - 4096).coerceAtLeast(1)
+        val rows = lock.withLock {
+            val recent = q.fullChatBefore(seq, floor, sessionId, limit) { n, body -> n to body }.executeAsList()
+            if (floor == 1L || recent.size.toLong() == limit) recent else
+                recent + q.earlierChat(sessionId, floor, limit - recent.size) { n, body -> n to body }.executeAsList()
+        }
+        return rows.map { (n, body) -> n to LiveJson.decodeFromString(CanonicalEvent.serializer(), body) }
+    }
+
     /** Comments stored after [seq], oldest first, for whoever follows the chat. */
     fun fullChatAfter(sessionId: String, seq: Long, limit: Long = 256): List<Pair<Long, CanonicalEvent>> =
         lock.withLock { q.fullChatAfter(seq, sessionId, limit).executeAsList() }
