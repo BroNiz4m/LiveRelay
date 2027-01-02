@@ -33,6 +33,7 @@ import app.liverelay.core.donations.*
 import app.liverelay.core.players.ChatIds
 import app.liverelay.core.players.Vips
 import app.liverelay.db.Donation
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -79,24 +80,72 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
         Number(Donations.money(rm, Donations.RM), 42, Modifier.fillMaxWidth(), C.text); if (rest.isNotEmpty()) Text("and " + rest.joinToString(" and ") { (c, n) -> Donations.money(n, c) }, color = soft, style = small)
         Row(Modifier.padding(top = 9.dp), Arrangement.spacedBy(26.dp)) { Column { Number(Fmt.n(p.count), 20, color = C.text); Text(if (p.count == 1) "donation" else "donations", color = soft, style = small) }; p.largest?.let { l -> Column(Modifier.weight(1f)) { Number(l.money, 20, Modifier.fillMaxWidth(), C.text); Text("largest, ${l.name}", color = soft, style = small, maxLines = 1, overflow = TextOverflow.Ellipsis) } } } } }
 
-@Composable private fun Given(p: DonationPage, total: Boolean, side: Dp, open: (Donation) -> Unit) { val whole: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }; val s = rememberLazyGridState(); val newest = (p.live.firstOrNull() ?: p.outside.firstOrNull())?.key; LaunchedEffect(newest) { if (s.firstVisibleItemIndex <= 2) s.animateScrollToItem(0) }
+@Composable private fun Given(p: DonationPage, total: Boolean, side: Dp, open: (Donation) -> Unit) { val whole: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }; val s = rememberLazyGridState(); val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    val live = p.live.filter { it.test == 0L }
+    val outside = p.outside.filter { it.test == 0L }
+    val tests = (p.live + p.outside).filter { it.test != 0L }.distinctBy { it.key }.sortedByDescending { it.at }
+    var expanded by remember(p.sessionId) { mutableStateOf(false) }
+    var pending by remember(p.sessionId) { mutableStateOf<Set<String>?>(null) }
+    pending?.let { keys ->
+        Ask("Clear test donations?", "Remove ${keys.size} marked tests from this list on this device? Real donations will stay. This cannot be undone.",
+            "Clear tests", true, { pending = null }) {
+            scope.launch {
+                val removed = withContext(Dispatchers.IO) { app.production.store.clearDonationTests(keys) }
+                app.notice.value = Notice("Test donations removed: $removed")
+            }
+        }
+    }
+    val newest = (live.firstOrNull() ?: outside.firstOrNull())?.key; LaunchedEffect(newest) { if (s.firstVisibleItemIndex <= 2) s.animateScrollToItem(0) }
     Box(Modifier.fillMaxSize()) { LazyVerticalGrid(GridCells.Adaptive(if (LocalHost.current.isPhone) 320.dp else 264.dp), Modifier.fillMaxSize(), s, PaddingValues(start = side, end = edge, top = 2.dp, bottom = 20.dp + LocalNavSpace.current), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (total) item(key = "total", span = whole) { Total(p) }
-        if (p.live.isEmpty()) item(key = "none", span = whole) { Empty(if (p.sessionId == null) "No LIVE right now" else "No donations in this LIVE", if (p.sessionId == null) "Past LIVEs are in Sessions." else "A donation through Sociabuzz appears here and on the screen of the LIVE.", icon = Icons.Heart) } else items(p.live.size, key = { "l" + p.live[it].key }) { DonationTile(p.live[it], p.live[it].key == p.largest?.key && p.count > 1, false, open) }
-        if (p.outside.isNotEmpty()) { item(key = "outside", span = whole) { Head("Not during a LIVE", Icons.History, Hue.BLUE, Modifier.padding(top = 8.dp)) { Muted(Fmt.n(p.outside.size)) } }; items(minOf(p.outside.size, 200), key = { "o" + p.outside[it].key }) { DonationTile(p.outside[it], false, true, open) } } }
+        if (live.isEmpty()) item(key = "none", span = whole) {
+            Empty(if (p.sessionId == null) "No LIVE right now" else "No donations in this LIVE",
+                if (p.sessionId == null) "Past LIVEs are in Sessions." else "Donations appear here during your LIVE.", icon = Icons.Heart)
+        } else items(live.size, key = { "l" + live[it].key }) { DonationTile(live[it], live[it].key == p.largest?.key && p.count > 1, false, open) }
+        if (tests.isNotEmpty()) {
+            item(key = "tests", span = whole) {
+                Panel(gap = 6.dp) {
+                    Row(Modifier.fillMaxWidth().actionable { expanded = !expanded }.heightIn(min = 44.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Test donations (${tests.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text(if (expanded) "Hide" else "Show", color = C.link, style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (expanded) {
+                        Muted("Excluded from totals. Clearing tests only affects this device.")
+                        Btn("Clear test donations", { pending = tests.map { it.key }.toSet() }, danger = true, icon = Icons.Delete)
+                    }
+                }
+            }
+            if (expanded) items(tests.size, key = { "t" + tests[it].key }) { DonationTile(tests[it], false, true, open) }
+        }
+        if (outside.isNotEmpty()) {
+            item(key = "outside", span = whole) { Head("Not during a LIVE", Icons.History, Hue.BLUE, Modifier.padding(top = 8.dp)) { Muted(Fmt.n(outside.size)) } }
+            items(outside.size, key = { "o" + outside[it].key }) { DonationTile(outside[it], false, true, open) }
+        }
+    }
         LocalBar.current(s, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) }
 }
 
 /** One donation: who, how much, and what they said. */
 @Composable private fun DonationTile(d: Donation, largest: Boolean, day: Boolean, open: (Donation) -> Unit) { val shape = RoundedCornerShape(cardRadius); val test = d.test != 0L; val quiet = d.message.isEmpty()
-    // Where the name would have no room left the amount goes below it.
-    val low = LocalHost.current.isPhone && (quiet || LocalDensity.current.fontScale > 1.12f)
+    var menu by remember(d.key) { mutableStateOf(false) }
+    var deleting by remember(d.key, d.test) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    if (deleting) ConfirmDonationRemoval(d, scope, { deleting = false }) {}
     Column(Modifier.fillMaxWidth().glass(cardRadius).clip(shape).then(if (largest) Modifier.border(1.5.dp, C.gold.copy(alpha = 0.7f), shape) else Modifier).actionable(onClickLabel = "Details") { open(d) }.padding(13.dp), Arrangement.spacedBy(9.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { UiAvatar(d.name, null, 40)
-            Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Text(d.name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis); if (largest) Icon(Icons.Crown, "The largest", Modifier.size(16.dp), tint = C.gold); DetailsArrow(true) }
+            Column(Modifier.weight(1f)) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Text(d.name, Modifier.weight(1f, false), style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis); if (largest) Icon(Icons.Crown, "The largest", Modifier.size(16.dp), tint = C.gold) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) { Muted(if (day) Fmt.date(d.at) else Fmt.clock(d.at)); Kind(d); if (test) Text("Test", color = C.info, style = MaterialTheme.typography.labelSmall) } }
-            if (!low) { Number(d.money, 21, Modifier.widthIn(max = 150.dp), if (test) C.muted else C.link, TextAlign.End); if (quiet) { ToPlayers(d); Replay(d, d.sent.any { it.isVideo }, round = true) } } }
-        if (low) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Number(d.money, 21, Modifier.weight(1f), if (test) C.muted else C.link); if (quiet) { ToPlayers(d); Replay(d, d.sent.any { it.isVideo }, round = true) } }
+            Box {
+                IconBtn(Icons.MoreVert, "Donation options") { menu = true }
+                Menu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("View details") }, onClick = { menu = false; open(d) })
+                    DropdownMenuItem(text = { Text("Delete this donation", color = C.error) }, onClick = { menu = false; deleting = true })
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Number(d.money, 21, Modifier.weight(1f), if (test) C.muted else C.link); if (quiet) { ToPlayers(d); Replay(d, d.sent.any { it.isVideo }, round = true) } }
         if (!quiet) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { Bubble(Modifier.weight(1f)) { Text(d.message, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp), maxLines = 3, overflow = TextOverflow.Ellipsis) }; ToPlayers(d); Replay(d, d.sent.any { it.isVideo }, round = true) } } }
 
 /** What came with a donation. */
@@ -113,11 +162,32 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
     if (list.waiting.any { Vips.key(it.game_id) == Vips.key(id.gameId) }) Icon(Icons.CheckCircle, "On the player list", Modifier.padding(horizontal = 12.dp).size(22.dp), tint = C.link)
     else IconBtn(Icons.SportsEsports, "Put ${d.name} on the player list, ID ${id.gameId}") { app.addPlayers(listOf(id.asPlayer)); app.notice.value = Notice("${id.name.ifEmpty { "ID ${id.gameId}" }} is on the player list") } }
 
+@Composable private fun ConfirmDonationRemoval(d: Donation, scope: CoroutineScope, dismiss: () -> Unit, close: () -> Unit) {
+    val app = LocalApp.current
+        Ask(if (d.test != 0L) "Delete this test?" else "Delete this real donation?",
+            "${d.name} · ${d.money} · ${Fmt.date(d.at)}\n\nDelete on this device only? This cannot be undone.",
+            "Delete", true, dismiss) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { app.production.store.deleteDonation(d) }
+                app.notice.value = Notice(if (ok) "Donation deleted on this device" else "Donation changed. Check it again.", !ok)
+                close()
+            }
+        }
+}
+
 @Composable private fun DonationDetails(d: Donation, close: () -> Unit) { val app = LocalApp.current; val scope = rememberCoroutineScope()
     val host = LocalHost.current; val clip = d.sent.firstOrNull { it.isVideo }; val voice = d.sent.firstOrNull { !it.isVideo }
+    var deleting by remember(d.key, d.test) { mutableStateOf(false) }
+    if (deleting) {
+        ConfirmDonationRemoval(d, scope, { deleting = false }, close)
+        return
+    }
     Sheet(d.name, close, { Replay(d, clip != null, true) }, { Btn("Close", close) }) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(d.money, color = C.link, style = MaterialTheme.typography.headlineSmall); if (d.message.isNotEmpty()) SelectionContainer { Text(d.message, style = MaterialTheme.typography.bodyLarge) }; Muted(Fmt.date(d.at)); if (clip != null) TextBtn("Open the video on this " + if (host.isPhone) "phone" else "computer", { host.openLink(clip.url) }, more = true) else if (voice != null) TextBtn("Listen in the browser", { host.openLink(voice.url) }, more = true); Line()
-        Toggle("This was a test", "Tests are never counted.", d.test != 0L) { on -> scope.launch(Dispatchers.IO) { app.production.store.setDonationTest(d.key, on) } } } } }
+        Toggle("This was a test", "Tests are never counted.", d.test != 0L) { on -> scope.launch(Dispatchers.IO) { app.production.store.setDonationTest(d.key, on) } }
+        Btn("Delete this donation", { deleting = true }, danger = true, icon = Icons.Delete)
+    } }
+}
 
 @Composable private fun TopDonors(p: DonationPage, start: Dp, end: Dp, faces: Boolean = false) = Listing(Modifier.fillMaxSize()) {
     /** Bars only compare what is in the same currency. */

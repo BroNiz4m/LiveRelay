@@ -124,7 +124,10 @@ private val chips = Arrangement.spacedBy(8.dp)
         }
         if (peers.isNotEmpty()) Panel(padding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) { Head(if (host.isPhone) "What the computer may do" else "What the phone may see", Icons.Shield, Hue.GREEN, Modifier.padding(top = 6.dp, bottom = 2.dp)); if (host.isPhone) { Toggle("Let my moderator change lists", "Players, VIPs and special guests. Switched off, the paired computer can only look at them.", !settings.listsLocked) { on -> app.saveSettings { it.copy(listsLocked = !on) } }; Line() }
             Toggle("Share diagnostics with paired apps", "Shows this app's connection state and counters in the other app's Diagnostics. No names, addresses or keys.", settings.shareDiagnostics) { on -> app.saveSettings { it.copy(shareDiagnostics = on) } } }
-        if (runs.isNotEmpty()) Section("Recovery history") { runs.filter { it.merged > 0 || it.transport == "FILE" || it.divergent > 0 }.take(15).forEach { r -> KeyValue("${Fmt.date(r.started_at)} · ${mapOf("LAN" to "local network", "Relay" to "relay", "FILE" to "file")[r.transport] ?: r.transport}", "${Fmt.n(r.merged)} recovered" + (if (r.quarantined > 0) ", ${r.quarantined} rejected" else "") + (if (r.result == "GAPS_REMAIN") ", gaps remain" else if (r.divergent > 0) ", may differ" else "")) } }
+        val history = runs.filter { it.merged > 0 || it.transport == "FILE" || it.divergent > 0 || it.quarantined > 0 }.take(15)
+        if (history.isNotEmpty()) Panel(gap = 6.dp) {
+            Head("Recovery history", Icons.History, Hue.BLUE)
+            history.forEach { r -> KeyValue("${Fmt.date(r.started_at)} · ${mapOf("LAN" to "local network", "Relay" to "relay", "FILE" to "file")[r.transport] ?: r.transport}", "${Fmt.n(r.merged)} recovered" + (if (r.quarantined > 0) ", ${r.quarantined} rejected" else "") + (if (r.result == "GAPS_REMAIN") ", gaps remain" else if (r.divergent > 0) ", may differ" else "")) } }
         }, { Panel(gap = 4.dp) { Head("Without internet", Icons.File, Hue.GOLD)
             Muted("Save a LIVE to an encrypted file, send it to the other device any way you like, and import it there.")
             FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = chips, verticalArrangement = chips) { Btn("Export a LIVE", { export = true }, enabled = sessions.isNotEmpty() && !busy, icon = Icons.FileUpload); Btn("Import a file", { scope.launch { host.openFile("Choose a recovery file")?.let { (_, b) -> if (Bundle.needsPassword(b)) locked = b else import(b, null) } } }, enabled = !busy, icon = Icons.FileDownload) }
@@ -232,7 +235,17 @@ private class Stop(val icon: ImageVector, val hue: Int, val name: String, val ab
         val row: @Composable (app.liverelay.core.diag.LogLine) -> Unit = { l -> Row(Modifier.padding(vertical = 5.dp), Arrangement.spacedBy(9.dp)) { val c = when (l.level) { Level.ERROR -> C.error; Level.WARN -> C.warn; else -> C.good }; Box(Modifier.padding(top = 5.dp).size(8.dp).background(c, CircleShape)); Muted(Fmt.time(l.at)); Text(l.message, color = if (l.level >= Level.WARN) c else C.text, style = MaterialTheme.typography.bodySmall) } }
         if (wide) Column(Modifier.fillMaxSize().padding(start = edge, end = edge, bottom = 16.dp), Arrangement.spacedBy(12.dp)) { Row(Modifier.height(IntrinsicSize.Max), Arrangement.spacedBy(12.dp)) { way.forEach { stop(it, Modifier.weight(1f).fillMaxHeight()) } }
             Row(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) { Scrolling(Modifier.weight(6f), PaddingValues(end = 10.dp), 12.dp, numbers); Column(Modifier.weight(7f).fillMaxHeight().glass(cardRadius).padding(start = 15.dp, end = 6.dp, top = 11.dp)) { Box(Modifier.padding(end = 9.dp)) { logHead() }; SelectionContainer { Listing(Modifier.fillMaxSize(), padding = PaddingValues(end = 10.dp, bottom = 12.dp)) { items(lines) { row(it) } } } } } }
-        else Listing(Modifier.fillMaxSize(), padding = PaddingValues(start = edge, end = edge, top = 4.dp, bottom = 20.dp)) { item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { way.chunked(if (w >= 640.dp) 4 else if (largeText) 1 else 2).forEach { l -> Row(Modifier.height(IntrinsicSize.Max), Arrangement.spacedBy(11.dp)) { l.forEach { stop(it, Modifier.weight(1f).fillMaxHeight()) } } }; numbers(); logHead() } }; items(lines) { row(it) } }
+        else Listing(Modifier.fillMaxSize(), padding = PaddingValues(start = edge, end = edge, top = 4.dp, bottom = 20.dp)) { item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { way.chunked(if (w >= 640.dp) 4 else if (largeText) 1 else 2).forEach { l -> Row(Modifier.height(IntrinsicSize.Max), Arrangement.spacedBy(11.dp)) { l.forEach { stop(it, Modifier.weight(1f).fillMaxHeight()) } } }; numbers()
+                Column(Modifier.listSurface(last = lines.isEmpty(), inset = false).padding(14.dp)) {
+                    logHead()
+                    if (lines.isEmpty()) Muted("No matching log entries")
+                }
+            } }
+            items(lines.size) { index ->
+                Box(Modifier.listSurface(first = false, last = index == lines.lastIndex, inset = false)
+                    .padding(horizontal = 14.dp, vertical = 3.dp)) { row(lines[index]) }
+            }
+        }
     }
 }
 

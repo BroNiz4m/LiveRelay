@@ -7,6 +7,26 @@ import kotlin.random.Random
 import kotlin.test.*
 
 class DonationTest {
+    @Test fun selectiveDeletionIsLocalAndProtectsRealDonations() {
+        val st = memoryStore()
+        val other = memoryStore()
+        val real = d("real", T0)
+        val test = d("test", T0, test = true)
+        val changed = test.copy(key = "changed")
+        val later = test.copy(key = "later")
+        listOf(real, test, changed, later).forEach { st.addDonation(it); other.addDonation(it) }
+        st.setDonationTest(changed.key, false)
+        assertFalse(st.deleteDonation(changed))
+        assertEquals(1L, st.clearDonationTests(setOf("test", "real", "changed")))
+        assertEquals(setOf("real", "changed", "later"), st.donations().map { it.key }.toSet())
+        assertTrue(st.deleteDonation(later))
+        assertFalse(st.deleteDonation(later))
+        assertEquals(2, st.donations().size)
+        assertTrue(st.deleteDonation(real))
+        assertEquals("changed", st.donations().single().key)
+        assertEquals(4, other.donations().size)
+    }
+
     private fun d(key: String, at: Long, rm: Long = 1_000, name: String = "Ali", cur: String = "MYR", test: Boolean = false, message: String = "") = Donation(key, at, name, message, rm, cur, if (test) 1 else 0, "")
 
     @Test fun `amounts are read however they are written`() {

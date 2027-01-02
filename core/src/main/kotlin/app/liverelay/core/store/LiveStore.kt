@@ -99,6 +99,19 @@ class LiveStore(
     fun donations(limit: Int = 20_000): List<Donation> = lock.withLock { q.donations(limit.toLong()).executeAsList() }
     /** A test that was no test, or the other way round. */
     fun setDonationTest(key: String, test: Boolean) { write { q.setDonationTest(if (test) 1 else 0, key) }; _donationsRevision.value++ }
+    fun deleteDonation(d: Donation): Boolean = write {
+        q.deleteDonationByKey(d.key, d.test)
+        q.donationChanges().executeAsOne() > 0
+    }.also { if (it) _donationsRevision.value++ }
+
+    // Only remove the tests included in the confirmation, even if new records arrive.
+    fun clearDonationTests(keys: Set<String>): Long = write {
+        keys.sumOf { key ->
+            q.deleteDonationByKey(key, 1L)
+            q.donationChanges().executeAsOne()
+        }
+    }.also { if (it > 0) _donationsRevision.value++ }
+
     fun deleteDonations() { write { q.deleteDonations() }; _donationsRevision.value++ }
     /**
      * From when to when donations belong to this LIVE. A LIVE that TikTok did not report as ended counts until ten

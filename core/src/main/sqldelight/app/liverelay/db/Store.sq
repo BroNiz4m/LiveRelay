@@ -574,6 +574,8 @@ donationsBetween:
 SELECT * FROM donation WHERE at >= :start AND at <= :end ORDER BY at DESC, key;
 setDonationTest:
 UPDATE donation SET test = ? WHERE key = ?;
+deleteDonationByKey:
+DELETE FROM donation WHERE key = ? AND test = ?;
 deleteDonations:
 DELETE FROM donation;
 lastAlive:

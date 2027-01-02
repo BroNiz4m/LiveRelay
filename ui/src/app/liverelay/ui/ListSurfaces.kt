@@ -41,7 +41,7 @@ internal fun Modifier.actionable(enabled: Boolean = true, onClickLabel: String? 
 }
 
 /** The edges of one continuous panel drawn per lazy item. No screen-sized layers or per-row blur. */
-@Composable internal fun Modifier.listSurface(first: Boolean = true, last: Boolean = true): Modifier {
+@Composable internal fun Modifier.listSurface(first: Boolean = true, last: Boolean = true, inset: Boolean = true): Modifier {
     val r = 20.dp
     val top = if (first) r else 0.dp
     val bottom = if (last) r else 0.dp
@@ -50,7 +50,7 @@ internal fun Modifier.actionable(enabled: Boolean = true, onClickLabel: String? 
     val rim = Color.White.copy(alpha = if (C.dark) .26f else .89f)
     val separator = C.muted.copy(alpha = .14f)
     val shade = C.dark
-    return fillMaxWidth().padding(horizontal = edge).clip(shape).drawWithCache {
+    return fillMaxWidth().padding(horizontal = if (inset) edge else 0.dp).clip(shape).drawWithCache {
         val fill = Brush.horizontalGradient(listOf(ink.copy(alpha = if (shade) .8f else .62f),
             ink.copy(alpha = if (shade) .65f else .43f), ink.copy(alpha = if (shade) .76f else .54f)))
         val radius = r.toPx()

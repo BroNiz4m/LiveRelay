@@ -90,19 +90,42 @@ class RenderTest {
     }
 
     /** Every page both apps share, as wide as the pictures the design was made with, in light and dark, and with large letters. */
-    @Test fun `every shared page at phone size`() = runBlocking {
-        val dir = Files.createTempDirectory("lr-pages").toFile(); val out = File(System.getProperty("renders") + "-pages").apply { deleteRecursively(); mkdirs() }; val real = DesktopPlatform(dir) {}; val room = "7412345678901234567"
+    @Test fun `every shared page at phone size`() = phonePages(false)
+    @Test fun viewerProfileSizes() = phonePages(true)
+
+    private fun phonePages(profileOnly: Boolean) = runBlocking {
+        val dir = Files.createTempDirectory("lr-pages").toFile(); val out = File(System.getProperty("renders") + (if (profileOnly) "-profile" else "-pages")).apply { deleteRecursively(); mkdirs() }; val real = DesktopPlatform(dir) {}; val room = "7412345678901234567"
         val p = object : Platform by real { override val connector: (() -> String?) -> LiveConnector = { Quiet(room) }; override suspend fun play(job: SoundJob) {} }; val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val app = AppCore(p, scope); val now = System.currentTimeMillis()
         val base = DesktopHost({ null }, dir); val host = object : UiHost by base { override val isPhone = true; override val popups = object : PopupHost { override val allowed = true; override fun askPermission() {}; override val turns = true; override val maxOpacity = 80 } }
-        suspend fun shot(name: String, h: Int, w: Int = 420, font: Float = 1f, d: Float = 1.5f, content: @androidx.compose.runtime.Composable () -> Unit) { val scene = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, host) { content() } }
-            try { var t = 0L; base.glass(false); repeat(9) { scene.render(t); t += 100_000_000; delay(45) }; base.glass(true); repeat(2) { scene.render(t); t += 16_000_000 }; val b = scene.render(t).encodeToData()!!.bytes; File(out, "$name.png").writeBytes(b); assertTrue(b.size > 3_000, "$name looks empty") } finally { scene.close() } }
+        suspend fun shot(name: String, h: Int, w: Int = 420, font: Float = 1f, d: Float = 1.5f, tapX: Float? = null, content: @androidx.compose.runtime.Composable () -> Unit) { val scene = ImageComposeScene((w * d).toInt(), (h * d).toInt(), Density(d, font)) { LrTheme(app, host) { content() } }
+            try { var t = 0L; base.glass(false); repeat(9) { scene.render(t); t += 100_000_000; delay(45) }
+                if (tapX != null) {
+                    val at = Offset(tapX * d, 94f * d)
+                    for (k in listOf(androidx.compose.ui.input.pointer.PointerEventType.Move, androidx.compose.ui.input.pointer.PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventType.Release))
+                        scene.sendPointerEvent(k, at)
+                    repeat(7) { scene.render(t); t += 100_000_000; delay(45) }
+                }
+                base.glass(true); repeat(2) { scene.render(t); t += 16_000_000 }; val b = scene.render(t).encodeToData()!!.bytes; File(out, "$name.png").writeBytes(b); assertTrue(b.size > 3_000, "$name looks empty") } finally { scene.close() } }
         shot("start", 640) { DashboardScreen({}, {}, {}, {}, {}) }
         history(app, "7400000000000000001", now - 26 * 3_600_000, now - 24 * 3_600_000); app.production.store.setStatus("tt:7400000000000000001", "ENDED", now - 24 * 3_600_000); history(app, room, now - 90 * 60_000, now)
         app.production.monitor.start("streamer.demo"); app.monitorState.first { it.phase == Phase.CONNECTED }; val keep = scope.launch { app.snapshot.collect {} }; val snap = app.snapshot.first { it.gifters.size > 50 }; val who = snap.gifters[1].user_id
+        if (profileOnly) {
+            try {
+                shot("log", 1300, 420, 1f, 1f) { DiagnosticsScreen() }
+                shot("profile-gifts", 720, 420, 1f, 1f, 210f) { ViewerCard(who, {}) }
+                shot("profile-visits", 720, 420, 1f, 1f, 340f) { ViewerCard(who, {}) }
+                shot("profile-large", 900, 360, 2f, 1f) { ViewerCard(who, {}) }
+                shot("profile-narrow", 640, 320, 1.3f, 1f) { ViewerCard(who, {}) }
+                shot("profile-side", 300, 660, 1f, 1f) { ViewerCard(who, {}) }
+                app.saveSettings { it.copy(look = Look.DARK) }
+                shot("profile-dark", 720, 420, 1f, 1f) { ViewerCard(who, {}) }
+            } finally { keep.cancel(); scope.cancel() }
+            return@runBlocking
+        }
         val pages = listOf<Triple<String, Int, @androidx.compose.runtime.Composable () -> Unit>>(Triple("dashboard", 1620) { DashboardScreen({}, {}, {}, {}, {}) }, Triple("viewers", 1000) { ViewersScreen(PeopleView.ALL, PeopleView.entries) {} }, Triple("viewers-here", 700) { ViewersScreen(PeopleView.ALL, PeopleView.entries, true) {} }, Triple("gifts", 900) { ViewersScreen(PeopleView.GIFTS, PeopleView.entries) {} }, Triple("taps", 1000) { ViewersScreen(PeopleView.TAPS, PeopleView.entries) {} }, Triple("card", 900) { ViewerCard(who, null) }, Triple("activity", 760) { ActivityScreen() }, Triple("sessions", 560) { SessionsScreen {} }, Triple("analytics", 1000) { AnalyticsScreen() },
             Triple("alerts", 1500) { AlertsScreen() }, Triple("recovery", 860) { RecoveryScreen() }, Triple("testing", 1180) { TestingScreen() }, Triple("updates", 420) { UpdatesScreen() }, Triple("diagnostics", 1300) { DiagnosticsScreen() }, Triple("data", 900) { Scrolling { AboutSection(); DataSettings(); LookSection() } })
         for ((n, h, c) in pages) shot(n, h, content = c)
-        for ((n, h, c) in pages.filter { it.first in setOf("dashboard", "viewers", "taps", "card", "alerts", "activity", "sessions") }) { shot("$n-320-large", h, 320, 1.3f, content = c); shot("$n-huge", h, 360, 2f, 1f, c); shot("$n-sideways", 296, 660, content = c) }
+        for ((n, h, c) in pages.filter { it.first in setOf("dashboard", "viewers", "taps", "card", "alerts", "activity", "sessions") }) { shot("$n-320-large", h, 320, 1.3f, content = c); shot("$n-huge", h, 360, 2f, 1f, content = c); shot("$n-sideways", 296, 660, content = c) }
         app.saveSettings { it.copy(look = Look.DARK) }; app.settings.first { it.look == Look.DARK }; for ((n, h, c) in pages) shot("$n-dark", h, content = c)
         keep.cancel(); scope.cancel(); println("PAGE RENDERS " + out.list()!!.size)
     }

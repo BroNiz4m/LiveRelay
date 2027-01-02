@@ -160,12 +160,24 @@ private fun comparison(n: Long, top: Long, label: String): String {
     val tip = remember(n, most, hue) { comparison(n, most, if (hue == Hue.GOLD) "coins" else "taps") }
     Explanation(tip, m) {
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.End) {
-            if (LocalHost.current.isPhone) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                Icon(if (hue == Hue.GOLD) Icons.Coin else Icons.Touch, null, Modifier.size(14.dp), tint = Hue.ink(hue))
-                Muted(if (hue == Hue.GOLD) "Coins" else "Taps")
-                Icon(Icons.Info, null, Modifier.size(12.dp), tint = C.muted)
+            val phone = LocalHost.current.isPhone
+            val amount = Fmt.n(n)
+            val label: @Composable () -> Unit = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (hue == Hue.GOLD) Icons.Coin else Icons.Touch, null, Modifier.size(14.dp), tint = Hue.ink(hue))
+                    Muted(if (hue == Hue.GOLD) "Coins" else "Taps")
+                    Icon(Icons.Info, null, Modifier.size(12.dp), tint = C.muted)
+                }
             }
-            Text(Fmt.n(n), color = if (n == 0L) C.muted else C.text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            val value: @Composable () -> Unit = {
+                Text(amount, color = if (n == 0L) C.muted else C.text, style = MaterialTheme.typography.labelLarge)
+            }
+            if (phone) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val scale = LocalDensity.current.fontScale
+                if (maxWidth >= ((86 + amount.length * 9) * scale.coerceAtLeast(1f)).dp)
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { label(); value() }
+                else Column { label(); value() }
+            } else value()
             androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape)) {
                 drawRect(C.track)
                 val width = size.width * progress
@@ -196,13 +208,15 @@ private fun comparison(n: Long, top: Long, label: String): String {
         else -> Fmt.day(p.lastAt)
     }
     val time = dt.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm:ss", java.util.Locale.ENGLISH))
-    Explanation(time + if (recent) " · Activity in the last 5 minutes" else "", Modifier.width(width)) {
+    val phone = LocalHost.current.isPhone
+    Explanation(time + if (recent) " · Activity in the last 5 minutes" else "",
+        if (phone) Modifier.widthIn(max = 116.dp) else Modifier.width(width)) {
         if (recent) Row(verticalAlignment = Alignment.CenterVertically) {
             Lamp(C.good, 8)
             Text("Active", color = C.good, style = MaterialTheme.typography.labelMedium)
-        } else Column {
+        } else Column(horizontalAlignment = if (phone) Alignment.End else Alignment.Start) {
             Muted(whenSeen)
-            if (days == 0L) Text(Fmt.clock(p.lastAt), color = C.text, style = MaterialTheme.typography.labelMedium)
+            if (days in 0L..1L) Text(Fmt.clock(p.lastAt), color = C.text, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -236,7 +250,10 @@ private fun isHere(p: Person, now: Boolean) = now && System.currentTimeMillis() 
         }
         if (p.badges != Badges()) PersonTags(p.badges)
         if (sort == PersonSort.GIFTS) Muted(gifts(p.gifts))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (largeText) {
+            Amount(p.coins, most.coins, Hue.GOLD, Modifier.fillMaxWidth())
+            Amount(p.taps, most.taps, Hue.PINK, Modifier.fillMaxWidth())
+        } else Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Amount(p.coins, most.coins, Hue.GOLD, Modifier.weight(1f))
             Amount(p.taps, most.taps, Hue.PINK, Modifier.weight(1f))
         }
@@ -280,24 +297,104 @@ private fun isHere(p: Person, now: Boolean) = now && System.currentTimeMillis() 
 
 /** The card of one person, above any page: from below on a phone, in the middle on a computer. Drawn once, at the end of the app. */
 @OptIn(ExperimentalMaterial3Api::class) @Composable fun ViewerCardHost() { val app = LocalApp.current; val beside by app.cardBeside.collectAsState(); val id = app.personCard.collectAsState().value ?: return; val close = { app.personCard.value = null }; if (beside) return
-    if (LocalHost.current.isPhone) ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(true), containerColor = C.raised, contentColor = C.text, tonalElevation = 0.dp, dragHandle = { Box(Modifier.padding(top = 11.dp, bottom = 6.dp).size(38.dp, 4.dp).background(C.field, CircleShape)) }) { ViewerCard(id, null) }
-    else Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { Surface(Modifier.width(480.dp).heightIn(max = 640.dp).padding(vertical = 12.dp), color = C.raised, contentColor = C.text, shape = MaterialTheme.shapes.extraLarge) { ViewerCard(id, close) } }
+    if (LocalHost.current.isPhone) BoxWithConstraints(Modifier.fillMaxSize()) {
+        val height = maxHeight * (if (maxHeight < 560.dp || LocalDensity.current.fontScale > 1.2f) .86f else .72f)
+        ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(true), containerColor = C.raised.copy(alpha = .96f), contentColor = C.text, tonalElevation = 0.dp, dragHandle = { Box(Modifier.padding(top = 11.dp, bottom = 6.dp).size(38.dp, 4.dp).background(C.field, CircleShape)) }) { ViewerCard(id, close, Modifier.height(height).glass(cardRadius)) } }
+    else Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) { Surface(Modifier.width(480.dp).heightIn(max = 640.dp).padding(vertical = 12.dp), color = C.raised.copy(alpha = .96f), contentColor = C.text, shape = MaterialTheme.shapes.extraLarge) { ViewerCard(id, close, Modifier.glass(cardRadius)) } }
 }
 
 /** Everything recorded about one person, over all LIVEs. [slim]: it stands beside the list. */
-@OptIn(ExperimentalLayoutApi::class) @Composable fun ViewerCard(id: String, close: (() -> Unit)?, modifier: Modifier = Modifier, slim: Boolean = false) { val app = LocalApp.current; val lane by app.lane.collectAsState(); val snap by app.snapshot.collectAsState(); val side = if (slim) 15.dp else if (close == null) 18.dp else 22.dp
+@OptIn(ExperimentalLayoutApi::class) @Composable fun ViewerCard(id: String, close: (() -> Unit)?, modifier: Modifier = Modifier, slim: Boolean = false) { val app = LocalApp.current; val lane by app.lane.collectAsState(); val snap by app.snapshot.collectAsState(); val side = if (slim || LocalHost.current.isPhone) 14.dp else 22.dp
     val card by produceState<Pair<Boolean, PersonCard?>>(false to null, id, lane) { var seen = -1L; while (true) { val at = app.snapshot.value.takenAt; if (at != seen) { seen = at; value = true to withContext(Dispatchers.IO) { lane.store.person(id) } }; delay(2_000) } }
     val c = card.second?.takeIf { it.person.userId == id } ?: return Box(modifier.fillMaxWidth().heightIn(min = 240.dp), Alignment.Center) { if (card.first && card.second == null) Empty("Nothing recorded", "This person is in no recorded LIVE any more.", icon = Icons.Groups) }
     val p = c.person; val several = c.visits.map { it.session.streamer_handle }.distinct().size > 1; val now = snap.session?.id.takeIf { snap.recording }
-    Box(modifier.fillMaxWidth()) { LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = side, end = side, top = if (close == null && !slim) 6.dp else 20.dp, bottom = 24.dp)) {
-        item { Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) { UiAvatar(p.displayName, p.avatar, 84); Text(p.displayName, Modifier.padding(top = 5.dp), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center); p.handle?.takeIf { p.nickname != null }?.let { Muted("@$it") }; PersonTags(p.badges, Modifier.padding(top = 2.dp)) }
-            Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Stat("LIVEs", Fmt.n(p.lives), Modifier.weight(1f), Icons.History, Hue.BLUE, 22); Stat("Coins", Fmt.n(p.coins), Modifier.weight(1f), Icons.Coin, Hue.GOLD, 22) }; Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Stat("Taps", Fmt.n(p.taps), Modifier.weight(1f), Icons.Touch, Hue.PINK, 22); Stat("Gifts", Fmt.n(p.gifts), Modifier.weight(1f), Icons.CardGiftcard, Hue.PINK, 22) } }
+    var tab by remember(id) { mutableStateOf(0) }
+    var byValue by remember(id) { mutableStateOf(false) }
+    val sortedGifts = remember(c.gifts, byValue) { if (byValue) c.gifts.sortedByDescending { it.value ?: -1L } else c.gifts }
+    Column(modifier.fillMaxWidth().padding(horizontal = side)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxHeight < 360.dp
+            val narrow = largeText || maxWidth < 300.dp
+            Column(Modifier.fillMaxWidth().padding(vertical = if (compact) 4.dp else 12.dp), Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    UiAvatar(p.displayName, p.avatar, if (compact) 36 else 50)
+                    Column(Modifier.weight(1f)) {
+                        Text(p.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!compact) p.handle?.takeIf { p.nickname != null }?.let {
+                            Text("@$it", color = C.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (close != null) IconButton(close) { Icon(Icons.Close, "Close", Modifier.size(20.dp)) }
+                }
+                Segments(tab, listOf(0 to if (narrow) "Info" else "Overview", 1 to "Gifts", 2 to "LIVEs")) { tab = it }
+            }
+        }
+        key(id, tab) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item { PersonTags(p.badges) }
+        if (tab == 0) item {
+            Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Stat("LIVEs", Fmt.n(p.lives), Modifier.weight(1f), Icons.History, Hue.BLUE, 22); Stat("Coins", Fmt.n(p.coins), Modifier.weight(1f), Icons.Coin, Hue.GOLD, 22) }; Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Stat("Taps", Fmt.n(p.taps), Modifier.weight(1f), Icons.Touch, Hue.PINK, 22); Stat("Gifts", Fmt.n(p.gifts), Modifier.weight(1f), Icons.CardGiftcard, Hue.PINK, 22) } }
             p.handle?.let { h -> val guests by app.guests.collectAsState(); if (guests.any { it.handle == h.lowercase() }) Row(Modifier.padding(top = 13.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { ArrivalMark(AlertKind.GUEST, 28); Text("Special guest", style = MaterialTheme.typography.titleSmall) } else if (!app.listsClosed.collectAsState().value && snap.mode == Mode.PRODUCTION) Btn("Make a special guest", { app.addGuest(h) }, Modifier.padding(top = 12.dp).fillMaxWidth(), icon = Icons.Confetti) } }
-        if (c.gifts.isNotEmpty()) item { Text("All gifts", Modifier.padding(top = 16.dp, bottom = 9.dp), style = MaterialTheme.typography.titleSmall); FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { c.gifts.forEach { g -> val shape = RoundedCornerShape(12.dp); Row(Modifier.background(C.soft, shape).padding(start = 8.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).semantics(true) { contentDescription = "${g.count} times ${g.name}" }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { GiftPicture(g.icon, 28, plain = Hue.ink(Hue.PINK))
-                    if (g.icon == null) Text(g.name, style = MaterialTheme.typography.bodySmall); Text("×${Fmt.n(g.count)}", color = C.coins, style = MaterialTheme.typography.labelLarge) } } }; if (c.gifts.any { it.coins == null }) Muted("Some of these have no known price, so they are not in the coins.", Modifier.padding(top = 8.dp)) }
-        item { Text("LIVEs", Modifier.padding(top = 16.dp, bottom = 5.dp), style = MaterialTheme.typography.titleSmall) }
-        items(c.visits, key = { it.session.id }) { v -> val on = v.session.id == now && System.currentTimeMillis() - v.to < 60_000; Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).background(C.soft, RoundedCornerShape(12.dp)).padding(horizontal = 11.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text(Fmt.day(v.from), style = MaterialTheme.typography.labelLarge); Text("${Fmt.clock(v.from)} – ${if (on) "now" else Fmt.clock(v.to)}", color = C.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis); if (several) Muted("@${v.session.streamer_handle}") }
-            if (v.coins > 0) Small(Icons.Coin, Hue.GOLD, v.coins); if (v.taps > 0) Small(Icons.Touch, Hue.PINK, v.taps) } }
-    }; if (close != null) IconButton(close, Modifier.align(Alignment.TopEnd).padding(8.dp)) { Icon(Icons.Close, "Close", Modifier.size(20.dp), tint = C.muted) } }
+        if (tab == 0 && sortedGifts.isNotEmpty()) item {
+            Head("Gifts") { TextBtn("View all", { tab = 1 }, more = true) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                sortedGifts.take(4).forEach { g ->
+                    Column(Modifier.weight(1f).background(C.soft, RoundedCornerShape(12.dp)).padding(vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        GiftPicture(g.icon, 28, plain = Hue.ink(Hue.PINK))
+                        Text("×" + Fmt.n(g.count), style = MaterialTheme.typography.labelMedium, color = C.coins)
+                    }
+                }
+            }
+        }
+        if (tab == 1) {
+            item {
+                Muted(gifts(p.gifts) + " · " + sortedGifts.size + " types · " + Fmt.n(p.coins) + " coins", Modifier.padding(vertical = 10.dp))
+                if (sortedGifts.isNotEmpty()) Segments(byValue, listOf(false to if (largeText) "Count" else "Most sent", true to if (largeText) "Value" else "Highest value")) { byValue = it }
+                if (sortedGifts.any { it.coins == null }) Muted("Unknown prices are excluded from the coin total.", Modifier.padding(top = 8.dp))
+            }
+            items(sortedGifts) { g ->
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp).background(C.soft, RoundedCornerShape(14.dp)).padding(10.dp),
+                    Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    GiftPicture(g.icon, 36, plain = Hue.ink(Hue.PINK))
+                    Column(Modifier.weight(1f)) {
+                        Text(g.name, style = MaterialTheme.typography.titleSmall)
+                        Muted("×" + Fmt.n(g.count))
+                    }
+                    g.value?.let { Small(Icons.Coin, Hue.GOLD, it) } ?: Muted("—")
+                }
+            }
+        } else {
+        item {
+            Head(if (tab == 0) "Recent LIVEs" else lives(p.lives)) {
+                if (tab == 0 && c.visits.size > 2) TextBtn("View all", { tab = 2 }, more = true)
+            }
+        }
+        items(if (tab == 0) c.visits.take(2) else c.visits, key = { it.session.id }) { v ->
+            val on = v.session.id == now && System.currentTimeMillis() - v.to < 60_000
+            val until = if (on) "now" else Fmt.clock(v.to)
+            FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                .background(C.soft, RoundedCornerShape(12.dp)).padding(horizontal = 11.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                maxItemsInEachRow = if (largeText) 1 else 2) {
+                Column {
+                    Text(Fmt.day(v.from), style = MaterialTheme.typography.labelLarge)
+                    Text(Fmt.clock(v.from) + " – " + until, color = C.muted, style = MaterialTheme.typography.bodySmall)
+                    if (several) Muted("@" + v.session.streamer_handle)
+                }
+                if (v.coins > 0 || v.taps > 0) {
+                    FlowRow(Modifier.padding(start = if (largeText) 0.dp else 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (v.coins > 0) Small(Icons.Coin, Hue.GOLD, v.coins)
+                        if (v.taps > 0) Small(Icons.Touch, Hue.PINK, v.taps)
+                    }
+                }
+            }
+        }
+        }
+        }
+        }
+    }
 }
 @Composable private fun Small(icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Int, n: Long) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Icon(icon, null, Modifier.size(13.dp), tint = Hue.ink(hue)); Text(Fmt.n(n), style = MaterialTheme.typography.labelMedium) }

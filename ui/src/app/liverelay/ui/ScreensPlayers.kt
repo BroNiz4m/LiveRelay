@@ -134,7 +134,8 @@ private fun problem(c: IgnoredCommand) = "“${c.text.trim().take(60)}” from $
 @Composable private fun PlayerSetup(close: () -> Unit) { val app = LocalApp.current; val s by app.settings.collectAsState(); val host = LocalHost.current
     Sheet("Player list", close, { Btn("Close", close) }, null) { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Section("Written in the LIVE chat") { Panel(padding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)) { Command("${PlayerCommands.ADD} Akim 737373737", "Puts Akim on the list"); Line(); Command("${PlayerCommands.ADD} Akim 737373737 (1234)", "The same, with a server number"); Line(); Command("${PlayerCommands.REMOVE} 737373737", "Takes this player off the list") }; Muted("Several players in one comment: put a comma between them. !mod works like ${PlayerCommands.ADD}.", Modifier.padding(top = 8.dp)) }
-        Section("Who can use them") {
+        Panel(gap = 4.dp) {
+            Head("Who can use them", Icons.Shield, Hue.BLUE)
             Badge(Icons.CheckCircle, "Moderators, by TikTok's own mark", C.link, Modifier.padding(vertical = 5.dp)); Badge(Icons.CheckCircle, "The owner of the LIVE", C.link, Modifier.padding(vertical = 5.dp))
             Muted("Anyone can ask whose turn it is. Only the owner and TikTok moderators can use commands.") }
         Toggle("Show roster changes as a pop-up", if (s.alertsOnThisDevice && s.alerts.enabled) "Without a sound" else "Alerts are switched off on this ${if (host.isPhone) "phone" else "computer"}", s.alerts.player.enabled) { v -> app.saveAlerts { it.copy(player = it.player.copy(enabled = v)) } }
