@@ -221,16 +221,18 @@ class LiveStore(
     }
 
     /** Only ordinary text and stickers for the current paired LIVE. No commands or gift accounting. */
-    internal fun restoreComments(id: String, events: List<CanonicalEvent>) {
-        val s = session(id) ?: return
+    internal fun restoreComments(id: String, events: List<CanonicalEvent>, provenance: Provenance = Provenance.PEER): List<CanonicalEvent> {
+        require(provenance != Provenance.LOCAL)
+        val s = session(id) ?: return emptyList()
         val missing = lock.withLock {
             events.filter { it.type == EventType.CHAT && it.gift == null && it.user != null &&
                 reject(it, s, allowChat = true) == null && app.liverelay.core.alerts.ScreenChat.eligible(it) &&
                 PlayerCommands.parse(it.text).isEmpty() && q.eventIdentity(id, it.key).executeAsOneOrNull() == null }
         }
-        if (missing.isNotEmpty()) merge(id, missing.map {
-            Incoming(it, LiveJson.encodeToString(CanonicalEvent.serializer(), it), Provenance.PEER)
-        }, null)
+        if (missing.isEmpty()) return emptyList()
+        return merge(id, missing.map {
+            Incoming(it, LiveJson.encodeToString(CanonicalEvent.serializer(), it), provenance)
+        }, null).inserted
     }
 
     private fun reject(e: CanonicalEvent, s: Session, allowChat: Boolean = false): String? {

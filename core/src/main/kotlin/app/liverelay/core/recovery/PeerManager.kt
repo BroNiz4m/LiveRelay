@@ -551,6 +551,10 @@ class PeerManager(
     }
 
     // No command execution, media playback or notification delivery on this channel.
+    fun refreshChat() {
+        if (host) live.values.forEach { it.resend = true; it.feed.trySend(Unit) }
+    }
+
     private val buffer = ArrayDeque<CanonicalEvent>()
     fun forward(e: CanonicalEvent) {
         if (!host || (e.type != EventType.CHAT && e.type != EventType.GIFT)) return

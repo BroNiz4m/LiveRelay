@@ -22,11 +22,22 @@ val info = listOf(
     "-Dliverelay.updateUrl=${providers.gradleProperty("liverelay.updateUrl").getOrElse("")}",
     "-Dliverelay.updateKey=${providers.gradleProperty("liverelay.updateKey").getOrElse("")}",
 )
+val chatResources = layout.buildDirectory.dir("chatResources")
+val buildChatWindow by tasks.registering(Exec::class) {
+    onlyIf { System.getProperty("os.name").startsWith("Windows") }
+    inputs.dir("chat-window")
+    val output = chatResources.get().dir("common/chat-window").asFile
+    outputs.dir(output)
+    commandLine("pwsh.exe", "-NoProfile", "-NonInteractive", "-File",
+        file("chat-window/build.ps1").absolutePath, "-OutDir", output.absolutePath)
+}
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(buildChatWindow) }
 compose.desktop.application {
     mainClass = "app.liverelay.desktop.MainKt"
     jvmArgs += info + listOf("-Xmx768m", "-Dfile.encoding=UTF-8")
     buildTypes.release.proguard.isEnabled.set(false)
     nativeDistributions {
+        appResourcesRootDir.set(chatResources)
         targetFormats(TargetFormat.Msi, TargetFormat.Exe)
         packageName = "LiveRelay"; packageVersion = appVersion; description = "TikTok LIVE monitor"; vendor = "LiveRelay"
         modules("java.sql", "jdk.crypto.ec", "java.naming", "jdk.unsupported")

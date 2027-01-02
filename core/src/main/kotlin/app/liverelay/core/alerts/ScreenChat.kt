@@ -106,6 +106,8 @@ class ScreenChat(private val clock: () -> Long = System::currentTimeMillis) {
     }
 
     private fun append(v: ChatView, e: CanonicalEvent, peer: Boolean, fresh: Boolean): ChatView {
+        // Web history has a capture time only. Keep it in Full Chat without a new pop-up.
+        if (e.key.startsWith("f:web:history:")) return v
         if (e.type != EventType.CHAT && e.type != EventType.GIFT) return v
         val item = line(e, peer) ?: return v
         val g = item.gift

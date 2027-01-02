@@ -462,6 +462,21 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         collect { emit(it); delay(250) }
     }
 
+    fun acceptWebChat(backup: WebChatBackup, room: String, rows: List<WebChatLine>, received: Long): Int {
+        val m = production.monitor.state.value
+        if (!platform.isHost || !m.recording || m.roomId != room || lane.value !== production) return 0
+        val result = backup.accept(rows, received + m.serverOffset, received)
+        if (production.monitor.state.value.roomId == room) {
+            if (result.added.size > result.fresh.size) peers.refreshChat()
+            for (e in result.fresh) {
+                production.chat.offer(e)
+                peers.forward(e)
+                lastComment = room to e.key
+            }
+        }
+        return result.added.size
+    }
+
     fun chatStats() = production.chat.summary()
     fun chatSkipped() = production.chat.skipped()
     fun chatRendered(ids: List<String>) { if (chatFrom.value === production.chat) production.chat.rendered(ids) }

@@ -101,6 +101,9 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
 
 @Composable fun DesktopUi(palette: Boolean = false, start: Tab = Tab.Dashboard, setPalette: (Boolean) -> Unit = {}) = CompositionLocalProvider(LocalBar provides { s, m -> ScrollBar(s, m) }) {
     var tab by remember { mutableStateOf(start) }; var mods by remember { mutableStateOf(false) }; var view by remember { mutableStateOf(PeopleView.GIFTS) }; var gifters by remember { mutableStateOf(false) }; val app = LocalApp.current; val state by app.production.monitor.state.collectAsState(); val peers by app.peers.peers.collectAsState(); val players by app.players.collectAsState()
+    val lane by app.lane.collectAsState()
+    val backup = remember(app, state.roomId, state.recording, lane) { ChatBackup() }
+    if (state.recording && lane === app.production) backup.Run(app, state)
     val goal by app.goTo.collectAsState(); LaunchedEffect(goal) { if (goal == AppCore.UPDATES) tab = Tab.Updates else if (goal == AppCore.PAIRING) tab = Tab.Recovery; if (goal != null) { delay(50); app.goTo.value = null } }; val new by app.newVersion.collectAsState()
     // In Settings the pop-up is as see-through as it is set, or the slider would seem to do nothing.
     val front = LocalWindowInfo.current.isWindowFocused && tab != Tab.Settings; DisposableEffect(front) { app.inFront.value = front; onDispose { app.inFront.value = false } }
@@ -117,7 +120,9 @@ fun launchApp(ready: (AppCore) -> Unit = {}, platform: (File, () -> Unit) -> Pla
                 else Box(Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = state.phase.label }, contentAlignment = Alignment.Center) { val c = when (state.phase) { Phase.CONNECTED -> C.accent; Phase.RECONNECTING -> C.warn; Phase.FAILED -> C.error; else -> C.offText }; Box(Modifier.size(22.dp).background(c.copy(alpha = 0.18f), CircleShape), Alignment.Center) { Box(Modifier.size(11.dp).background(c, CircleShape)) } }
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) { Text(tab.label, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, maxLines = 1); Box(Modifier.weight(1f)) { slot.middle?.invoke() }; slot.end?.invoke(); val roomy = slot.end == null
+                Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = if (low) 8.dp else 14.dp, bottom = if (low) 6.dp else 10.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) { Text(tab.label, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, maxLines = 1); Box(Modifier.weight(1f)) { slot.middle?.invoke() }; slot.end?.invoke(); val showBackup = tab == Tab.Dashboard && state.recording && lane === app.production
+                    if (showBackup) backup.Button()
+                    val roomy = slot.end == null && !showBackup
                     Row(Modifier.drop(18.dp, C.raised.copy(alpha = 0.7f), false).clip(CircleShape).actionable(onClickLabel = "Search") { setPalette(true) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.ArrowForward, if (roomy) null else "Go to…", Modifier.size(16.dp), tint = C.muted); if (roomy) Text("Go to…", Modifier.padding(start = 8.dp, end = 18.dp), color = C.muted, style = MaterialTheme.typography.bodySmall) else Spacer(Modifier.width(7.dp)); Text("Ctrl K", color = C.muted, style = MaterialTheme.typography.labelSmall) } }
                 ModeBanner(); EndedBar { tab = Tab.Dashboard }; NoticeBar()
                 Box(Modifier.weight(1f).melt(6.dp, 14.dp)) { when (tab) {
