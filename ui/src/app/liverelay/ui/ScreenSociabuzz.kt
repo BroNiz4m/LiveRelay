@@ -164,15 +164,15 @@ private fun trouble(s: DonationState): Pair<String, Boolean>? = when { !s.setup.
 
 @Composable private fun ConfirmDonationRemoval(d: Donation, scope: CoroutineScope, dismiss: () -> Unit, close: () -> Unit) {
     val app = LocalApp.current
-        Ask(if (d.test != 0L) "Delete this test?" else "Delete this real donation?",
-            "${d.name} · ${d.money} · ${Fmt.date(d.at)}\n\nDelete on this device only? This cannot be undone.",
-            "Delete", true, dismiss) {
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) { app.production.store.deleteDonation(d) }
-                app.notice.value = Notice(if (ok) "Donation deleted on this device" else "Donation changed. Check it again.", !ok)
-                close()
-            }
+    Ask(if (d.test != 0L) "Delete this test?" else "Delete this real donation?",
+        "${d.name} · ${d.money} · ${Fmt.date(d.at)}\n\nDelete on this device only? This cannot be undone.",
+        "Delete", true, dismiss) {
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { app.production.store.deleteDonation(d) }
+            app.notice.value = Notice(if (ok) "Donation deleted on this device" else "Donation changed. Check it again.", !ok)
+            close()
         }
+    }
 }
 
 @Composable private fun DonationDetails(d: Donation, close: () -> Unit) { val app = LocalApp.current; val scope = rememberCoroutineScope()

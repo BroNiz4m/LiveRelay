@@ -119,10 +119,17 @@ class HighlightUiTest {
             page.run(150)
             state.scrollToItem(17)
             page.run(150)
-            val before = state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset
+            // New rows enter at reverse index 0. The same comment stays at the same pixel.
+            fun anchor() = state.layoutInfo.visibleItemsInfo.first().let { it.key to it.offset }
+            val before = anchor()
             rows.value += (19..100).map { ChatLine("$it", "Name", null, "New message $it") }
             page.run(200)
-            assertEquals(before, state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset)
+            assertEquals(before, anchor())
+            assertTrue(state.firstVisibleItemIndex >= 82, "New rows must remain below the reader")
+            page.shot("full-chat-unread")
+            page.tap(140f, 172f)
+            assertEquals(0, state.firstVisibleItemIndex)
+            assertEquals("100", state.layoutInfo.visibleItemsInfo.first().key)
         } finally { page.close() }
     }
 

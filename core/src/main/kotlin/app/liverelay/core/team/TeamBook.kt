@@ -33,6 +33,11 @@ import kotlinx.serialization.builtins.ListSerializer
 /** A player as the paired app has them. */
 @Serializable private data class Seat(val game: String, val name: String, val server: String? = null, val state: String, val pos: Long, val by: String? = null, val at: Long, val done: Long? = null, val command: Long = 0, val comment: String? = null)
 
+internal fun sharedSeat(p: Player) = Shared(TeamBook.PLAYER,
+    "${p.session_id.substringAfter(':')}:${p.game_id.lowercase()}", p.stamp,
+    LiveJson.encodeToString(Seat.serializer(), Seat(p.game_id, p.name, p.server, p.state, p.pos, p.added_by,
+        p.added_at, p.done_at, p.command_at, p.comment_key)))
+
 /**
  * What the streamer and the moderator share: VIPs, special guests, the like goal, players and the switch for comments on the screen. Both may change everything at any time,
  * also while the other one is away. Each thing carries the time of its last change, and the later change counts on both
@@ -164,8 +169,7 @@ class TeamBook(private val store: LiveStore, private val scope: CoroutineScope) 
     // ------------------------------------------------------------------ what paired apps hear and say
 
     /** Everything worth telling. The connection knows what the other side has heard already. */
-    fun records(): List<Shared> = synchronized(this) { all.values.toList() } + store.recentPlayers().map { p ->
-        Shared(PLAYER, "${p.session_id.substringAfter(':')}:${p.game_id.lowercase()}", p.stamp, encode(Seat.serializer(), Seat(p.game_id, p.name, p.server, p.state, p.pos, p.added_by, p.added_at, p.done_at, p.command_at, p.comment_key))) }
+    fun records(): List<Shared> = synchronized(this) { all.values.toList() } + store.recentPlayers().map(::sharedSeat)
 
     /**
      * Takes over what is newer. When the streamer has [locked] the lists, only what comes from the LIVE itself and the switch for comments count;

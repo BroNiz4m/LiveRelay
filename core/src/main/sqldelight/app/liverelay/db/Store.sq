@@ -264,6 +264,36 @@ INSERT OR IGNORE INTO session(id, room_id, streamer_user_id, streamer_handle, ti
 VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'ACTIVE', ?);
 sessionById:
 SELECT * FROM session WHERE id = ?;
+-- History is separate from the LOCAL-only live recovery watermark.
+archiveRooms:
+SELECT * FROM session WHERE room_id > :afterRoom
+AND NOT EXISTS (SELECT 1 FROM monitor_span WHERE session_id = session.id AND ended_at IS NULL)
+ORDER BY room_id LIMIT :pageSize;
+
+archiveEnd:
+SELECT MAX(seq) FROM event WHERE session_id = ?;
+
+archiveEvents:
+SELECT seq, body FROM event WHERE session_id = ? AND seq > ? AND seq <= ? AND type IN ? ORDER BY seq LIMIT ?;
+
+archiveSeats:
+SELECT * FROM player WHERE session_id = ? ORDER BY game_id LIMIT 101 OFFSET ?;
+
+archiveSeatMark:
+SELECT MAX(stamp), COUNT(*) AS seats FROM player WHERE session_id = ?;
+
+archiveDonationKeys:
+SELECT key FROM donation WHERE key > :afterKey AND at <= :beforeTime ORDER BY key LIMIT 251;
+
+archiveKnownKeys:
+SELECT key FROM donation WHERE key IN ?;
+
+archiveDonations:
+SELECT * FROM donation WHERE key IN ? AND at <= ? ORDER BY key;
+
+rememberDonationDeletes:
+INSERT OR REPLACE INTO setting(name, value) SELECT 'removed_donation:' || key, '1' FROM donation;
+
 allSessions:
 SELECT * FROM session ORDER BY first_monitored DESC;
 setSessionStatus:
@@ -484,7 +514,7 @@ SELECT * FROM player WHERE state = 'WAITING' AND session_id = (
     AND EXISTS (SELECT 1 FROM player p WHERE p.session_id = s.id AND p.state = 'WAITING') ORDER BY s.first_monitored DESC LIMIT 1
 ) ORDER BY pos;
 commandComments:
-SELECT body FROM event WHERE session_id = ? AND type = 'CHAT' AND (body LIKE '%!%' OR body LIKE '%！%') ORDER BY server_time, seq;
+SELECT body FROM event WHERE session_id = ? AND provenance = 'LOCAL' AND type = 'CHAT' AND (body LIKE '%!%' OR body LIKE '%！%') ORDER BY server_time, seq;
 deletePlayersFor:
 DELETE FROM player WHERE session_id = ?;
 -- Players of a LIVE that only the paired app recorded.

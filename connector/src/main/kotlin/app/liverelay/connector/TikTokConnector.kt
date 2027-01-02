@@ -7,6 +7,7 @@ import app.liverelay.core.proto.Pb
 import app.liverelay.core.proto.PbWriter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -88,13 +89,13 @@ class TikTokConnector(
         val signed = sign(room.roomId)
         val first = signed.result
         val push = first.str(10) ?: throw ConnectorException(Kind.SIGNING, "No WebSocket address in the signed answer")
-        val frames = Channel<Any>(Channel.UNLIMITED)
+        val frames = Channel<Any>(64)
         val socket = http.newWebSocket(
             Request.Builder().url(socketUrl(push, room.roomId, first)).header("User-Agent", USER_AGENT).header("Cookie", signed.cookie)
                 .header("Origin", "https://www.tiktok.com").build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) { frames.trySend(Opened) }
-                override fun onMessage(webSocket: WebSocket, bytes: ByteString) { frames.trySend(bytes) }
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) { frames.trySendBlocking(bytes) }
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); frames.close() }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { frames.close() }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -131,7 +132,7 @@ class TikTokConnector(
                     }
                 } finally { heartbeat.cancel() }
             }
-        } finally { socket.cancel() }
+        } finally { frames.cancel(); socket.cancel() }
     }
 
     private suspend fun receive(socket: WebSocket, bytes: ByteArray, sink: LiveConnector.Sink) {

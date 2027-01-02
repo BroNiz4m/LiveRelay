@@ -30,8 +30,8 @@ object Highlights {
     private const val MIN_CODE = 4; private const val MAX_CODE = 8
     private val WORD = Regex("""!\s?(show|hide)(?!\p{L})""", RegexOption.IGNORE_CASE)
     private val SPACE = Regex("""\s+"""); private val CODE = Regex("""\d{$MIN_CODE,$MAX_CODE}""")
-    /** A code may be wrong one time in a hundred when it is used this long after it was shown. */
-    private const val CODE_LASTS = 120_000L; private const val RISK = 100.0
+    /** Allow extra digits for arrivals during the next two minutes. Ambiguous codes never select a winner. */
+    private const val CODE_LASTS = 120_000L; private const val RISK = 700.0
 
     fun parse(text: String?): HighlightCommand? {
         if (text == null || '!' !in text && '\uFF01' !in text) return null
@@ -43,7 +43,7 @@ object Highlights {
     fun find(c: HighlightCommand.Show, comments: List<CanonicalEvent>): CanonicalEvent? {
         val all = comments.filter(::usable); val said = plain("${c.before} ${c.after}").removePrefix("@").trim(); if (said.isEmpty()) return null
         // Words around a code change nothing: TikTok may hold back the same comment sent twice, "!show 8078 lagi" is another one.
-        coded(c)?.let { n -> all.firstOrNull { code(it).startsWith(n) } }?.let { return it }
+        coded(c)?.let { return resolve(it, all) }
         // The longest name wins: "razlan" may be somebody else than "razlan putra jaya".
         val length = all.maxOfOrNull { e -> names(e.user!!).filter { begins(said, it) }.maxOfOrNull { it.length } ?: 0 } ?: 0
         if (length > 0) return pick(all.filter { e -> names(e.user!!).any { it.length == length && begins(said, it) } }, said.substring(length))
@@ -57,6 +57,17 @@ object Highlights {
         return null
     }
 
+    fun usesCode(c: HighlightCommand.Show) = coded(c) != null
+
+    private fun resolve(prefix: String, events: List<CanonicalEvent>): CanonicalEvent? {
+        var match: CanonicalEvent? = null
+        for (e in events) if (code(e).startsWith(prefix)) {
+            if (match == null) match = e
+            else if (match.user?.id != e.user?.id || match.text?.trim() != e.text?.trim() || match.stickers != e.stickers) return null
+        }
+        return match
+    }
+
     /** The code in "!show 8078", "!show 8078 lagi" and "8078 !show"; none when a person is named before the command. */
     private fun coded(c: HighlightCommand.Show): String? = (if (c.before.isBlank()) plain(c.after).substringBefore(' ') else plain(c.before).takeIf { c.after.isBlank() })?.takeIf { CODE.matches(it) }
 
@@ -64,7 +75,7 @@ object Highlights {
     private fun pick(theirs: List<CanonicalEvent>, rest: String): CanonicalEvent? {
         val words = rest.trim(' ', ':', ',', '.', '"', '\'', '“', '”'); if (words.isEmpty()) return theirs.firstOrNull()
         val each = words.split(' ')
-        return theirs.firstOrNull { words in plain(it.text.orEmpty()) } ?: theirs.firstOrNull { e -> plain(e.text.orEmpty()).let { t -> each.all { it in t } } } ?: each[0].takeIf { CODE.matches(it) }?.let { w -> theirs.firstOrNull { code(it).startsWith(w) } }
+        return theirs.firstOrNull { words in plain(it.text.orEmpty()) } ?: theirs.firstOrNull { e -> plain(e.text.orEmpty()).let { t -> each.all { it in t } } } ?: each[0].takeIf { CODE.matches(it) }?.let { w -> resolve(w, theirs) }
     }
 
     /** A number for exactly this comment, the same in every app that saw it: made of who wrote it and what it says. */
@@ -74,10 +85,16 @@ object Highlights {
         val h = MessageDigest.getInstance("SHA-256").digest("${e.user?.id}\n$said".toByteArray())
         return ((0 until 7).fold(0L) { n, i -> (n shl 8) or (h[i].toLong() and 0xff) } % 100_000_000L).toString().padStart(MAX_CODE, '0')
     }
-    /** As short as it can be without meaning a newer comment as well, now and for the next two minutes. [comments]: newest first. */
+    /** Disambiguate against the whole lookup window, including older comments. */
     fun shortCode(e: CanonicalEvent, comments: List<CanonicalEvent>): String {
-        val full = code(e); val newer = comments.takeWhile { it.key != e.key }.filter(::usable).map(::code).filter { it != full }
-        return (enough(comments)..MAX_CODE).map { full.take(it) }.firstOrNull { c -> newer.none { it.startsWith(c) } } ?: full
+        val full = code(e)
+        var length = enough(comments)
+        for (other in comments) {
+            if (other.key == e.key || !usable(other)) continue
+            val candidate = code(other)
+            if (candidate != full) while (length < MAX_CODE && candidate.startsWith(full.take(length))) length++
+        }
+        return full.take(length)
     }
 
     /** The faster the chat, the more digits: of 10,000 four-digit codes one is soon used by a newer comment. */

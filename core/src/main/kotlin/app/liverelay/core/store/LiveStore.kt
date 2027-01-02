@@ -82,7 +82,7 @@ class LiveStore(
     }
 
     fun deleteSession(id: String) = write {
-        q.deleteViewersFor(id); q.sessionById(id).executeAsOneOrNull()?.let { s -> q.putSetting(DELETED, (deletedRooms() - s.room_id + s.room_id).takeLast(500).joinToString(",")) }
+        q.deleteViewersFor(id); q.sessionById(id).executeAsOneOrNull()?.let { s -> q.putSetting(DELETED, (deletedRooms() - s.room_id + s.room_id).joinToString(",")) }
         q.deleteRawFor(id); q.deleteEventsFor(id); q.deleteTxFor(id); q.deleteGiftersFor(id)
         q.deleteSpansFor(id); q.deleteSyncFor(id); q.deleteSeenFor(id); q.deletePlayersFor(id); q.deleteSessionRow(id)
     }.also { _playersRevision.value++ }
@@ -101,18 +101,25 @@ class LiveStore(
     fun setDonationTest(key: String, test: Boolean) { write { q.setDonationTest(if (test) 1 else 0, key) }; _donationsRevision.value++ }
     fun deleteDonation(d: Donation): Boolean = write {
         q.deleteDonationByKey(d.key, d.test)
-        q.donationChanges().executeAsOne() > 0
+        (q.donationChanges().executeAsOne() > 0).also { if (it) q.putSetting("removed_donation:" + d.key, "1") }
     }.also { if (it) _donationsRevision.value++ }
 
     // Only remove the tests included in the confirmation, even if new records arrive.
     fun clearDonationTests(keys: Set<String>): Long = write {
         keys.sumOf { key ->
             q.deleteDonationByKey(key, 1L)
-            q.donationChanges().executeAsOne()
+            q.donationChanges().executeAsOne().also { if (it > 0) q.putSetting("removed_donation:$key", "1") }
         }
     }.also { if (it > 0) _donationsRevision.value++ }
 
-    fun deleteDonations() { write { q.deleteDonations() }; _donationsRevision.value++ }
+    internal fun restoreDonations(rows: List<Donation>): Int = write {
+        rows.sumOf { d ->
+            if (q.getSetting("removed_donation:" + d.key).executeAsOneOrNull() != null) 0L
+            else { q.insertDonation(d); q.donationChanges().executeAsOne() }
+        }.toInt()
+    }.also { if (it > 0) _donationsRevision.update { n -> n + 1 } }
+
+    fun deleteDonations() { write { q.rememberDonationDeletes(); q.deleteDonations() }; _donationsRevision.value++ }
     /**
      * From when to when donations belong to this LIVE. A LIVE that TikTok did not report as ended counts until ten
      * minutes after we last saw it, or until now while it is [recording].
@@ -192,7 +199,7 @@ class LiveStore(
      * Merges events received from a paired app or a file. The original JSON is stored, so fields added by a newer
      * version survive. Anything invalid goes to quarantine instead of the session.
      */
-    fun addForeign(sessionId: String, bodies: List<String>, peerId: String, provenance: Provenance): MergeResult {
+    fun addForeign(sessionId: String, bodies: List<String>, peerId: String, provenance: Provenance, archive: Boolean = false): MergeResult {
         require(provenance != Provenance.LOCAL)
         val s = session(sessionId) ?: error("unknown session $sessionId")
         val bad = ArrayList<Pair<String, String>>()
@@ -200,15 +207,15 @@ class LiveStore(
         val good = bodies.mapNotNull { body ->
             val reason: String
             val e = try { if (body.length > 16_384) null else LiveJson.decodeFromString(CanonicalEvent.serializer(), body) } catch (_: Exception) { null }
-            reason = if (e == null) "MALFORMED" else reject(e, s) ?: return@mapNotNull Incoming(e, body, provenance)
+            reason = if (e == null) "MALFORMED" else reject(e, s, allowChat = archive && e.user != null && e.gift == null) ?: return@mapNotNull Incoming(e, body, provenance)
             bad += reason to body.take(2_000)
             if (e != null) refused += e
             null
         }
-        val result = merge(sessionId, good, peerId)
+        val result = merge(sessionId, good, if (archive) null else peerId)
         if (bad.isNotEmpty()) write {
             bad.forEach { (r, b) -> q.insertQuarantine(sessionId, peerId, r, b, clock()) }
-            refused.forEach { q.markSeen(sessionId, peerId, it.key.take(200), it.serverTime) }
+            if (!archive) refused.forEach { q.markSeen(sessionId, peerId, it.key.take(200), it.serverTime) }
         }
         return result.copy(rejected = bad.size)
     }

@@ -76,9 +76,10 @@ class Monitor(
     /** The device has a network again: do not sit out the rest of the waiting time. Never shortens a wait that a server asked for. */
     fun networkBack() { wake.trySend(Unit) }
     @Volatile private var connection: Job? = null
+    @Volatile private var requested: Job? = null
     fun reconnect() {
         check(state.value.recording) { "No active monitor" }
-        connection?.cancel()
+        connection?.let { requested = it; it.cancel() }
         networkBack()
     }
 
@@ -137,6 +138,7 @@ class Monitor(
                 val began = clock()
                 val ended = streamOnce(room, sessionId)
                 if (ended == ControlAction.ENDED) { finish(username); if (!wait) return; room = null; attempt = 0; continue }
+                if (ended == MANUAL) { delay(SETTLE_MS); continue }
                 if (clock() - began > config.stableMs) attempt = 0
                 attempt++
                 pause(attempt, if (ended == ControlAction.SUSPENDED) "LIVE suspended by TikTok; checking again" else "Connection closed")
@@ -144,6 +146,7 @@ class Monitor(
                 attempt++
                 diag.warn("monitor", "${e.kind.text}: ${e.message}")
                 if (_state.value.sessionId == null && !wait && e.kind == ConnectorException.Kind.PROTOCOL && attempt >= 3) {
+                    store.putSetting(INTENT, null)
                     set(Phase.FAILED, username, "${e.kind.text}: ${e.message}"); return
                 }
                 pause(attempt, e.kind.text, e.retryAfterMs ?: if (e.kind == ConnectorException.Kind.RATE_LIMITED) 300_000 else null)
@@ -175,40 +178,45 @@ class Monitor(
     /** One connection. Returns the control action that ended it, or null. */
     private suspend fun streamOnce(room: Room, sessionId: String): Int? = coroutineScope {
         val normalizer = Normalizer(store.deviceId)
-        val queue = Channel<RawMessage>(Channel.UNLIMITED)
+        val queue = Channel<RawMessage>(maxOf(512, config.batchSize * 4))
         var span: Long? = null
         var openedAt = 0L
         var ended: Int? = null
-        val writer = launch(Dispatchers.IO) {
-            val batch = ArrayList<RawMessage>()
-            while (true) {
-                batch += queue.receiveCatching().getOrNull() ?: break
-                withTimeoutOrNull(config.batchMs) { while (batch.size < config.batchSize) batch += queue.receiveCatching().getOrNull() ?: break }
-                val r = store.ingest(sessionId, batch, normalizer)
-                batch.clear()
-                diag.stored.addAndGet(r.inserted.size.toLong()); diag.duplicates.addAndGet(r.duplicates.toLong())
-                diag.collisions.addAndGet(r.collisions.toLong()); diag.decodeErrors.addAndGet(r.failed.size.toLong())
-                r.ignored.forEach { (k, n) -> diag.ignoredTypes.merge(k, n.toLong(), Long::plus) }
-                r.failed.take(3).forEach { diag.error("decode", it) }
-                r.inserted.lastOrNull()?.let { diag.lastEventAt = it.receivedAt; diag.lastDelayMs = it.receivedAt - it.serverTime }
-                // The first answer repeats a few messages from before we connected; those are stored but never alerted.
-                for (event in r.inserted) if (event.serverTime >= openedAt - 5_000) {
-                    if (!_live.tryEmit(event) && event.type in listOf(EventType.CHAT, EventType.GIFT)) {
-                        // The row has been saved. Wait for a slot rather than silently losing its overlay.
-                        _live.emit(event)
+        // A stop cancels the reader. Drain all accepted messages before closing the span.
+        val owner = coroutineContext.job
+        lateinit var reader: Job
+        val writer = launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                val batch = ArrayList<RawMessage>()
+                while (true) {
+                    batch += queue.receiveCatching().getOrNull() ?: break
+                    withTimeoutOrNull(config.batchMs) { while (batch.size < config.batchSize) batch += queue.receiveCatching().getOrNull() ?: break }
+                    val r = store.ingest(sessionId, batch, normalizer)
+                    batch.clear()
+                    diag.stored.addAndGet(r.inserted.size.toLong()); diag.duplicates.addAndGet(r.duplicates.toLong())
+                    diag.collisions.addAndGet(r.collisions.toLong()); diag.decodeErrors.addAndGet(r.failed.size.toLong())
+                    r.ignored.forEach { (k, n) -> diag.ignoredTypes.merge(k, n.toLong(), Long::plus) }
+                    r.failed.take(3).forEach { diag.error("decode", it) }
+                    r.inserted.lastOrNull()?.let { diag.lastEventAt = it.receivedAt; diag.lastDelayMs = it.receivedAt - it.serverTime }
+                    // The first answer repeats a few messages from before we connected; those are stored but never alerted.
+                    for (event in r.inserted) if (event.serverTime >= openedAt - 5_000) {
+                        if (owner.isActive && !_live.tryEmit(event) && event.type in listOf(EventType.CHAT, EventType.GIFT)) {
+                            // The row has been saved. Wait for a slot rather than silently losing its overlay.
+                            while (owner.isActive && !_live.tryEmit(event)) delay(5)
+                        }
                     }
-                }
-                for (e in r.inserted) if (e.type == EventType.CONTROL) when (e.action) {
-                    ControlAction.ENDED -> { ended = ControlAction.ENDED; store.setStatus(sessionId, LiveStore.ENDED, e.serverTime) }
-                    ControlAction.SUSPENDED -> { ended = ControlAction.SUSPENDED; store.setStatus(sessionId, LiveStore.SUSPENDED) }
-                    ControlAction.PAUSED -> _state.update { it.copy(paused = true) }
-                    ControlAction.UNPAUSED -> _state.update { it.copy(paused = false) }
-                }
-                if (ended != null) this@coroutineScope.coroutineContext.job.children.first { it != coroutineContext.job }.cancel()
+                    for (e in r.inserted) if (e.type == EventType.CONTROL) when (e.action) {
+                        ControlAction.ENDED -> { ended = ControlAction.ENDED; store.setStatus(sessionId, LiveStore.ENDED, e.serverTime) }
+                        ControlAction.SUSPENDED -> { ended = ControlAction.SUSPENDED; store.setStatus(sessionId, LiveStore.SUSPENDED) }
+                        ControlAction.PAUSED -> _state.update { it.copy(paused = true) }
+                        ControlAction.UNPAUSED -> _state.update { it.copy(paused = false) }
+                    }
+                    if (ended != null) reader.cancel()
+            }
             }
         }
         var failure: Throwable? = null
-        val reader = launch {
+        reader = launch(start = CoroutineStart.LAZY) {
             try {
                 connector.stream(room, store.setting("cursor:$sessionId"), object : LiveConnector.Sink {
                     override suspend fun opened(serverNow: Long?) {
@@ -227,6 +235,7 @@ class Monitor(
         val alive = launch { while (true) { delay(config.aliveMs); span?.let { store.touchSpan(it, serverNow); store.timeoutStreaks(sessionId, serverNow) } } }
         var reason = "DISCONNECT"
         connection = reader
+        reader.start()
         try { reader.join() } catch (e: CancellationException) { reason = stopReason; throw e } finally {
             withContext(NonCancellable) {
                 if (connection === reader) connection = null
@@ -235,7 +244,10 @@ class Monitor(
                 _state.update { it.copy(connectedSince = null) }
             }
         }
+        val manual = requested === reader
+        if (manual) requested = null
         if (ended == null) failure?.let { throw it }
+        if (manual && ended == null) return@coroutineScope MANUAL
         ended
     }
 
@@ -245,9 +257,10 @@ class Monitor(
 
     companion object {
         const val INTENT = "monitoring_intent"
-        /** Accepts "name", "@name" or a pasted profile/LIVE link. */
+        private const val MANUAL = -1
         /** A route is usually not usable in the first moments after the system reports it. */
         private const val SETTLE_MS = 400L
+        /** Accepts "name", "@name" or a pasted profile/LIVE link. */
         fun cleanUsername(input: String): String? {
             val s = input.trim()
             val name = Regex("""tiktok\.com/@([A-Za-z0-9._]+)""").find(s)?.groupValues?.get(1) ?: s.removePrefix("@")

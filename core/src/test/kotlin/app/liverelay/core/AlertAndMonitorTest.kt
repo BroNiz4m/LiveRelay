@@ -205,6 +205,47 @@ class MonitorTest {
     private val f = SimFactory(4)
     private suspend fun Monitor.until(p: (MonitorState) -> Boolean) = state.first(p)
 
+    @Test fun `a full input buffer slows reception without losing the tail at stop`() {
+        val sent = CompletableDeferred<Unit>()
+        val messages = List(2500) { f.chat(f.users[1], "burst $it") }
+        val fake = Fake(mutableListOf({ sink ->
+            sink.opened(null)
+            sink.messages(messages, null)
+            sent.complete(Unit)
+            awaitCancellation()
+        }))
+        run(fake, config = MonitorConfig()) { m, store, _ ->
+            m.start("streamer")
+            sent.await()
+            val id = m.state.value.sessionId!!
+            m.stop()
+            assertEquals(2500, store.chatAfter(id, 0, 3000).size)
+        }
+    }
+    @Test fun stopFlush() {
+        val sent = CompletableDeferred<Unit>()
+        val fake = Fake(mutableListOf({ s -> s.opened(null); s.messages(listOf(f.gift(f.users[1], SimFactory.LION)), null); sent.complete(Unit); awaitCancellation() }))
+        run(fake, config=MonitorConfig()) { m, store, d ->
+            m.start("streamer"); sent.await(); delay(30)
+            val id=m.state.value.sessionId!!
+            m.stop()
+            assertEquals(1,store.stats(id).giftCount)
+        }
+    }
+    @Test fun failedResume() {
+        val fake=Fake(mutableListOf(),MutableList<Any>(3){ConnectorException(ConnectorException.Kind.PROTOCOL,"bad response")})
+        run(fake) { m, store, _ ->
+            m.start("streamer"); m.until { it.phase==Phase.FAILED }
+            assertFalse(m.resumeIfWanted())
+        }
+    }
+    @Test fun reconnectNow() {
+        val fake=Fake(mutableListOf())
+        run(fake,config=fast.copy(backoffMs=listOf(60000))) { m, _, _ ->
+            m.start("streamer"); m.until { it.phase==Phase.CONNECTED }; delay(100); m.reconnect()
+            withTimeout(3000) { m.until { fake.streams == 2 && it.phase == Phase.CONNECTED } }; m.stop()
+        }
+    }
     @Test fun `disconnects reconnect into the same session and overlap is not double counted`() {
         val a = f.streak(f.users[0], SimFactory.ROSE, 6); val b = listOf(f.gift(f.users[1], SimFactory.LION))
         val fake = Fake(mutableListOf({ s -> s.opened(null); s.messages(a, "c1") }, { s -> s.opened(null); s.messages(a + b, null); awaitCancellation() }))

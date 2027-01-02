@@ -106,6 +106,15 @@ private val chips = Arrangement.spacedBy(8.dp)
     Page {
         Together(one, settings.relayUrl.isNotBlank() || host.isPhone, selected?.id, app.self.id)
         StreamingDevice()
+        if (peers.isNotEmpty()) Panel(gap = 8.dp) {
+            Head("History", Icons.History, Hue.BLUE)
+            Muted("Paired devices share past LIVEs, comments and donations. Alerts stay silent.")
+            for (p in peers.filter { it.online }) {
+                Muted(p.name + " · " + (if (p.hello?.archive == true) p.history ?: "Ready" else "Update for full history"))
+            }
+            Btn("Sync All History", { app.peers.syncAllHistory() },
+                enabled = peers.any { it.online && it.hello?.archive == true } && peers.none { it.checkingHistory }, icon = Icons.Sync)
+        }
         Two({ Panel(gap = 8.dp) { Head(if (host.isPhone) "Your moderator" else "Pair a phone", Icons.Link, Hue.BLUE); if (host.isPhone) Waiting { pairing = true } else Inviting { pairing = true } }
         Column { if (peers.isNotEmpty()) Panel { peers.forEachIndexed { i, p -> if (i > 0) Line(Modifier.padding(vertical = 14.dp)); Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { HueTile(if (host.isPhone) Icons.Computer else Icons.Phone, if (p.online) Hue.GREEN else Hue.BLUE, 40); Column(Modifier.weight(1f)) { Text(p.name, style = MaterialTheme.typography.titleSmall)

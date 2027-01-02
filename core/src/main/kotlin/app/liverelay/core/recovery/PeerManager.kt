@@ -26,6 +26,7 @@ data class PeerStatus(
     val team: Boolean = false,
     /** It has heard of every change made here. */
     val told: Boolean = false,
+    val history: String? = null, val checkingHistory: Boolean = false,
     /** The streamer lets nobody else change the lists. Remembered while the phone is away. */
     val locked: Boolean = false,
     val deviceId: String? = null,
@@ -112,6 +113,7 @@ class PeerManager(
 
     private class Active(val session: PeerSession, val wake: Channel<Unit> = Channel(Channel.CONFLATED), val lock: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) { @Volatile var hello: Hello? = null
         @Volatile var resend = false
+        val history = Channel<Unit>(Channel.CONFLATED)
         val feed = Channel<Unit>(Channel.CONFLATED)
         val pulse = Channel<Unit>(Channel.CONFLATED); val tell = Channel<Unit>(Channel.CONFLATED)
         /** The newest version of each thing that the other app has, as far as we know. */
@@ -121,6 +123,12 @@ class PeerManager(
         if (job != null) return
         val j = SupervisorJob(scope.coroutineContext[Job]); job = j
         reload()
+        scope.launch(j) {
+            store.donationsRevision.drop(1).collect {
+                delay(121_000)
+                notifyHistory()
+            }
+        }
         if (host) startHost(CoroutineScope(scope.coroutineContext + j))
         store.read { it.activePeers().executeAsList() }.forEach { p -> if (p.role == CLIENT || p.relay_url != null) dial(p.peer_id) }
         if (host) store.setting(OPEN)?.let { runCatching { LiveJson.decodeFromString(OpenInvite.serializer(), it) }.getOrNull() }?.let { if (clock() < it.expiresAt) open(it) else store.putSetting(OPEN, null) }
@@ -148,6 +156,19 @@ class PeerManager(
 
     /** Wakes the sync loop, for example right after monitoring reconnected. */
     fun nudge() = live.values.forEach { it.wake.trySend(Unit); it.feed.trySend(Unit) }
+    private suspend fun notifyHistory(except: String? = null, refresh: Boolean = false) {
+        for ((id, a) in live) if (id != except && a.hello?.archive == true) {
+            try { a.session.send(Msg(if (refresh) "HISTORY_REFRESH" else "HISTORY_CHANGED")) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* The next connection checks again. */ }
+        }
+    }
+
+    fun syncAllHistory() {
+        live.values.filter { it.hello?.archive == true }.forEach { it.history.trySend(Unit) }
+        job?.let { parent -> scope.launch(parent) { notifyHistory(refresh = true) } }
+    }
+
     /** Something on the lists that are kept together has changed. */
     fun tell() = live.values.forEach { it.tell.trySend(Unit) }
 
@@ -412,11 +433,17 @@ class PeerManager(
                 "BEAT" -> { m.beat?.let { b -> val old = _peers.value.find { it.peerId == id }?.health?.beat; update(id) { it.copy(health = PeerHealth(b, clock())) }
                     // Both begin to report often as soon as one of them records, and fetch from each other what the other has.
                     if (old == null || old.chat != b.chat || old.roomId != b.roomId || old.phase != b.phase) live[id]?.feed?.trySend(Unit)
-                    if (old == null || old.recording != b.recording || old.roomId != b.roomId) live[id]?.let { it.wake.trySend(Unit); if (old != null) it.pulse.trySend(Unit) } }; null }
+                    if (old == null || old.recording != b.recording || old.roomId != b.roomId) live[id]?.let { it.wake.trySend(Unit); if (old != null) { it.pulse.trySend(Unit); if (!b.recording) it.history.trySend(Unit) } } }; null }
                 "LEASE" -> { val b = beat(); Msg("LEASE", lease = m.lease?.let { leases.answer(it, if (b.connected && !b.updating) b.roomId else null) }) }
                 else -> { if (!peerHello.isCompleted) throw PeerError("HELLO_FIRST")
                     val from = _peers.value.find { it.peerId == id }?.name ?: "a paired app"
                     when (m.t) {
+                        "HISTORY_REFRESH" -> {
+                            if (host) live.values.forEach { it.history.trySend(Unit) }
+                            else live[id]?.history?.trySend(Unit)
+                            null
+                        }
+                        "HISTORY_CHANGED" -> { live[id]?.history?.trySend(Unit); null }
                         "UNPAIR" -> {
                             unpair(id)
                             null
@@ -482,10 +509,31 @@ class PeerManager(
                 screens = screens.value.filterNot { h.deviceId in it.path },
                 phones = if (host) peers.value.mapNotNull { it.savedPhone() }.take(32) else emptyList()
             ))); withTimeoutOrNull(if (session.transport == "LAN" || recording()) beatMs else idleBeatMs) { active.pulse.receive() } } }
-            // A LIVE that is over is fetched once; after that nothing new comes.
+            // Keep archive transfers separate from the active recording and its recovery lock.
+            val history = launch {
+                if (!h.archive) return@launch
+                active.history.trySend(Unit)
+                for (signal in active.history) {
+                    update(id) { it.copy(checkingHistory = true, history = "Checking history…") }
+                    try {
+                        val changed = engine.archive.pull(id, h.dbEpoch,
+                            { currentRoom()?.takeIf { beat().recording } },
+                            { status -> update(id) { it.copy(history = status) } }, team) { active.session.request(it) }
+                        if (changed) notifyHistory(id)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        diag.warn("recovery", "History: ${e.message}")
+                        update(id) { it.copy(history = "History incomplete · retrying", checkingHistory = false) }
+                        withTimeoutOrNull(60_000) { active.history.receive() }
+                        active.history.trySend(Unit)
+                    } finally {
+                        update(id) { it.copy(checkingHistory = false) }
+                    }
+                }
+            }
             val syncs = launch { var older = true; while (true) { currentRoom()?.let { room -> runCatching { sync(id, active, room) }.onFailure { e -> if (e is CancellationException) throw e } }
                 // Older LIVEs once in every connection, and again when a LIVE has ended.
-                if (h.lives >= 1 && (older || !recording())) { runCatching { past(id, active) }.onSuccess { older = false }.onFailure { e -> if (e is CancellationException) throw e; diag.info("recovery", "Older LIVEs: ${e.message}") } }
+                if (!h.archive && h.lives >= 1 && (older || !recording())) { runCatching { past(id, active) }.onSuccess { older = false }.onFailure { e -> if (e is CancellationException) throw e; diag.info("recovery", "Older LIVEs: ${e.message}") } }
                 withTimeoutOrNull(if (recording()) syncMs else Long.MAX_VALUE) { active.wake.receive() } } }
             val lists = launch { if (team != null && h.team >= 1) keepTold(id, active, team) }
             val feed = launch {
@@ -494,10 +542,10 @@ class PeerManager(
                     shareFeed(id, active)
                 }
             }
-            run.join(); feed.cancel(); beats.cancel(); syncs.cancel(); lists.cancel()
+            run.join(); history.cancel(); feed.cancel(); beats.cancel(); syncs.cancel(); lists.cancel()
         } finally {
             session.close()
-            if (live.remove(id, active)) update(id) { it.copy(online = false, transport = null, health = null, syncing = false, team = false, told = false) }
+            if (live.remove(id, active)) update(id) { it.copy(online = false, transport = null, health = null, syncing = false, checkingHistory = false, history = null, team = false, told = false) }
             run.cancel()
         }
     }
@@ -597,6 +645,7 @@ class PeerManager(
             if (r.merged > 0) diag.info("recovery", "Recovered ${r.merged} events (${r.duplicates} already here, ${r.insideOverlap} missed while connected)")
             if (r.divergentMinutes > 0) diag.warn("recovery", "${r.divergentMinutes} minutes still differ from the other app")
             update(id) { it.copy(lastSyncAt = clock(), lastReport = r, problem = null) }
+            if (r.merged > 0 && !beat().recording) notifyHistory(id)
             if (r.gifts.isNotEmpty()) recovered(room, r)
             r
         } catch (e: PeerError) { if (e.message !in setOf("NO_SESSION")) diag.warn("recovery", "Sync: ${e.message}"); throw PeerError(EXPLAIN[e.message] ?: e.message!!) } finally { update(id) { it.copy(syncing = false) }; unlock() }
@@ -642,7 +691,7 @@ class PeerManager(
     suspend fun resumed(leaseId: String) { leases.endMine(); live.values.forEach { runCatching { it.session.request(Msg("LEASE", lease = LeaseMsg("RESUMED", leaseId)), 5_000) } } }
 
     private fun report(e: Exception) { if (e is UnauthorizedPeer) diag.warn("recovery", "UNAUTHORIZED_PEER: ${e.message}") else diag.info("recovery", "Peer connection: ${e.message}") }
-    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen(), supportsUnpair = true)
+    private fun hello() = Hello(store.deviceId, deviceName, platform, store.appVersion, listOf(protocol.first, protocol.last), listOf(Versions.EVENT_SCHEMA_MIN_READ, Versions.EVENT_SCHEMA), store.epoch, if (team != null) 1 else 0, 1, overlay = receiveFeed != null, remote = onControl != null, hasScreen = hasScreen(), supportsUnpair = true, archive = true)
 
     companion object {
         const val TCP_PORT = 47655; const val UDP_PORT = 47654; const val OFFER_MS = 300_000L; private const val SEEN_MS = 300_000L; private const val SHORT: Byte = 2

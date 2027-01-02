@@ -44,7 +44,7 @@ class HighlightTest {
         val r = Random(4); val people = List(60) { EventUser("9$it", "u$it", "Orang $it") }; val all = List(2_000) { say(people[r.nextInt(60)], "komen nombor $it") }.reversed()
         val lengths = HashMap<Int, Int>()
         for (e in all) { val c = Highlights.shortCode(e, all); lengths.merge(c.length, 1, Int::plus); val there = all.map { it.copy(key = "other-${it.key}", receivedBy = "phone", receivedAt = 5) }; if (e.serverTime / step % 20 == 0L) assertEquals(e.text, ask("!show $c", there)) }
-        println("HIGHLIGHT code lengths $lengths"); assertTrue(lengths.keys.all { it in 4..8 }); assertTrue(lengths[4]!! > 1_700)
+        println("HIGHLIGHT code lengths $lengths"); assertTrue(lengths.keys.all { it in 4..8 }); assertTrue(lengths.getOrDefault(4, 0) > 1_500) // Also exclude collisions with older rows.
         assertEquals("sama", ask("!show " + Highlights.shortCode(say(razlan, "sama"), emptyList()), chat(razlan to "sama", kira to "lain", razlan to "sama"))); assertNull(ask("!show 0000", chat(razlan to "x")).takeIf { !Highlights.code(say(razlan, "x")).startsWith("0000") })
         assertEquals(Highlights.code(say(razlan, "a b")), Highlights.code(say(razlan, " a b ").copy(user = razlan.copy(nickname = "nama baru"))))
     }
@@ -57,9 +57,15 @@ class HighlightTest {
         val people = List(1_000) { EventUser("8$it", "v$it", "Viewer $it") }; val r = Random(12); val digits = LinkedHashMap<Int, Int>()
         for (perSecond in listOf(1, 5, 20, 50)) { t = 1_000; step = 1_000L / perSecond; val all = List(perSecond * 240) { say(people[r.nextInt(1_000)], "komen $it ${r.nextInt()}") }; val half = perSecond * 120
             val seen = all.subList(0, half).reversed(); val later = all.reversed(); var wrong = 0; val pick = all.subList(maxOf(0, half - 1_200), half).shuffled(r).take(400)
-            for (e in pick) { val c = Highlights.shortCode(e, seen); digits[perSecond] = c.length; if (Highlights.find(HighlightCommand.Show("", c), later)?.key != e.key) wrong++ }
-            println("HIGHLIGHT $perSecond/s: ${digits[perSecond]} digits, $wrong of ${pick.size} codes wrong after two minutes"); assertTrue(wrong * 50 <= pick.size, "$perSecond/s: $wrong") }
+            for (e in pick) { val c = Highlights.shortCode(e, seen); digits[perSecond] = c.length; val hit = Highlights.find(HighlightCommand.Show("", c), later); if (hit == null) wrong++ else assertEquals(e.key, hit.key) }
+            println("HIGHLIGHT $perSecond/s: ${digits[perSecond]} digits, $wrong of ${pick.size} codes unavailable after two minutes"); assertTrue(wrong * 50 <= pick.size, "$perSecond/s: $wrong") }
         assertTrue(digits[1]!! <= 5 && digits[50]!! >= 6, "$digits"); step = 1
+    }
+    @Test fun `ambiguous short codes never select the newer person`() {
+        val rows = List(500) { say(razlan, "different $it") }
+        val pair = rows.groupBy { Highlights.code(it).take(4) }.values.first { it.size > 1 }
+        assertNull(ask("!show " + Highlights.code(pair.first()).take(4), pair))
+        for (e in pair) assertEquals(e.text, ask("!show " + Highlights.shortCode(e, pair), pair))
     }
     @Test fun `random text never breaks it`() {
         val r = Random(9); val bits = listOf("@", "!show", "!hide", " ", "razlan", "\uFF01", "\uD83D\uDE00", "\uD83D", "4731", "mvp", "\u200D", "ا", "!", "(", "\\", "[", "$", "\n"); val all = chat(razlan to "mvp", fancy to "\uD83D\uDE00", kira to "a")

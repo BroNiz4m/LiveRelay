@@ -47,6 +47,27 @@ class TeamTest {
 
     // ------------------------------------------------------------------ the lists
 
+    @Test fun `history transfers players older than two days and honours locked lists`() = runBlocking {
+        val pc = Side("PC")
+        val phone = Side("Phone")
+        pc.store.addPlayers(pc.id, listOf(PlayerCommand.Add("Akim", "77337733", null)))
+        pc.store.setStatus(pc.id, LiveStore.ENDED, T0 + 5000)
+        pc.now += 4 * 86_400_000L
+        phone.now = pc.now
+        assertTrue(pc.store.recentPlayers().isEmpty())
+        val source = SyncEngine(pc.store)
+        var locked = true
+        val team = TeamSide(phone.book::records, { locked }, { _, records -> phone.book.take(records, locked) })
+        suspend fun sync() = SyncEngine(phone.store).archive.pull("pc", pc.store.epoch, { null }, {}, team) { source.answer(it)!! }
+        sync()
+        assertTrue(phone.waiting().isEmpty())
+        locked = false
+        sync()
+        assertEquals(listOf("Akim"), phone.waiting())
+        sync()
+        assertEquals(1, phone.players().size)
+    }
+
     @Test fun `both see the same lists, whoever changed them and whoever was away`() {
         val pc = Side("PC"); val phone = Side("Phone"); val akim = f.chat(mod, "!main Akim 737373737", T0 + 1_000); val siti = f.chat(mod, "!main Siti 848484848", T0 + 2_000)
         pc.hear(akim, siti); phone.hear(akim); meet(pc, phone); assertEquals(listOf("Akim", "Siti"), phone.waiting(), "written while the phone was away"); assertEquals(pc.players(), phone.players())

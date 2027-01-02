@@ -19,6 +19,68 @@ class RecoveryTest {
     private fun live(n: Int) = (0 until n).flatMap { i -> when (i % 5) { 0 -> f.streak(u[i % 40], ROSE, 1 + i % 9, T0 + i * 1500L); 1 -> listOf(f.gift(u[i % 17], GALAXY, time = T0 + i * 1500L)); 2 -> listOf(f.follow(u[i], T0 + i * 1500L)); 3 -> listOf(f.like(u[i % 9], 3, i * 3L, T0 + i * 1500L)); else -> listOf(f.viewers(100L + i % 7, T0 + i * 1500L)) } }
     private fun pair(a: LiveStore = memoryStore("A"), b: LiveStore = memoryStore("B")) = Triple(a, b, a.open().also { b.open() })
 
+    @Test fun `archive pages beyond 200 and resumes after an interrupted event page`() = runBlocking {
+        val from = memoryStore("from")
+        val to = memoryStore("to")
+        repeat(205) { from.setStatus(from.openSession("1$it", "streamer"), LiveStore.ENDED, T0) }
+        val id = from.open()
+        from.feed(id, List(245) { f.chat(u[it], "old $it") } + f.gift(u[1], LION))
+        from.setStatus(id, LiveStore.ENDED, T0 + 1000)
+        val source = SyncEngine(from)
+        val dest = SyncEngine(to)
+        var interrupt = true
+        var resumeAt = 0L
+        suspend fun copy() = dest.archive.pull("from", from.epoch, { null }, {}) {
+            if (it.t == "ARCHIVE_ROWS") {
+                if (interrupt && it.after > 0) { interrupt = false; throw PeerError("offline") }
+                if (!interrupt && resumeAt == 0L) resumeAt = it.after
+            }
+            source.answer(it)!!
+        }
+        assertFailsWith<PeerError> { copy() }
+        copy()
+        assertTrue(resumeAt > 0)
+        assertEquals(206, to.sessions().size)
+        assertEquals(245, to.chatAfter(id, 0).size)
+        assertEquals(1, to.stats(id).giftCount)
+        assertFalse(copy())
+        to.deleteSession(id)
+        copy()
+        assertNull(to.session(id))
+    }
+
+    @Test fun `an archived command remains text even after rebuilding player commands`() = runBlocking {
+        val a = memoryStore("A")
+        val b = memoryStore("B")
+        val id = a.open()
+        a.feed(id, listOf(f.chat(u[7], "!main Akim 737373737")))
+        a.setStatus(id, LiveStore.ENDED)
+        assertEquals(1, a.players(id).size)
+        val src = SyncEngine(a)
+        SyncEngine(b).archive.pull("A", a.epoch, { null }, {}) { src.answer(it)!! }
+        assertEquals(1, b.chatAfter(id, 0).size)
+        b.replayCommands(id)
+        assertTrue(b.players(id).isEmpty())
+    }
+
+    @Test fun `archived donations stay deleted and fresh alerts keep priority`() = runBlocking {
+        val from = memoryStore("from")
+        val to = memoryStore("to")
+        repeat(275) { from.addDonation(app.liverelay.db.Donation("k$it", T0, "Ali", "hi", 500, "MYR", it % 2L, "")) }
+        from.addDonation(app.liverelay.db.Donation("fresh", from.clock(), "Ali", "hi", 500, "MYR", 0, ""))
+        val src = SyncEngine(from)
+        suspend fun copy() = SyncEngine(to).archive.pull("from", from.epoch, { null }, {}) { src.answer(it)!! }
+        copy()
+        assertEquals(275, to.donations().size)
+        to.clearDonationTests(to.donations().map { it.key }.toSet())
+        to.deleteDonation(to.donations().first())
+        copy()
+        assertEquals(137, to.donations().size)
+        to.deleteDonations()
+        copy()
+        assertTrue(to.donations().isEmpty())
+    }
+
     @Test fun `S12 both sides end up identical after random losses`() {
         val all = live(1200); val r = Random(4)
         val (a, b, id) = pair(); val truth = memoryStore("T").also { it.open(); it.feed(id, all) }.fingerprint(id)

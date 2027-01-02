@@ -29,6 +29,25 @@ class PeerNetworkTest {
     private fun PeerManager.localCode() = offer().copy(hosts = listOf("127.0.0.1")).code()
     private suspend fun PeerManager.online() = peers.first { it.any { p -> p.online && p.health != null } }.first()
 
+    @Test fun `a moderator already online gets the other phones history through the PC`() = net { scope, tcp, udp ->
+        val pc = Node(memoryStore("PC"), true, tcp, udp, scope)
+        val a = Node(memoryStore("A"), false, 0, udp, scope)
+        val b = Node(memoryStore("B"), false, 0, udp, scope)
+        pc.m.start(); b.m.start(); delay(120)
+        b.m.accept(pc.m.localCode())
+        b.m.peers.first { list -> list.any { it.history?.startsWith("History checked") == true } }
+        val f = SimFactory(4, now = { T0 })
+        val id = a.store.open()
+        a.store.feed(id, listOf(f.gift(f.users[1], SimFactory.LION), f.chat(f.users[2], "Hi moderator")))
+        a.store.setStatus(id, LiveStore.ENDED, T0 + 1000)
+        a.store.addDonation(app.liverelay.db.Donation("d1", T0, "Ali", "hi", 300, "MYR", 0, ""))
+        a.m.start(); a.m.accept(pc.m.localCode())
+        while (b.store.session(id) == null || b.store.donations().isEmpty() || b.store.chatAfter(id, 0).isEmpty()) delay(40)
+        assertEquals(1, b.store.stats(id).giftCount)
+        assertEquals("Hi moderator", b.store.chatAfter(id, 0).single().second.text)
+        assertEquals(300L, b.store.donations().single().cents)
+    }
+
     @Test fun `pair, sync both ways, lose the link, find each other again`() = net { s, t, d ->
         val f = SimFactory(2, now = { T0 }); val a = memoryStore("A"); val b = memoryStore("B"); val id = a.open(); b.open()
         a.feed(id, (0 until 50).map { f.gift(f.users[it], SimFactory.GALAXY, time = T0 + it * 1000L) }); b.feed(id, (0 until 30).map { f.gift(f.users[100 + it], SimFactory.LION, time = T0 + it * 1000L) })

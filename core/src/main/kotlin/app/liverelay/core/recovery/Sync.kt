@@ -16,7 +16,9 @@ class SyncEngine(private val store: LiveStore, private val pageEvents: Long = 10
 
     // ------------------------------------------------------------------ answering
 
+    internal val archive = Archive(store, this)
     fun answer(m: Msg): Msg? {
+        if (m.t.startsWith("ARCHIVE_")) return archive.answer(m)
         if (m.t !in setOf("SUMMARY", "PULL", "BUCKET", "LIVES", "SEEN")) return null
         if (m.mode != store.mode.name) throw PeerError("MODE_MISMATCH")
         if (m.t == "LIVES") return Msg("LIVES", lives = store.sessions().filter(store::over).take(MAX_LIVES).map { Past(it.room_id, store.mark(it.id)) })

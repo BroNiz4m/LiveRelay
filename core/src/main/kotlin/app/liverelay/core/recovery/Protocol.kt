@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
     /** 1: exchanges older LIVEs, and who was seen in them (version 1.11 and later). */
     val lives: Int = 0,
     /** Real-time comment feed and announcement support, 1.20+. */ val overlay: Boolean = false, val remote: Boolean = false, val hasScreen: Boolean = false,
-    val supportsUnpair: Boolean = false,
+    val supportsUnpair: Boolean = false, val archive: Boolean = false,
 )
 @Serializable data class Beat(
     val phase: String, val roomId: String? = null, val connected: Boolean = false, val lastServerTime: Long? = null,
@@ -61,7 +61,7 @@ enum class ChatState { SHOWN, FOLDED, WAITING, OFF, FORBIDDEN }
     val after: Long = 0, val upTo: Long = 0, val bucket: Long = 0, val summary: Summary? = null, val events: List<Wire>? = null, val more: Boolean = false,
     val lease: LeaseMsg? = null, val error: String? = null, val secret: String? = null, val comment: CommentAsk? = null, val donation: DonationAsk? = null, val sociabuzz: app.liverelay.core.donations.DonationSetup? = null, val team: app.liverelay.core.team.TeamMsg? = null, val guest: GuestAsk? = null,
     val layoutEdit: app.liverelay.core.alerts.OverlayEdit? = null, val control: Control? = null,
-    val lives: List<Past>? = null, val seen: List<SeenRow>? = null,
+    val donationKeys: List<String>? = null, val donations: List<ArchiveDonation>? = null, val lives: List<Past>? = null, val seen: List<SeenRow>? = null,
 )
 
 /** A LIVE that is over. [mark] changes when there is more to fetch from it than before. */

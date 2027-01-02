@@ -1,6 +1,8 @@
 package app.liverelay.ui
 
 import androidx.compose.animation.core.*
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.*
@@ -54,7 +56,7 @@ object ChatGeometry {
         return if (below >= room) room else -room
     }
     /** How high the largest highlighted comment can be. */ const val CARD = 215f
-    const val BAR = 25f; const val ROW = 56f; const val WIDTH = 236f; /** Room around it for the shadow and for a finger. */ const val EDGE = 6f
+    const val BAR = 25f; const val ROW = 64f; const val WIDTH = 236f; /** Room around it for the shadow and for a finger. */ const val EDGE = 6f
     /** Of the bar and the comments below it. */ const val HEIGHT = BAR + 6 + ROW * 2
     fun scale(c: ChatConfig, wide: Boolean) = c.size.scale * if (wide) .94f else 1.12f
     /** From the left and the top. The comments stay on the screen wherever the bar is put. */
@@ -119,10 +121,34 @@ private val BOLD = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = 
 }
 
 @Composable internal fun HistoryRows(rows: List<ChatLine>, height: Float, scroll: androidx.compose.foundation.lazy.LazyListState) {
-    // Stable keys and normal list order keep incoming rows below the reader. Never scroll on append.
-    LazyColumn(Modifier.fillMaxWidth().height(height.dp), state = scroll, contentPadding = PaddingValues(vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        items(rows, key = { it.id }) { Bubble(it, .08f, Modifier.fillMaxWidth(), history = true) }
+    // Index zero is the bottom. While reading older rows, Compose anchors by event ID.
+    val newest = rows.lastOrNull()?.id
+    val previous = remember(scroll) { arrayOf(newest) }
+    var read by remember(scroll) { mutableIntStateOf(rows.size) }
+    val bottom by remember(scroll) { derivedStateOf { scroll.firstVisibleItemIndex == 0 && scroll.firstVisibleItemScrollOffset == 0 } }
+    val moving = scroll.isScrollInProgress
+    SideEffect {
+        if (bottom && !moving) {
+            if (previous[0] != newest) scroll.requestScrollToItem(0)
+            read = rows.size
+        }
+        previous[0] = newest
+    }
+    val pending = (rows.size - read).coerceAtLeast(0)
+    Box(Modifier.fillMaxWidth().height(height.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll, reverseLayout = true,
+            contentPadding = PaddingValues(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Bottom)) {
+            items(rows.asReversed(), key = { it.id }) { Bubble(it, .08f, Modifier.fillMaxWidth(), history = true) }
+        }
+        if (!bottom) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
+                .clear(16.dp, .89f, Color(0xFF8FC4FF)).gleam(16.dp)
+                .clickable(onClickLabel = "Jump to latest") { scroll.requestScrollToItem(0) }
+                .padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Clearly(if (pending > 0) "↓ ${Fmt.n(pending.toLong())} new" else "↓ Latest",
+                    style = BOLD.copy(fontSize = 12.sp), edge = 1.4.dp)
+            }
+        }
     }
 }
 
@@ -162,7 +188,7 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
         }) }
         if (v?.folded == false) {
             val shown = when { room == 0f -> lines; room < row -> lines.takeLast(1); else -> emptyList() }
-            shown.forEach { line -> key(line.id) {
+            SlidingRows(shown, still) { line ->
                 val fade = remember { Animatable(if (still) 1f else 0f) }
                 LaunchedEffect(line.expires, still) {
                     if (!still) {
@@ -176,7 +202,40 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
                 Bubble(line, c.smoke / 100f, Modifier.then(if (clickable && onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier).graphicsLayer {
                     alpha = fade.value; translationY = (1 - fade.value) * 5.dp.toPx()
                 })
-            } }
+            }
+        }
+    }
+}
+
+// Keep one copy of the surviving card. Measure both heights so wrapped comments
+// travel exactly the right distance and the window never displays a third row.
+@Composable private fun SlidingRows(rows: List<ChatLine>, still: Boolean, content: @Composable (ChatLine) -> Unit) {
+    val previous = remember { arrayOf(emptyList<ChatLine>()) }
+    val ids = rows.map { it.id }
+    val leaving = remember(ids, still) {
+        val old = previous[0]
+        old.firstOrNull()?.takeIf { !still && old.size == 2 && old.last().id == rows.firstOrNull()?.id && it.id !in ids }
+    }
+    SideEffect { previous[0] = rows }
+    val progress = remember(ids, still) { Animatable(if (leaving == null) 1f else 0f) }
+    LaunchedEffect(progress) {
+        if (leaving != null) progress.animateTo(1f, tween(220, easing = SOFT))
+    }
+    val top = leaving?.takeIf { progress.value < 1f }
+    Layout(content = {
+        for (line in listOfNotNull(top) + rows) key(line.id) { content(line) }
+    }, modifier = Modifier.clipToBounds()) { children, limits ->
+        val cards = children.map { it.measure(limits.copy(minHeight = 0, minWidth = 0)) }
+        val gap = 4.dp.roundToPx()
+        val distance = if (top == null) 0 else cards.first().height + gap
+        val start = if (top == null) 0 else 1
+        val height = cards.drop(start).sumOf { it.height } + gap * (rows.size - 1).coerceAtLeast(0)
+        val oldHeight = if (top != null && cards.size > 1) distance + cards[1].height else height
+        val fraction = if (top != null) progress.value else 1f
+        layout((cards.maxOfOrNull { it.width } ?: 0).coerceIn(limits.minWidth, limits.maxWidth),
+            (oldHeight + (height - oldHeight) * fraction).roundToInt().coerceIn(limits.minHeight, limits.maxHeight)) {
+            var y = -(distance * fraction).roundToInt()
+            cards.forEach { card -> card.placeRelative(0, y); y += card.height + gap }
         }
     }
 }
@@ -242,7 +301,8 @@ private val SOFT = CubicBezierEasing(0.22f, 0.9f, 0.3f, 1f)
         } else if (l.text.isNotEmpty() || l.stickers.isEmpty()) { append(l.text.ifEmpty { "Sticker" }) }
     }
     Row(modifier.widthIn(max = ChatGeometry.WIDTH.dp).padding(start = ChatGeometry.EDGE.dp, end = 2.dp)
-        .then(if (history) Modifier else Modifier.background(Ink.edge.copy(alpha = smoke * .65f), androidx.compose.foundation.shape.RoundedCornerShape(7.dp))).padding(start = 3.dp, end = 11.dp, top = 3.dp, bottom = 3.dp),
+        .then(if (history) Modifier else Modifier.clear(12.dp, (.22f + smoke).coerceAtMost(.82f), Color.White, 1.dp)
+            .gleam(12.dp)).padding(start = if (history) 3.dp else 7.dp, end = 9.dp, top = 4.dp, bottom = 4.dp),
         Arrangement.spacedBy(5.dp), Alignment.Top) {
         Avatar(l.name, l.avatar, 17)
         Text(message, Modifier.weight(1f, false), color = Color.White, maxLines = if (history) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,

@@ -78,6 +78,33 @@ class RenderTest {
         assertFalse(app.liverelay.ui.apart(gap, 0, 900)); assertFalse(app.liverelay.ui.apart(gap, 9_100, 9_900))
     }
 
+    @Test fun `full chat follows the latest except while reading older comments`() = runBlocking {
+        fun row(n: Int) = ChatLine("id$n", "Viewer", null, "Message $n")
+        var rows by mutableStateOf((1..40).map(::row))
+        lateinit var list: LazyListState
+        val host = DesktopHost({ null }, Files.createTempDirectory("lr-scroll").toFile())
+        val scene = ImageComposeScene(300, 400, Density(1f)) {
+            list = androidx.compose.foundation.lazy.rememberLazyListState()
+            androidx.compose.runtime.CompositionLocalProvider(LocalHost provides host) { HistoryRows(rows, 220f, list) }
+        }
+        try {
+            var t = 0L
+            suspend fun frames() = repeat(6) { t += 50_000_000; scene.render(t); delay(5) }
+            fun append(n: Int) {
+                rows = rows + (rows.size + 1..rows.size + n).map(::row)
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            frames(); append(20); frames()
+            assertEquals(0, list.firstVisibleItemIndex)
+            list.scrollToItem(9, 4); frames()
+            val anchor = list.layoutInfo.visibleItemsInfo.first().key
+            append(30); frames()
+            assertEquals(anchor, list.layoutInfo.visibleItemsInfo.first().key)
+            list.scrollToItem(0); frames(); append(10); frames()
+            assertEquals(0, list.firstVisibleItemIndex)
+        } finally { scene.close() }
+    }
+
     @Test fun `the newest line stays in sight when many come at once`() = runBlocking {
         var rows by mutableStateOf((1L..50L).toList().reversed()); lateinit var list: LazyListState
         val scene = ImageComposeScene(300, 400, Density(1f)) { list = app.liverelay.ui.feedState(rows.first()); LazyColumn(Modifier.fillMaxSize(), list) { items(rows, key = { it }) { Box(Modifier.fillMaxWidth().height(40.dp)) } } }

@@ -591,7 +591,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         if (!l.store.mayCommand(e)) return
         if (c !is HighlightCommand.Show) { comments.close(); _highlighted.value = null; return }
         val near = l.store.comments(e.roomId, Highlights.LOOK_BACK, e.serverTime)
-        val found = Highlights.find(c, near) ?: if (near.size < Highlights.LOOK_BACK) null else Highlights.find(c, near + l.store.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, e.serverTime, near.size.toLong()))
+        val found = if (near.size < Highlights.LOOK_BACK) Highlights.find(c, near)
+            else (if (Highlights.usesCode(c)) null else Highlights.find(c, near)) ?: Highlights.find(c, near + l.store.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, e.serverTime, near.size.toLong()))
         _highlighted.value = Highlighted(e.roomId, e.user!!, e.text.orEmpty(), found, System.currentTimeMillis())
         if (found == null) return
         val on = showsComments(l.mode)
@@ -641,7 +642,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
     fun previewComment() = test({ comments.card.value?.simulated == true }) { val u = sample.users[samples++ % 12]; comments.seconds = settings.value.alerts.comment.seconds.coerceIn(3, 30); comments.show(CommentCard("example$samples", u.nickname, null, "Bang, kalau MVP dapat main lagi kan?", true)) }
     /** What to write in the chat for exactly this comment. */
     fun highlightCode(e: CanonicalEvent): String { val s = lane.value.store; val near = s.comments(e.roomId, Highlights.LOOK_BACK)
-        return "${Highlights.SHOW} ${Highlights.shortCode(e, if (near.size < Highlights.LOOK_BACK || near.any { it.key == e.key }) near else near + s.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, skip = near.size.toLong()))}" }
+        return "${Highlights.SHOW} ${Highlights.shortCode(e, if (near.size < Highlights.LOOK_BACK) near else near + s.comments(e.roomId, Highlights.LOOK_FURTHER - near.size, skip = near.size.toLong()))}" }
 
     // ------------------------------------------------------------------ donations through Sociabuzz
 
@@ -886,7 +887,8 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         bg.launch { while (true) { comments.card.first { it != null }; delay(200); comments.tick() } }
         bg.launch { _installLater.collectLatest { on -> while (on) { awaitEnd(); bg.launch { installDue() }.join(); production.monitor.state.first { it.recording } } } }
         bg.launch(Dispatchers.IO) { addStarterSounds() }
-        bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { peers.beatNow(); if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge() } }
+        bg.launch { production.monitor.state.map { it.phase }.distinctUntilChanged().collect { peers.beatNow(); if (it == Phase.CONNECTED || it == Phase.ENDED) peers.nudge()
+            if (it == Phase.ENDED || it == Phase.IDLE) peers.syncAllHistory() } }
         bg.launch { merge(team.revision, production.store.playersRevision, settings.map { it.listsLocked }.distinctUntilChanged()).collect { peers.tell() } }
         bg.launch(Dispatchers.IO) { passSociabuzz() }; bg.launch { followChat() }
         bg.launch(Dispatchers.IO) { production.store.pruneRaw(settings.value.rawDays); production.store.update { it.trimDeliveries() }; production.store.forgetLostPlayers() }
@@ -1146,7 +1148,7 @@ class AppCore(val platform: Platform, private val scope: CoroutineScope) {
         val room = sessionId.substringAfter(':'); val p = peerId?.let { id -> production.store.read { it.peerById(id).executeAsOneOrNull() } }
         return Bundle.export(production.store, room, p?.peer_id, p?.let { Crypto.unb64(it.secret) }, if (p == null) password else null)
     }
-    fun importBundle(file: ByteArray, password: String?): Pair<String, SyncReport> = Bundle.import(production.store, file, { id -> production.store.read { it.peerById(id).executeAsOneOrNull() }?.let { Crypto.unb64(it.secret) } }, password)
+    fun importBundle(file: ByteArray, password: String?): Pair<String, SyncReport> = Bundle.import(production.store, file, { id -> production.store.read { it.peerById(id).executeAsOneOrNull() }?.let { Crypto.unb64(it.secret) } }, password).also { peers.syncAllHistory() }
 
     sealed interface InstallAnswer { data object Started : InstallAnswer; data class NoBackup(val reason: String) : InstallAnswer; data class Failed(val reason: String) : InstallAnswer }
 
